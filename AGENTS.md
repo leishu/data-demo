@@ -134,6 +134,7 @@ mvn -pl lake-service package            # 必须 JDK 21（模块内已挂 enforc
 
 - [README.md](README.md)：操作手册（快速开始、集群接入、CI、排错）
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)：数据流 + 设计决策（CoW、UTC、语义层、只读守卫）
+- [docs/PRODUCTION_GAP.md](docs/PRODUCTION_GAP.md)：从 demo 到生产的差距分析（已覆盖能力 + P0/P1/P2 gap + 实施顺序）
 - [docs/NAMING.md](docs/NAMING.md)：类名后缀决策树 + 变量黑名单 + 命名门禁（AI 写类/变量前必读）
 - [docs/CODING_STANDARDS.md](docs/CODING_STANDARDS.md)：命名/异常/SQL/测试规范
 - [docs/GLOSSARY.md](docs/GLOSSARY.md)：领域术语
