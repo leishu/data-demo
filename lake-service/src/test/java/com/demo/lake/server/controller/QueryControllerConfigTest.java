@@ -5,6 +5,7 @@ import com.demo.lake.common.batch.LakeJobs;
 import com.demo.lake.common.config.PlatformConfig;
 import com.demo.lake.server.batch.model.JobView;
 import com.demo.lake.server.config.LakeProperties;
+import com.demo.lake.server.security.ApiPrincipal;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
@@ -17,10 +18,14 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class QueryControllerConfigTest {
 
     /** config() 只读配置，不碰 Trino：QueryService 传 null 即可 */
-    private Map<String, Object> config(List<String> allowedJobs) {
+    private Map<String, Object> config(List<String> allowedJobs, ApiPrincipal principal) {
         LakeProperties properties = new LakeProperties();
         properties.getBatch().setAllowedJobs(allowedJobs);
-        return new QueryController(null, null, null, null, PlatformConfig.load(), properties).config();
+        return new QueryController(null, null, null, null, PlatformConfig.load(), properties).config(principal);
+    }
+
+    private Map<String, Object> config(List<String> allowedJobs) {
+        return config(allowedJobs, new ApiPrincipal("operator", List.of("QUERY", "BATCH")));
     }
 
     @Test
@@ -36,6 +41,34 @@ class QueryControllerConfigTest {
         assertEquals(JobMeta.PIPELINE, init.group());
         assertFalse(init.cliOnly());
         assertEquals(LakeJobs.CHOICES, (List<String>) batch.get("allowedJobs"));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void 普通查询账号看不到内部拓扑() {
+        Map<String, Object> config = config(LakeJobs.CHOICES,
+                new ApiPrincipal("viewer", List.of("QUERY")));
+
+        assertFalse(config.containsKey("platform"));
+        assertFalse(config.containsKey("warehouse"));
+        assertFalse(config.containsKey("writeMode"));
+        assertFalse(config.containsKey("trinoUrl"));
+        assertFalse(((Map<String, Object>) config.get("query")).containsKey("poolSize"));
+        assertFalse(((Map<String, Object>) config.get("batch")).containsKey("commandTemplate"));
+        // 页面仍要用的字段保留
+        assertEquals("iceberg", config.get("catalog"));
+        assertTrue(((Map<String, Object>) config.get("query")).containsKey("maxRows"));
+        assertTrue(((Map<String, Object>) config.get("batch")).containsKey("jobs"));
+    }
+
+    @Test
+    void 关闭鉴权时保持全量回显() {
+        LakeProperties properties = new LakeProperties();
+        properties.getSecurity().setEnabled(false);
+        Map<String, Object> config =
+                new QueryController(null, null, null, null, PlatformConfig.load(), properties).config(null);
+        assertTrue(config.containsKey("trinoUrl"));
+        assertTrue(config.containsKey("platform"));
     }
 
     @Test

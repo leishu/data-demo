@@ -3,11 +3,15 @@ package com.demo.lake.server.controller;
 import com.demo.lake.server.config.LakeProperties;
 import com.demo.lake.server.observability.service.AuditService;
 import com.demo.lake.server.security.ApiAuthWebFilter;
+import com.demo.lake.server.security.AuthAttemptGuard;
+import com.demo.lake.server.support.ClientIdentity;
 import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.server.reactive.ServerHttpRequest;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -34,6 +38,7 @@ public class AuthController {
 
     private final LakeProperties properties;
     private final AuditService auditService;
+    private final AuthAttemptGuard authAttemptGuard;
 
     /** mode 回显给前端，便于提示 external 模式不需要在本页登录 */
     public record SessionView(String mode, boolean enabled, boolean authenticated,
@@ -48,7 +53,8 @@ public class AuthController {
 
     @Operation(summary = "当前登录态", description = "公开端点：带 Basic 头就返回对应身份；没带或口令失效返回 authenticated=false，不返回 401")
     @GetMapping("/session")
-    public SessionView session(@RequestHeader Map<String, String> requestHeaders) {
+    public SessionView session(@RequestHeader Map<String, String> requestHeaders,
+                               @Parameter(hidden = true) ServerHttpRequest http) {
         LakeProperties.Security conf = properties.getSecurity();
         String mode = mode(conf);
         if (!conf.isEnabled()) {
@@ -80,14 +86,25 @@ public class AuthController {
         if (creds == null) {
             return guest(mode);
         }
+        String ip = ClientIdentity.clientIp(http);
+        if (authAttemptGuard.isLimited(ip)) {
+            auditService.record("auth.denied", creds.username(),
+                    Map.of("path", "/api/auth/session", "reason", "rate-limited"));
+            throw new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS, "登录失败次数过多，请稍后再试");
+        }
         LakeProperties.Security.Account account = findAccount(creds);
-        return account == null ? guest(mode)
-                : new SessionView(mode, true, true, account.getUsername(), account.getRoles());
+        if (account == null) {
+            authAttemptGuard.recordFailure(ip);
+            return guest(mode);
+        }
+        authAttemptGuard.clear(ip);
+        return new SessionView(mode, true, true, account.getUsername(), account.getRoles());
     }
 
     @Operation(summary = "登录", description = "校验演示账号；成功后前端把凭据放进后续请求的 Basic 头")
     @PostMapping("/login")
-    public LoginView login(@RequestBody LoginRequest request) {
+    public LoginView login(@RequestBody LoginRequest request,
+                           @Parameter(hidden = true) ServerHttpRequest http) {
         LakeProperties.Security conf = properties.getSecurity();
         String mode = mode(conf);
         if (!conf.isEnabled()) {
@@ -100,14 +117,22 @@ public class AuthController {
 
         String username = request == null ? null : request.username();
         String password = request == null ? null : request.password();
+        String ip = ClientIdentity.clientIp(http);
+        if (authAttemptGuard.isLimited(ip)) {
+            auditService.record("auth.denied", username == null ? "anonymous" : username,
+                    Map.of("path", "/api/auth/login", "reason", "rate-limited"));
+            throw new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS, "登录失败次数过多，请稍后再试");
+        }
         LakeProperties.Security.Account account = findAccount(
                 new ApiAuthWebFilter.Credentials(username == null ? "" : username, password == null ? "" : password));
         if (account == null) {
+            authAttemptGuard.recordFailure(ip);
             auditService.record("auth.failed", username == null ? "anonymous" : username,
                     Map.of("path", "/api/auth/login", "reason", "bad-credentials"));
             // 不带 WWW-Authenticate：这里失败不该弹浏览器原生登录框
             throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "用户名或密码错误");
         }
+        authAttemptGuard.clear(ip);
         return new LoginView(account.getUsername(), account.getRoles(), mode);
     }
 
@@ -120,7 +145,7 @@ public class AuthController {
     }
 
     private static List<String> allRoles() {
-        return List.of("QUERY", "BATCH", "AUDITOR");
+        return List.of("QUERY", "ANALYST", "BATCH", "AUDITOR", "OPS");
     }
 
     private LakeProperties.Security.Account findAccount(ApiAuthWebFilter.Credentials creds) {

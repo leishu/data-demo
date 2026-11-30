@@ -4,12 +4,15 @@ import com.demo.lake.server.config.LakeProperties;
 import com.demo.lake.server.observability.store.AuditBuffer;
 import com.demo.lake.server.observability.model.AuditEvent;
 import com.demo.lake.server.observability.service.AuditService;
+import com.demo.lake.server.observability.service.LakeMetrics;
 import com.demo.lake.server.security.ApiAuthWebFilter;
+import com.demo.lake.server.security.AuthAttemptGuard;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.server.ResponseStatusException;
 
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 import java.util.List;
@@ -26,20 +29,30 @@ class AuthControllerTest {
 
     private final LakeProperties properties = new LakeProperties();
     private final AuditBuffer buffer = new AuditBuffer();
-    private final AuthController controller = new AuthController(properties, new AuditService(buffer));
+    private final AuthAttemptGuard guard = new AuthAttemptGuard(properties, new LakeMetrics(new SimpleMeterRegistry()));
+    private final AuthController controller = new AuthController(properties, new AuditService(buffer), guard);
 
     @Test
     void 本地登录返回账号角色() {
-        AuthController.LoginView view = controller.login(new AuthController.LoginRequest("operator", "operator"));
+        AuthController.LoginView view = controller.login(new AuthController.LoginRequest("operator", "operator"), null);
         assertEquals("operator", view.user());
         assertEquals(List.of("QUERY", "BATCH"), view.roles());
         assertEquals("local", view.mode());
     }
 
     @Test
+    void 运维账号持有OPS角色() {
+        AuthController.LoginView view = controller.login(new AuthController.LoginRequest("admin", "admin"), null);
+        assertTrue(view.roles().contains("BATCH"));
+        assertTrue(view.roles().contains("OPS"));
+        assertFalse(controller.login(new AuthController.LoginRequest("operator", "operator"), null)
+                .roles().contains("OPS"));
+    }
+
+    @Test
     void 口令错误抛401并记审计() {
         ResponseStatusException e = assertThrows(ResponseStatusException.class,
-                () -> controller.login(new AuthController.LoginRequest("operator", "wrong")));
+                () -> controller.login(new AuthController.LoginRequest("operator", "wrong"), null));
         assertEquals(HttpStatus.UNAUTHORIZED, e.getStatusCode());
 
         List<AuditEvent> events = buffer.recent(10);
@@ -49,8 +62,20 @@ class AuthControllerTest {
     }
 
     @Test
+    void 登录页连续失败也会被限速并记审计() {
+        for (int i = 0; i < 5; i++) {
+            assertThrows(ResponseStatusException.class,
+                    () -> controller.login(new AuthController.LoginRequest("operator", "wrong"), null));
+        }
+        ResponseStatusException e = assertThrows(ResponseStatusException.class,
+                () -> controller.login(new AuthController.LoginRequest("operator", "wrong"), null));
+        assertEquals(HttpStatus.TOO_MANY_REQUESTS, e.getStatusCode());
+        assertTrue(buffer.recent(10).stream().anyMatch(event -> "rate-limited".equals(event.fields().get("reason"))));
+    }
+
+    @Test
     void session没带凭据只回登录态不抛401() {
-        AuthController.SessionView view = controller.session(Map.of());
+        AuthController.SessionView view = controller.session(Map.of(), null);
         assertEquals("local", view.mode());
         assertTrue(view.enabled());
         assertFalse(view.authenticated());
@@ -60,12 +85,13 @@ class AuthControllerTest {
     @Test
     void session识别正确与失效的Basic头() {
         Map<String, String> ok = Map.of(HttpHeaders.AUTHORIZATION, basic("auditor", "auditor"));
-        AuthController.SessionView view = controller.session(ok);
+        AuthController.SessionView view = controller.session(ok, null);
         assertTrue(view.authenticated());
         assertEquals("auditor", view.user());
         assertEquals(List.of("AUDITOR"), view.roles());
 
-        AuthController.SessionView bad = controller.session(Map.of(HttpHeaders.AUTHORIZATION, basic("auditor", "nope")));
+        AuthController.SessionView bad = controller.session(
+                Map.of(HttpHeaders.AUTHORIZATION, basic("auditor", "nope")), null);
         assertFalse(bad.authenticated());
         assertNull(bad.user());
     }
@@ -73,14 +99,14 @@ class AuthControllerTest {
     @Test
     void 关闭认证时直接放行() {
         properties.getSecurity().setEnabled(false);
-        AuthController.SessionView session = controller.session(Map.of());
+        AuthController.SessionView session = controller.session(Map.of(), null);
         assertFalse(session.enabled());
         assertTrue(session.authenticated());
         assertEquals("anonymous", session.user());
 
-        AuthController.LoginView login = controller.login(null);
+        AuthController.LoginView login = controller.login(null, null);
         assertEquals("anonymous", login.user());
-        assertEquals(3, login.roles().size());
+        assertEquals(5, login.roles().size());
     }
 
     @Test
@@ -93,7 +119,7 @@ class AuthControllerTest {
                 ApiAuthWebFilter.HEADER_SHARED_SECRET, "shared-secret",
                 ApiAuthWebFilter.HEADER_FORWARDED_USER, "alice",
                 ApiAuthWebFilter.HEADER_FORWARDED_ROLES, "QUERY,BATCH");
-        AuthController.SessionView view = controller.session(headers);
+        AuthController.SessionView view = controller.session(headers, null);
         assertTrue(view.authenticated());
         assertEquals("alice", view.user());
         assertEquals(List.of("QUERY", "BATCH"), view.roles());
@@ -101,10 +127,10 @@ class AuthControllerTest {
         Map<String, String> wrongSecret = Map.of(
                 ApiAuthWebFilter.HEADER_SHARED_SECRET, "wrong",
                 ApiAuthWebFilter.HEADER_FORWARDED_USER, "alice");
-        assertFalse(controller.session(wrongSecret).authenticated());
+        assertFalse(controller.session(wrongSecret, null).authenticated());
 
         ResponseStatusException e = assertThrows(ResponseStatusException.class,
-                () -> controller.login(new AuthController.LoginRequest("operator", "operator")));
+                () -> controller.login(new AuthController.LoginRequest("operator", "operator"), null));
         assertEquals(HttpStatus.BAD_REQUEST, e.getStatusCode());
     }
 

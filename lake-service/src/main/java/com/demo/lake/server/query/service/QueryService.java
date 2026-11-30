@@ -7,6 +7,7 @@ import com.demo.lake.server.query.model.Column;
 import com.demo.lake.server.query.model.QueryEvent;
 import com.demo.lake.server.query.model.QueryResult;
 import com.demo.lake.server.query.model.TableInfo;
+import com.demo.lake.server.observability.service.AuditService;
 import io.trino.jdbc.TrinoResultSet;
 import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -43,6 +44,9 @@ import java.util.regex.Pattern;
  *
  * <p>HTTP 入口的用户查询走 {@code *WithQuota} 方法（先占配额再执行）；内部调用
  * （批作业历史、资产目录装配）走无配额方法，不占用户额度。</p>
+ *
+ * <p>成功日志与审计口径一致：只记 {@code sql_fp}（SHA-256 前 16 位）与 {@code sql_len}，
+ * 不把 SQL 原文写进应用日志——原文默认只进可选的加密保险箱。</p>
  */
 @Service
 @Slf4j
@@ -170,10 +174,14 @@ public class QueryService {
         }
 
         long elapsedMs = (System.nanoTime() - start) / 1_000_000;
+        // 与审计侧同一口径：指纹 + 长度，SQL 原文（含字面量）不进应用日志
+        String sqlFingerprint = AuditService.fingerprint(safeSql);
         if (quiet) {
-            log.debug("query ok rows={} truncated={} {}ms sql={}", rows.size(), truncated, elapsedMs, abbreviate(safeSql));
+            log.debug("query ok rows={} truncated={} {}ms sql_fp={} sql_len={}",
+                    rows.size(), truncated, elapsedMs, sqlFingerprint, safeSql.length());
         } else {
-            log.info("query ok rows={} truncated={} {}ms sql={}", rows.size(), truncated, elapsedMs, abbreviate(safeSql));
+            log.info("query ok rows={} truncated={} {}ms sql_fp={} sql_len={}",
+                    rows.size(), truncated, elapsedMs, sqlFingerprint, safeSql.length());
         }
         return new QueryResult(columns, rows, rows.size(), truncated, elapsedMs, stats(rs));
     }
@@ -251,7 +259,8 @@ public class QueryService {
                     }
                     long elapsedMs = (System.nanoTime() - start) / 1_000_000;
                     sink.next(new QueryEvent.Done(count, truncated, elapsedMs, stats(rs)));
-                    log.info("stream ok rows={} truncated={} {}ms sql={}", count, truncated, elapsedMs, abbreviate(safeSql));
+                    log.info("stream ok rows={} truncated={} {}ms sql_fp={} sql_len={}",
+                            count, truncated, elapsedMs, AuditService.fingerprint(safeSql), safeSql.length());
                     sink.complete();
                 }
             } catch (SQLException e) {
@@ -435,10 +444,5 @@ public class QueryService {
             return "<binary " + bytes.length + "B>";
         }
         return String.valueOf(value);
-    }
-
-    private static String abbreviate(String sql) {
-        String single = sql.replaceAll("\\s+", " ");
-        return single.length() <= 160 ? single : single.substring(0, 157) + "...";
     }
 }

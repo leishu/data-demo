@@ -62,6 +62,9 @@ lake:
     # external 模式必填，从环境变量 LAKE_SECURITY_SHARED_SECRET 注入，不写进配置文件
     # shared-secret: ${LAKE_SECURITY_SHARED_SECRET:}
     realm: lakehouse
+    # 口令失败限速：同一 IP 60 秒内最多 5 次，超过返回 429；0 关闭
+    max-auth-failures-per-window: 5
+    auth-failure-window-seconds: 60
     accounts:
       - username: viewer
         password: "{noop}viewer"
@@ -76,6 +79,10 @@ lake:
       - username: auditor
         password: "{noop}auditor"
         roles: [AUDITOR]
+      # 运维账号：actuator 写操作（改日志级别等）要求 OPS，operator 只有 BATCH 会被 403
+      - username: admin
+        password: "{noop}admin"
+        roles: [BATCH, OPS]
   # 湖表健康度：定时查 Iceberg 的 $files / $snapshots 元数据表，打进 Prometheus
   metrics:
     iceberg:

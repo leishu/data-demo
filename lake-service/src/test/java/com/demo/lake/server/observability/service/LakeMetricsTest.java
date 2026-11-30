@@ -21,6 +21,7 @@ class LakeMetricsTest {
         metrics.queryExecuted(true, 85, 12);
         metrics.quotaRejected("rate-limit");
         metrics.authDenied("insufficient-role");
+        metrics.authFailed();
 
         assertEquals(2.0, registry.get("lake.batch.submitted").tag("job", "init").counter().count());
         assertEquals(1.0, registry.get("lake.batch.completed").tag("status", BatchRunStatus.SUCCEEDED.name()).counter().count());
@@ -31,5 +32,6 @@ class LakeMetricsTest {
         assertEquals(12.0, registry.get("lake.query.rows").counter().count());
         assertEquals(1.0, registry.get("lake.query.quota.rejected").counter().count());
         assertEquals(1.0, registry.get("lake.auth.denied").counter().count());
+        assertEquals(1.0, registry.get("lake.auth.failed").counter().count());
     }
 }

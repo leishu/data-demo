@@ -3,6 +3,7 @@ package com.demo.lake.server.security;
 import com.demo.lake.server.config.LakeProperties;
 import com.demo.lake.server.observability.service.AuditService;
 import com.demo.lake.server.observability.service.LakeMetrics;
+import com.demo.lake.server.support.ClientIdentity;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.core.Ordered;
@@ -50,6 +51,7 @@ public class ApiAuthWebFilter implements WebFilter {
     private final LakeProperties properties;
     private final AuditService auditService;
     private final LakeMetrics metrics;
+    private final AuthAttemptGuard authAttemptGuard;
 
     @Override
     public Mono<Void> filter(ServerWebExchange exchange, WebFilterChain chain) {
@@ -59,7 +61,8 @@ public class ApiAuthWebFilter implements WebFilter {
         }
 
         String path = exchange.getRequest().getPath().value();
-        List<String> required = requiredRoles(path, exchange.getRequest().getMethod());
+        HttpMethod requestMethod = exchange.getRequest().getMethod();
+        List<String> required = requiredRoles(path, requestMethod);
         String user;
         List<String> roles;
 
@@ -86,16 +89,25 @@ public class ApiAuthWebFilter implements WebFilter {
                 return deny(exchange, HttpStatus.UNAUTHORIZED, "需要登录",
                         "用 viewer / operator 账号做 HTTP Basic 认证", "missing-credentials");
             }
+            String ip = ClientIdentity.clientIp(exchange.getRequest());
+            if (authAttemptGuard.isLimited(ip)) {
+                auditService.record("auth.denied", credentials.username(),
+                        java.util.Map.of("path", path, "reason", "rate-limited"));
+                return deny(exchange, HttpStatus.TOO_MANY_REQUESTS, "登录失败次数过多，请稍后再试",
+                        "请等待失败计数窗口过期后再试", "rate-limited");
+            }
             LakeProperties.Security.Account account = conf.getAccounts().stream()
                     .filter(candidate -> constantEquals(candidate.getUsername(), credentials.username()))
                     .filter(candidate -> passwordMatches(candidate.getPassword(), credentials.password()))
                     .findFirst().orElse(null);
             if (account == null) {
+                authAttemptGuard.recordFailure(ip);
                 log.debug("认证失败: path={} user={}", path, credentials.username());
                 auditService.record("auth.failed", credentials.username(),
                         java.util.Map.of("path", path, "reason", "bad-credentials"));
                 return deny(exchange, HttpStatus.UNAUTHORIZED, "用户名或密码错误", null, "bad-credentials");
             }
+            authAttemptGuard.clear(ip);
             user = account.getUsername();
             roles = account.getRoles();
         }
@@ -111,7 +123,14 @@ public class ApiAuthWebFilter implements WebFilter {
 
         ApiPrincipal principal = new ApiPrincipal(user, List.copyOf(roles));
         // 下游控制器通过 Principal 拿到用户名，查询配额按账号分桶
-        return chain.filter(exchange.mutate().principal(Mono.just(principal)).build());
+        Mono<Void> chainResult = chain.filter(exchange.mutate().principal(Mono.just(principal)).build());
+        if (path.startsWith("/actuator/")
+                && !HttpMethod.GET.equals(requestMethod) && !HttpMethod.HEAD.equals(requestMethod)) {
+            // 运维写操作成功也留痕；权限不足的尝试已由上面的 auth.denied 记录
+            return chainResult.doOnSuccess(ignored -> auditService.record("actuator.write", user,
+                    java.util.Map.of("path", path, "method", requestMethod.name())));
+        }
+        return chainResult;
     }
 
     /**
@@ -164,7 +183,9 @@ public class ApiAuthWebFilter implements WebFilter {
             return List.of("QUERY", "AUDITOR");
         }
         if (path.startsWith("/actuator/")) {
-            return List.of("BATCH");
+            // 读指标给 BATCH；写操作（改日志级别等）是运维特权，不能「有批权限就行」
+            return HttpMethod.GET.equals(method) || HttpMethod.HEAD.equals(method)
+                    ? List.of("BATCH") : List.of("OPS");
         }
         return List.of();
     }

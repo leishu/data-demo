@@ -60,4 +60,9 @@ public class LakeMetrics {
     public void authDenied(String reason) {
         registry.counter("lake.auth.denied", "reason", reason).increment();
     }
+
+    /** 口令校验失败次数（登录页 / Basic 头 / 登录态回显共用），按 IP 限速由 AuthAttemptGuard 负责 */
+    public void authFailed() {
+        registry.counter("lake.auth.failed").increment();
+    }
 }

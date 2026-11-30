@@ -20,7 +20,8 @@ lake-service 用 Micrometer 埋点，同时暴露 `GET /actuator/metrics`（人�
 | `lake.query.duration` | timer | — | 查询耗时（JSON 与 SSE 都计） |
 | `lake.query.rows` | counter | — | 累计返回行数 |
 | `lake.query.quota.rejected` | counter | `reason` | 配额拒绝（rate-limit / concurrency） |
-| `lake.auth.denied` | counter | `reason` | 鉴权拒绝（missing-credentials / bad-credentials / insufficient-role） |
+| `lake.auth.denied` | counter | `reason` | 鉴权拒绝（missing-credentials / bad-credentials / insufficient-role / rate-limited） |
+| `lake.auth.failed` | counter | — | 口令校验失败次数（过滤器 / 登录页 / 登录态回显共用；不带 IP 标签） |
 | `lake.audit.vault.decrypt.error` | counter | — | 查询原文密钥缺失/解密失败（需要人工介入，不能当作“记录不存在”） |
 | `lake.iceberg.files` | gauge | `table` | Iceberg 数据文件数（查 `$files`） |
 | `lake.iceberg.avg_file_size_bytes` | gauge | `table` | 平均文件大小（小文件多会降低查询效率） |
@@ -118,14 +119,22 @@ bin/infra.sh up monitoring                              # Prometheus :9090 + Gra
 
 | event | 字段 | 触发点 |
 |---|---|---|
-| `auth.denied` | path, reason / required_role | 缺凭据、权限不足 |
+| `auth.denied` | path, reason / required_role | 缺凭据、权限不足、口令失败触顶限速（reason=rate-limited） |
 | `auth.failed` | path, reason | 口令错误（actor 是尝试的用户名） |
+
+口令失败按 IP 做滑动窗口（`lake.security.max-auth-failures-per-window` / `auth-failure-window-seconds`，默认 5 次 / 60 秒）：
+计数器只进指标和内存，不把 IP 写进指标标签；成功校验会清空该 IP 的失败记录。
 | `batch.submit` | run_id, job, idempotent | 作业入队 |
 | `batch.completed` | run_id, job, status, duration_ms | 作业终态 |
 | `query.execute` | sql_fp, sql_len, outcome, rows | 查询完成/失败 |
+| `table.sample` | table, access, limit, outcome, rows | 表采样完成/失败（AUDITOR 档读基础表明文也留痕） |
+| `actuator.write` | path, method | actuator 写操作成功（改日志级别等；权限不足的尝试记 `auth.denied`） |
 
 **隐私约定**：SQL 只写 SHA-256 前 16 位指纹（`sql_fp`）和长度，不写原文、参数或结果；
+采样事件不记 SQL——`table` / `access` / `limit` 已唯一决定采样语句，不进原文保险箱；
 口令和 Authorization 头永不入审计。字段值里的空白收敛成 `_`，避免伪造出额外的 key=value。
+应用日志同样受此约束：`QueryService` 的 `query ok` / `stream ok` 也只记 `sql_fp` 和 `sql_len`，
+不能把 SQL 原文写进 `lake-service.log` 绕过保险箱的开关。
 
 ### 查询原文保险箱（合规可选）
 

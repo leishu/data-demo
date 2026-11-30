@@ -31,6 +31,12 @@ find_jdk21() {
 
 JAVA21="$(find_jdk21)" || { echo "需要 JDK 21：设 JAVA21_HOME 指到 jdk-21 目录" >&2; exit 1; }
 
+# run_id 会拼进日志文件名（也可能落进对象存储路径），必须卡死字符集：
+# 禁止 / .. 与 shell 元字符，且不允许以 - 开头（避免被当成命令选项）。
+valid_run_id() {
+  [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$ ]]
+}
+
 CLASSPATH_FILE="spark-batch/target/classpath.txt"
 JAR="$(ls -1 spark-batch/target/spark-batch-*.jar 2>/dev/null | grep -v sources | head -1 || true)"
 if [[ -z "${JAR}" || ! -s "${CLASSPATH_FILE}" ]]; then
@@ -59,6 +65,10 @@ RUN_CMD=("${JAVA21}/bin/java" "${JAVA_OPTS[@]}" \
 # 这条路径不能再接管，否则两个写入者打架，run_id 也会和状态库对不上。
 if [[ -n "${BATCH_RUN_LOG:-}" ]]; then
   [[ -n "${BATCH_RUN_ID:-}" ]] || export BATCH_RUN_ID="$(basename "${BATCH_RUN_LOG%.log}")"
+  if ! valid_run_id "${BATCH_RUN_ID}"; then
+    echo "拒绝非法 BATCH_RUN_ID: ${BATCH_RUN_ID}（只允许字母/数字/下划线/连字符，长度 1-128）" >&2
+    exit 2
+  fi
   exec "${RUN_CMD[@]}"
 fi
 
@@ -88,6 +98,10 @@ new_run_id() {
 RUN_ID="$(arg_run_id "$@")"
 [[ -n "${RUN_ID}" ]] || RUN_ID="${BATCH_RUN_ID:-}"
 [[ -n "${RUN_ID}" ]] || RUN_ID="$(new_run_id)"
+if ! valid_run_id "${RUN_ID}"; then
+  echo "拒绝非法 run-id: ${RUN_ID}（只允许字母/数字/下划线/连字符，长度 1-128）" >&2
+  exit 2
+fi
 export BATCH_RUN_ID="${RUN_ID}"
 
 LOG_DIR="${LAKE_BATCH_LOG_DIR:-logs/batch}"

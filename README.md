@@ -165,7 +165,7 @@ open http://localhost:8088/swagger-ui.html # 接口文档（OpenAPI 3 / Swagger 
 | `GET /api/governance/lineage?table=gold_daily_revenue` | 表级/列级血缘（声明在转换 SQL 注释里）+ 该表最近写入的 run_id / snapshot_id（`ops.lineage_runs`） |
 | `GET /api/governance/retention?limit=50` | 保留作业执行前后的审计事件（`ops.retention_audit`），含 dry_run / 命中分区与行数 |
 | `GET /api/tables/{t}/sample?limit=10` | 采样一张表 |
-| `GET /api/config` | 生效配置回显（S3 密钥打码）；`batch.jobs` 带作业卡片的标题/描述/分组/是否仅命令行 |
+| `GET /api/config` | QUERY 只回显目录名、查询上限与作业卡片标题；Trino / warehouse / HMS、连接池与命令模板仅 BATCH/OPS 可见；`batch.jobs` 带标题/描述/分组/是否仅命令行 |
 | `POST /api/batch/{job}` | 触发批作业，202 + runId；job 走白名单；带 `Idempotency-Key` 头可去重 |
 | `GET /api/batch/runs[/{id}]` | 运行记录与日志尾部；列表 = 状态库 `lake_batch.batch_runs` ∪ `ops.batch_runs` 历史（按 id 合并，库内记录优先），历史读不到时降级返回 `history.status` |
 | `GET /api/batch/runs/{id}/events` | 作业跟踪 SSE：`status` / `log` / `ping` / `end` |
@@ -201,7 +201,8 @@ open http://localhost:8088/swagger-ui.html # 接口文档（OpenAPI 3 / Swagger 
   `LineageCatalogTest` 防止改了 SQL 忘改声明。`bin/dev-batch.sh --job retention` 默认 dry-run 列出待删分区，
   加 `--execute` 才真删；前后都写 `ops.retention_audit`，治理页可查。
 - **API 需要鉴权**（demo 级）。`/api/**` 走 HTTP Basic：`viewer/viewer` 只读查询，
-  `operator/operator` 额外能触发作业和看 actuator 指标；页面、`/actuator/health`、`/actuator/info` 公开。
+  `operator/operator` 额外能触发作业、看 actuator 指标和 `/api/config` 的内部拓扑；
+  actuator 写操作（如改日志级别）另需 `admin/admin` 的 `OPS` 角色；页面、`/actuator/health`、`/actuator/info` 公开。
   生产环境请设 `lake.security.enabled=false`，由网关 / IdP 做认证授权（静态口令只适合本机演示）。
 - **查询有配额**。全局并发上限（`max-concurrent-queries`）+ 单账号滑动窗口
   （`max-queries-per-minute`）都放在 Postgres，多实例共享同一份额度：并发名额用
@@ -263,11 +264,12 @@ open http://localhost:8088/swagger-ui.html # 接口文档（OpenAPI 3 / Swagger 
 | 指标语义 `#/semantics` | 选指标/维度/过滤，预览 Trino / Spark 两种方言 SQL，或直接执行语义查询 |
 | 审计 `#/audit` | 最近审计事件（动作/身份/字段/SQL 指纹）；按事件 ID 调阅脱敏 SQL 原文、置位/解除法律保全。列表 QUERY 或 AUDITOR 角色都能看（三个账号都可以），原文与保全需 AUDITOR 角色 |
 | 数据治理 `#/governance` | 质量检查失败项、表级资产档案、表/列血缘（可反查写入 run 与快照）、保留审计事件；点 run_id 跳到对应作业日志 |
-| 配置 `#/config` | 生效的 catalog / 仓库 / 写模式 / Trino 连接 / 查询上限 / 作业命令模板，可展开原始 JSON |
+| 配置 `#/config` | 目录名 / 查询上限 / 作业卡片对所有角色可见；仓库 / Trino 连接 / 作业命令模板仅 BATCH / OPS 回显，可展开原始 JSON |
 
-首次打开先走登录页（演示账号 `viewer` / `operator` / `auditor`，密码与用户名相同）；
-登录态存 `sessionStorage`，顶栏显示当前账号与角色，「退出」清本地凭据。服务本身仍是无状态 Basic，
-没有服务端会话；`external` 模式下登录页会提示由网关接管认证。
+首次打开先走登录页（演示账号 `viewer` / `operator` / `auditor` / `admin`，密码与用户名相同）；
+口令只留在内存，不写 `sessionStorage` / `localStorage`，因此刷新页面要重新登录，XSS 拿不到持久化凭据。
+顶栏显示当前账号与角色，「退出」清内存凭据。服务本身仍是无状态 Basic，没有服务端会话；
+`external` 模式下登录页会提示由网关接管认证（生产应由网关发 HttpOnly Cookie，前端不碰口令）。
 
 ```bash
 bin/build-ui.sh                    # 首次会 npm install，然后 vite build

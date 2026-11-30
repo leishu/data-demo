@@ -198,12 +198,23 @@ public class LakeProperties {
         private String mode = "local";
         /** external 模式下网关与服务的共享密钥，从 LAKE_SECURITY_SHARED_SECRET 注入，不进配置文件 */
         private String sharedSecret = null;
-        /** viewer 只读；analyst 额外可看 merchant_id 明文；operator 能触发批作业；auditor 看明文与保险箱 */
+        /**
+         * 同一 IP 在滑动窗口内最多允许多少次口令失败，超过返回 429；设为 0 关闭限速。
+         * local 模式的过滤器、登录页、登录态回显共用这一份计数。
+         */
+        private int maxAuthFailuresPerWindow = 5;
+        /** 口令失败计数窗口（秒） */
+        private int authFailureWindowSeconds = 60;
+        /**
+         * viewer 只读；analyst 额外可看 merchant_id 明文；operator 能触发批作业；
+         * auditor 看明文与保险箱；admin 是运维账号，额外持有 OPS 才能写 actuator。
+         */
         private List<Account> accounts = List.of(
                 new Account("viewer", "{noop}viewer", List.of("QUERY")),
                 new Account("analyst", "{noop}analyst", List.of("QUERY", "ANALYST")),
                 new Account("operator", "{noop}operator", List.of("QUERY", "BATCH")),
-                new Account("auditor", "{noop}auditor", List.of("AUDITOR")));
+                new Account("auditor", "{noop}auditor", List.of("AUDITOR")),
+                new Account("admin", "{noop}admin", List.of("BATCH", "OPS")));
 
         @Getter
         @Setter

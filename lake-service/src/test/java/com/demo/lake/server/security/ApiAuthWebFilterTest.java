@@ -52,6 +52,10 @@ class ApiAuthWebFilterTest {
         assertEquals(List.of("QUERY"), ApiAuthWebFilter.requiredRoles("/api/batch/runs", HttpMethod.GET));
         assertEquals(List.of("BATCH"), ApiAuthWebFilter.requiredRoles("/api/batch/init", HttpMethod.POST));
         assertEquals(List.of("BATCH"), ApiAuthWebFilter.requiredRoles("/actuator/metrics", HttpMethod.GET));
+        assertEquals(List.of("BATCH"), ApiAuthWebFilter.requiredRoles("/actuator/loggers", HttpMethod.GET));
+        // 改日志级别是运维特权：BATCH 只能读，POST 必须 OPS
+        assertEquals(List.of("OPS"), ApiAuthWebFilter.requiredRoles("/actuator/loggers", HttpMethod.POST));
+        assertEquals(List.of("OPS"), ApiAuthWebFilter.requiredRoles("/actuator/loggers/com.demo.lake", HttpMethod.POST));
         assertEquals(List.of("AUDITOR"), ApiAuthWebFilter.requiredRoles("/api/audit/sql/abc", HttpMethod.GET));
         // 事件列表同时放 QUERY / AUDITOR：auditor 只有 AUDITOR 角色，也要能看列表
         assertEquals(List.of("QUERY", "AUDITOR"), ApiAuthWebFilter.requiredRoles("/api/audit", HttpMethod.GET));

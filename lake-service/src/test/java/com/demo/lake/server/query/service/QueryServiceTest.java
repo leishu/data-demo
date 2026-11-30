@@ -1,20 +1,27 @@
 package com.demo.lake.server.query.service;
 
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import com.demo.lake.common.config.PlatformConfig;
 import com.demo.lake.server.config.LakeProperties;
 import com.demo.lake.server.query.service.TrinoUnavailableException;
+import com.demo.lake.server.observability.service.AuditService;
 import com.demo.lake.server.query.model.QueryResult;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 import org.h2.jdbcx.JdbcDataSource;
 import org.junit.jupiter.api.Test;
+import org.slf4j.LoggerFactory;
 import org.springframework.jdbc.core.JdbcTemplate;
 import reactor.core.scheduler.Schedulers;
 
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * 连不上 Trino 时必须抛 {@link TrinoUnavailableException}（映射 503），
@@ -96,5 +103,36 @@ class QueryServiceTest {
 
         QueryResult plain = service.execute("SELECT 'plain' AS v", null);
         assertEquals("plain", plain.rows().getFirst().getFirst());
+    }
+
+    /** 成功日志只留指纹与长度：SQL 原文（含字面量）不能借 INFO 日志绕过审计策略。 */
+    @Test
+    void 查询日志不泄露SQL原文() {
+        Logger queryLogger = (Logger) LoggerFactory.getLogger(QueryService.class);
+        ListAppender<ILoggingEvent> logAppender = new ListAppender<>();
+        logAppender.start();
+        queryLogger.addAppender(logAppender);
+        try {
+            HikariConfig hikariConfig = new HikariConfig();
+            hikariConfig.setJdbcUrl("jdbc:h2:mem:query-log;DB_CLOSE_DELAY=-1");
+            QueryService service = service(new JdbcTemplate(new HikariDataSource(hikariConfig)));
+
+            // 长字面量同时覆盖旧的 abbreviate：即便原文超长，也不能把前 160 字符写进日志
+            String sql = "SELECT 'SENSITIVE_LITERAL_" + "x".repeat(200) + "' AS v";
+            service.execute(sql, null);
+            service.streamQuery(sql, null).blockLast();
+
+            assertFalse(logAppender.list.isEmpty());
+            for (ILoggingEvent event : logAppender.list) {
+                String message = event.getFormattedMessage();
+                assertFalse(message.contains("SENSITIVE_LITERAL"), message);
+                assertFalse(message.contains("xxxx"), message);
+                assertTrue(message.contains("sql_fp=" + AuditService.fingerprint(sql)), message);
+                assertTrue(message.contains("sql_len=" + sql.length()), message);
+            }
+        } finally {
+            queryLogger.detachAppender(logAppender);
+            logAppender.stop();
+        }
     }
 }

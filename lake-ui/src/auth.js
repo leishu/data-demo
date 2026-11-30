@@ -1,11 +1,16 @@
 import { reactive } from 'vue'
 
 const BASE = (import.meta.env.VITE_API_BASE || '').replace(/\/$/, '')
+/** 旧版本持久化明文凭据用的键；现在只用于启动时清掉历史残留 */
 const STORAGE_KEY = 'lake.auth'
 
 /**
- * 控制台登录态。后端仍是无状态 Basic：登录成功后把用户名/口令留在内存 +
- * sessionStorage，之后每个请求（含 SSE）都显式带 Authorization 头。
+ * 控制台登录态。后端仍是无状态 Basic：登录成功后用户名/口令只留在内存，
+ * 每个请求（含 SSE）都显式带 Authorization 头；刷新页面要重新登录。
+ *
+ * 凭据不写 localStorage / sessionStorage：那里的值对任何页面脚本可读，
+ * 一旦有 XSS 就会被持久化窃取。代价是刷新掉登录态，换掉的是凭据落盘风险。
+ * 生产应由网关 / IdP 发 HttpOnly Cookie（external 模式），前端根本不碰口令。
  *
  * 不依赖浏览器原生 Basic 弹框有两个原因：
  *   1. 凭据能被「退出」真正清掉（浏览器自己缓存的 Basic 凭据清不掉）；
@@ -22,7 +27,7 @@ export const auth = reactive({
   reason: ''
 })
 
-/** 内存中的凭据，不参与渲染；sessionStorage 只用于刷新页面后恢复 */
+/** 内存中的凭据，不参与渲染，也不持久化 */
 let credentials = null
 
 function basic(user, password) {
@@ -37,18 +42,10 @@ export function authHeader() {
   return credentials ? basic(credentials.username, credentials.password) : null
 }
 
-function readSaved() {
-  try {
-    const raw = sessionStorage.getItem(STORAGE_KEY)
-    return raw ? JSON.parse(raw) : null
-  } catch {
-    return null
-  }
-}
-
 function clearCredentials() {
   credentials = null
   try {
+    // 清掉旧版本可能留下的明文凭据（STORAGE_KEY 不再写入，只用于清理）
     sessionStorage.removeItem(STORAGE_KEY)
   } catch {
     // 隐私模式下 sessionStorage 可能不可写：内存清掉即可，退出仍然生效
@@ -57,17 +54,11 @@ function clearCredentials() {
   auth.roles = []
 }
 
-/** 应用启动：用本地凭据问一次 /api/auth/session，确认是否还有效 */
+/** 应用启动：问一次 /api/auth/session；external 模式由网关注入身份，local 模式需要重新登录 */
 export async function restore() {
   auth.status = 'checking'
-  const saved = readSaved()
-  if (saved?.username && saved?.password) {
-    credentials = { username: saved.username, password: saved.password }
-  }
-
   try {
-    const headers = authHeader() ? { Authorization: authHeader() } : {}
-    const res = await fetch(BASE + '/api/auth/session', { headers })
+    const res = await fetch(BASE + '/api/auth/session')
     if (!res.ok) throw new Error(`HTTP ${res.status}`)
     const data = await res.json()
     auth.mode = data.mode || 'local'
@@ -82,15 +73,9 @@ export async function restore() {
       auth.status = 'guest'
     }
   } catch {
-    // 认证端点不可用（后端未起或老版本）：有本地凭据就先按已登录走，
-    // 让各页面自己报网络错误；没有则回到登录页。
-    if (credentials) {
-      auth.user = saved?.user || credentials.username
-      auth.roles = saved?.roles || []
-      auth.status = 'authenticated'
-    } else {
-      auth.status = 'guest'
-    }
+    // 认证端点不可用时不要凭旧凭据假装已登录，回到登录页让页面报错
+    clearCredentials()
+    auth.status = 'guest'
   }
 }
 
@@ -112,17 +97,7 @@ export async function login(username, password) {
   auth.roles = data.roles || []
   auth.status = 'authenticated'
   auth.reason = ''
-  try {
-    sessionStorage.setItem(STORAGE_KEY, JSON.stringify({
-      username,
-      password,
-      user: auth.user,
-      roles: auth.roles,
-      mode: auth.mode
-    }))
-  } catch {
-    // 同上：写不进去不影响本次会话
-  }
+  // 口令只在内存里：不写 sessionStorage / localStorage，XSS 拿不到持久化凭据
 }
 
 /** 退出：只清前端凭据（Basic 没有服务端会话），刷新页面也不会自动回来 */

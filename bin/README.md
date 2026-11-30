@@ -20,7 +20,7 @@ AI 助手改代码后需要重跑的命令见 [AGENTS.md「修改前的校验思
 | `build-ui.sh` | 前端构建（Vite → `lake-service/src/main/resources/static/ui/`，随 jar 打包） | `bin/build-ui.sh`；或 `npm --prefix lake-ui run dev` 开发模式 |
 | `load-test.sh` | 可选压测：分片配额直连 Postgres / 查询入口 HTTP（Python 标准库） | `bin/load-test.sh quota 32 300 64 16`；`bin/load-test.sh http 96 5`；资源在 `bin/load-test/`，用法 `bin/load-test.sh help` |
 
-**命令行直跑的日志**：`dev-batch.sh` 会自动编 run_id（尊重 `--run-id`），用 `tee` 把 stdout 同时写到终端和 `logs/batch/<runId>.log`，并通过 `BATCH_RUN_ID` / `BATCH_RUN_LOG` 传给 BatchApp。因此 `ops.batch_runs.log_file` 有值，控制台「日志尾部」可从该文件回放；日志目录可用 `LAKE_BATCH_LOG_DIR` 覆盖。服务触发的作业由执行器接管日志与 run_id，脚本不会重复接管。注意共享表 `lake_batch.batch_log_lines` 仍只由服务执行器写入，CLI 直跑的日志跨实例不可见。
+**命令行直跑的日志**：`dev-batch.sh` 会自动编 run_id（尊重 `--run-id`），用 `tee` 把 stdout 同时写到终端和 `logs/batch/<runId>.log`，并通过 `BATCH_RUN_ID` / `BATCH_RUN_LOG` 传给 BatchApp。因此 `ops.batch_runs.log_file` 有值，控制台「日志尾部」可从该文件回放；日志目录可用 `LAKE_BATCH_LOG_DIR` 覆盖。`--run-id` / `BATCH_RUN_ID` 必须匹配 `[A-Za-z0-9][A-Za-z0-9_-]{0,127}`，否则脚本以 2 退出——它会拼进文件名，不能让 `../` 穿越。服务触发的作业由执行器接管日志与 run_id，脚本不会重复接管。注意共享表 `lake_batch.batch_log_lines` 仍只由服务执行器写入，CLI 直跑的日志跨实例不可见。
 
 ## AI 助手常用排查
 

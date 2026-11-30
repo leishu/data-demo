@@ -17,22 +17,41 @@ lake:
     mode: local
     enabled: true
     realm: lakehouse
+    # 口令失败的按 IP 滑动窗口：超过上限返回 429；0 关闭
+    max-auth-failures-per-window: 5
+    auth-failure-window-seconds: 60
     accounts:
       - { username: viewer,   password: "{noop}viewer",   roles: [QUERY] }
       - { username: analyst,  password: "{noop}analyst",  roles: [QUERY, ANALYST] }
       - { username: operator, password: "{noop}operator", roles: [QUERY, BATCH] }
       - { username: auditor,  password: "{noop}auditor",  roles: [AUDITOR] }
+      - { username: admin,    password: "{noop}admin",    roles: [BATCH, OPS] }
 ```
 
 角色是接口级的：`QUERY` 可查表/跑 SQL（采样走最严档脱敏视图），`ANALYST` 额外可在采样里看 `merchant_id` 明文，
-`BATCH` 才能触发作业和看 actuator，审计事件列表 `QUERY` / `AUDITOR` 都能看，`AUDITOR`
+`BATCH` 才能触发作业和看 actuator 指标，审计事件列表 `QUERY` / `AUDITOR` 都能看，`AUDITOR`
 才能读查询原文保险箱和采样基础表明文。健康检查、静态页面和接口文档公开，便于探针和浏览器使用。
+
+**actuator 写操作单独授权**：`GET /actuator/**` 沿用 `BATCH`（Prometheus 用 operator 抓取），
+但任何非 GET（典型是 `POST /actuator/loggers/{name}` 改日志级别）要求 `OPS` —— 只有 `admin` 账号持有。
+否则 `operator` 能把 `com.demo.lake` 调到 TRACE，让 `docs/OBSERVABILITY.md` 的日志脱敏约定形同虚设。
+成功的写操作写 `actuator.write` 审计事件，越权尝试写 `auth.denied{required_role=OPS}`。
+
+**配置回显分级**：`GET /api/config` 对 QUERY 只回目录名、查询上限与作业卡片文案；
+Trino JDBC URL、warehouse / HMS 摘要、连接池大小与 `batch.command-template` 属内部拓扑，
+只有 BATCH/OPS 可见（`lake.security.enabled=false` 的开发模式仍全量回显）。
 
 **控制台登录**：`POST /api/auth/login`（body `{username,password}`，成功返回 `{user,roles,mode}`）
 和 `GET /api/auth/session`（带 Basic 头回显当前身份，没带只回 `authenticated=false`）是公开的，
 不触发 `WWW-Authenticate` 挑战——否则控制台自己的登录页会被浏览器原生 Basic 弹框盖掉。
 服务仍然**无会话**：登录后前端把凭据放进每个请求（含 SSE）的 Basic 头；「退出」只清前端凭据，
 不会让服务端失效。鉴权过滤器只在「根本没带凭据」时发挑战头，口令错或过期时返回 401 但不弹框。
+前端口令只保存在内存（`auth.js`），不写 `sessionStorage` / `localStorage`——那里的值对页面脚本可读，
+XSS 会持久窃取；代价是刷新要重新登录。生产用 `external` 模式让网关发 HttpOnly Cookie，前端不接触口令。
+
+**口令失败限速**：过滤器、`/api/auth/login`、`/api/auth/session` 共用一份按 IP 的滑动窗口计数
+（默认 60 秒内 5 次），超限返回 429；成功校验会清零。公开登录页也计入，否则会被直接绕过。
+这是 demo 级的进程内内存计数，重启即清空、多实例不共享；生产应由网关或 IdP 做集中限速。
 
 ### external（生产）
 
@@ -127,6 +146,7 @@ docker compose -f infra/docker-compose.yml -f infra/docker-compose.security.yml 
 - `*_masked` 给 analyst（merchant_id 明文），`*_restricted` 给 viewer（merchant_id 也哈希）。
   服务侧 `/api/tables/{table}/sample` 按角色自动选目标：`QUERY` → restricted，
   `QUERY,ANALYST` → masked，`AUDITOR` → 基础表明文；没带身份时走最严档。
+  每次采样（成功或失败）都写 `table.sample` 审计事件，含 `access` 档位，明文读取可追溯。
   采样端点同时接受 `QUERY` / `AUDITOR`，其余 `/api/query`、`/api/tables` 仍只要 `QUERY`。
   服务 Trino 账号（`lake_service`）默认只需视图 SELECT + 基础表 GRANT_SELECT，不需要 DDL 权限；
   但 AUDITOR 档采样走的是基础表，**默认 rules.json 只给 GRANT_SELECT 会被 Trino 拒绝**。

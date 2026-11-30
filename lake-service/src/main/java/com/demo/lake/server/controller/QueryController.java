@@ -145,8 +145,25 @@ public class QueryController {
             @Parameter(description = "表名", example = "orders") @PathVariable String table,
             @Parameter(description = "采样行数，默认 10") @RequestParam(defaultValue = "10") int limit,
             @Parameter(hidden = true) Principal principal) {
+        String actor = ClientIdentity.actor(principal);
         MaskingCatalog.Access access = accessOf(principal);
-        return queryService.sampleWithQuota(ClientIdentity.actor(principal), table, limit, access);
+        return queryService.sampleWithQuota(actor, table, limit, access)
+                .doOnSuccess(result -> auditSample(actor, table, access, limit, "success", result.rowCount()))
+                .doOnError(e -> auditSample(actor, table, access, limit, "error", 0));
+    }
+
+    /**
+     * 采样直接返回明细行（AUDITOR 档是基础表明文），必须留痕：谁、读了哪张表、用什么脱敏档、读了多少行。
+     * 采样 SQL 由这几个参数唯一决定，不需要再写原文保险箱。
+     */
+    private void auditSample(String actor, String table, MaskingCatalog.Access access, int limit,
+                             String outcome, int rows) {
+        auditService.record("table.sample", actor, Map.of(
+                "table", table,
+                "access", access.name(),
+                "limit", String.valueOf(limit),
+                "outcome", outcome,
+                "rows", String.valueOf(rows)));
     }
 
     /** 服务角色 → 脱敏档位：AUDITOR 看明文，ANALYST 看 merchant_id 明文，其余一律最严 */
@@ -162,29 +179,49 @@ public class QueryController {
         return MaskingCatalog.Access.RESTRICTED;
     }
 
-    /** 有效配置回显：只给非敏感项，S3 密钥用 PlatformConfig.describe() 打码后的结果 */
-    @Operation(summary = "生效配置回显", description = "只回显非敏感项；S3 密钥等由 PlatformConfig.describe() 打码")
+    /**
+     * 配置回显：普通查询账号只拿页面要用的目录名与查询上限；
+     * 内部拓扑（Trino / warehouse / HMS / 命令模板 / 连接池）只给 BATCH 及以上。
+     * 关掉鉴权时按开发模式全量回显。
+     */
+    @Operation(summary = "生效配置回显",
+            description = "QUERY 只回显目录名与查询上限；BATCH/OPS 额外回显连接与作业执行拓扑")
     @GetMapping("/config")
-    public Map<String, Object> config() {
+    public Map<String, Object> config(@Parameter(hidden = true) Principal principal) {
+        boolean internal = !properties.getSecurity().isEnabled() || hasRole(principal, "BATCH");
         Map<String, Object> out = new LinkedHashMap<>();
-        out.put("platform", platformConfig.describe());
         out.put("catalog", platformConfig.catalogName());
         out.put("database", platformConfig.database());
-        out.put("warehouse", platformConfig.warehouse());
-        out.put("writeMode", platformConfig.writeMode());
-        out.put("trinoUrl", platformConfig.trinoJdbcUrl());
-        out.put("query", Map.of(
-                "maxRows", properties.getQuery().getMaxRows(),
-                "timeoutSeconds", properties.getQuery().getTimeoutSeconds(),
-                "poolSize", properties.getQuery().getPoolSize(),
-                "allowWrites", properties.getQuery().isAllowWrites()));
+
+        Map<String, Object> query = new LinkedHashMap<>();
+        query.put("maxRows", properties.getQuery().getMaxRows());
+        query.put("timeoutSeconds", properties.getQuery().getTimeoutSeconds());
+        query.put("allowWrites", properties.getQuery().isAllowWrites());
+        if (internal) {
+            query.put("poolSize", properties.getQuery().getPoolSize());
+        }
+        out.put("query", query);
+
         Map<String, Object> batch = new LinkedHashMap<>();
         batch.put("enabled", properties.getBatch().isEnabled());
-        batch.put("commandTemplate", properties.getBatch().getCommandTemplate());
         batch.put("allowedJobs", properties.getBatch().getAllowedJobs());
         // 页面卡片：白名单 ∩ LakeJobs.METAS。标题/描述只在 common 维护一份，前端纯渲染
         batch.put("jobs", JobView.of(LakeJobs.visible(properties.getBatch().getAllowedJobs())));
+        if (internal) {
+            batch.put("commandTemplate", properties.getBatch().getCommandTemplate());
+        }
         out.put("batch", batch);
+
+        if (internal) {
+            out.put("platform", platformConfig.describe());
+            out.put("warehouse", platformConfig.warehouse());
+            out.put("writeMode", platformConfig.writeMode());
+            out.put("trinoUrl", platformConfig.trinoJdbcUrl());
+        }
         return out;
+    }
+
+    private static boolean hasRole(Principal principal, String role) {
+        return principal instanceof ApiPrincipal api && api.roles().contains(role);
     }
 }

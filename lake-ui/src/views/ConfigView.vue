@@ -9,6 +9,9 @@ const loading = ref(false)
 
 const cfg = computed(() => store.config)
 
+/** 内部拓扑只有 BATCH/OPS 拿得到；普通查询账号隐藏对应卡片与字段 */
+const hasTopology = computed(() => Boolean(cfg.value?.trinoUrl || cfg.value?.platform))
+
 /** 兜底格式化：数组里是对象时取 name，绝不让 [object Object] 露到页面上 */
 function fmtValue(v) {
   if (v === null || v === undefined) return '—'
@@ -108,10 +111,10 @@ onMounted(reload)
       <el-card>
         <template #header><span class="card-title">Trino 连接</span></template>
         <el-descriptions :column="1" size="small" class="kv">
-          <el-descriptions-item label="JDBC URL">
+          <el-descriptions-item v-if="cfg.trinoUrl" label="JDBC URL">
             <span class="mono wrap">{{ cfg.trinoUrl }}</span>
           </el-descriptions-item>
-          <el-descriptions-item label="连接池">{{ cfg.query?.poolSize }} 个连接</el-descriptions-item>
+          <el-descriptions-item v-if="cfg.trinoUrl" label="连接池">{{ cfg.query?.poolSize }} 个连接</el-descriptions-item>
           <el-descriptions-item label="单次上限">{{ cfg.query?.maxRows }} 行</el-descriptions-item>
           <el-descriptions-item label="查询超时">{{ cfg.query?.timeoutSeconds }} s</el-descriptions-item>
           <el-descriptions-item label="允许写">
@@ -120,10 +123,13 @@ onMounted(reload)
             </el-tag>
           </el-descriptions-item>
         </el-descriptions>
+        <span v-if="!cfg.trinoUrl" class="faint note">
+          连接地址与连接池只有 BATCH / OPS 角色可见；查询上限对所有账号开放
+        </span>
       </el-card>
     </div>
 
-    <el-card>
+    <el-card v-if="hasTopology">
       <template #header>
         <div class="card-head">
           <div class="head-left">
@@ -145,7 +151,8 @@ onMounted(reload)
         <div class="card-head">
           <div class="head-left">
             <span class="card-title">作业编排</span>
-            <el-tag size="small" effect="light" type="info">命令由模板拼接，作业名必须命中白名单</el-tag>
+            <el-tag size="small" effect="light" type="info">作业名必须命中白名单</el-tag>
+            <span v-if="!cfg.batch?.commandTemplate" class="faint note">命令模板仅 BATCH / OPS 可见</span>
           </div>
         </div>
       </template>
