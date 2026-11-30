@@ -3,6 +3,7 @@ package com.demo.lake.server.batch.store;
 import com.demo.lake.server.batch.model.BatchRun;
 
 import java.time.Instant;
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 
@@ -32,6 +33,16 @@ public interface RunStateStore {
 
     /** 只刷新指定 run 的心跳：注册里还活着的 run 才续期，避免一次写库失败留下永久 RUNNING */
     void heartbeat(String runId, Instant now);
+
+    /**
+     * 一轮心跳批量刷新，活跃 run 多时把 N 次写库压成一条 UPDATE。
+     * 默认实现逐条续期，只给内存态实现/测试替身用；JDBC 实现必须覆盖。
+     */
+    default void heartbeat(Collection<String> runIds, Instant now) {
+        for (String runId : runIds) {
+            heartbeat(runId, now);
+        }
+    }
 
     /** 心跳超时的 RUNNING 记录，等待和湖表终态对账 */
     List<BatchRun> staleRunning(Instant before);

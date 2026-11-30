@@ -35,10 +35,12 @@ class StateDbDdlTest {
         assertTrue(StateDbDdl.queryText().contains(StateDbTables.QUERY_TEXT));
 
         List<String> indexes = StateDbDdl.queryIndexes();
-        assertTrue(indexes.size() == 2);
+        assertTrue(indexes.size() == 3);
         assertTrue(indexes.get(0).contains(StateDbTables.QUERY_EVENTS));
-        assertTrue(indexes.get(1).contains(StateDbTables.QUERY_LEASES));
+        assertTrue(indexes.get(1).contains(StateDbTables.QUERY_EVENTS));
+        assertTrue(indexes.get(2).contains(StateDbTables.QUERY_LEASES));
         assertTrue(StateDbDdl.batchRunsIndex().contains(StateDbTables.BATCH_RUNS));
+        assertTrue(StateDbDdl.batchRunsStatusIndex().contains(StateDbTables.BATCH_RUNS));
     }
 
     @Test

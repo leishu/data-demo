@@ -103,7 +103,14 @@ public class LakeProperties {
             private String url = "jdbc:postgresql://localhost:5432/metastore";
             private String user = "hive";
             private String password = "hive";
+            /**
+             * 配额/调度/心跳/日志共用。实测（真实 Postgres，64 线程反复 acquire/release）：
+             * 放大到 8/16 会让更多事务同时挤在 query-quota 行锁上，吞吐和 p95 都更差；
+             * 在配额改成分片计数器之前，池子维持 4 更稳。要扩容先拆池或改算法。
+             */
             private int poolSize = 4;
+            /** 借不到连接时快速失败，别把 Netty/虚拟线程挂满 30 秒 */
+            private int connectionTimeoutMs = 5_000;
             /** 心跳周期：更新本实例名下 RUNNING 记录的心跳时间 */
             private int heartbeatSeconds = 15;
             /** 超过这个时间没心跳的 RUNNING 记录视为实例失联，进入对账 */

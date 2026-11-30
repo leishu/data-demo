@@ -29,13 +29,14 @@ public final class StateDbDdl {
     private static final String BATCH_RUNS_INDEX = "sql/state/31_batch_runs_index.sql";
     private static final String BATCH_RUNS_ADD_HANDLE = "sql/state/32_batch_runs_add_handle.sql";
     private static final String IDEMPOTENCY = "sql/state/33_idempotency.sql";
+    private static final String BATCH_RUNS_STATUS_INDEX = "sql/state/34_batch_runs_status_index.sql";
     private static final String BATCH_LOG_LINES = "sql/state/40_batch_log_lines.sql";
     private static final String QUERY_TEXT = "sql/state/50_query_text.sql";
 
     private static final List<String> ALL = Collections.unmodifiableList(Arrays.asList(
             SCHEMA_BATCH, SCHEMA_AUDIT, SERVER_LOCKS,
             QUERY_LEASES, QUERY_EVENTS, QUERY_INDEXES,
-            BATCH_RUNS, BATCH_RUNS_INDEX, BATCH_RUNS_ADD_HANDLE, IDEMPOTENCY,
+            BATCH_RUNS, BATCH_RUNS_INDEX, BATCH_RUNS_ADD_HANDLE, IDEMPOTENCY, BATCH_RUNS_STATUS_INDEX,
             BATCH_LOG_LINES, QUERY_TEXT));
 
     private StateDbDdl() {
@@ -66,7 +67,7 @@ public final class StateDbDdl {
         return one(QUERY_EVENTS);
     }
 
-    /** 查询配额的 2 条索引，缺了只影响性能，调用方可单独吞异常。 */
+    /** 查询配额的 3 条索引，缺了只影响性能，调用方可单独吞异常。 */
     public static List<String> queryIndexes() {
         return statements(QUERY_INDEXES);
     }
@@ -77,6 +78,11 @@ public final class StateDbDdl {
 
     public static String batchRunsIndex() {
         return one(BATCH_RUNS_INDEX);
+    }
+
+    /** 调度按状态计数/认领用的索引，缺了只影响性能，调用方单独吞异常。 */
+    public static String batchRunsStatusIndex() {
+        return one(BATCH_RUNS_STATUS_INDEX);
     }
 
     /** 老库升级用的列定义片段（不带分号，供 ALTER TABLE ... ADD COLUMN 拼接）。 */

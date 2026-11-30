@@ -23,6 +23,7 @@ import reactor.util.retry.Retry;
 
 import java.sql.Connection;
 import java.sql.DriverManager;
+import java.sql.Savepoint;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.sql.Types;
@@ -42,6 +43,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
  *
  * <p>并发名额用的是带过期时间的租约行，而不是一个只增只减的计数器：实例被 kill 时
  * {@code usingWhen} 的清理来不及跑，租约到期后会被下一次请求顺手回收，不会永久吃掉额度。</p>
+ *
+ * <p>每把全局锁都带 {@code SET LOCAL lock_timeout}（上限取 acquire-timeout-ms）：
+ * 高并发下等锁失败按「名额忙」处理，不会让请求挂过 deadline，也不会长期占用状态库连接。</p>
  *
  * <p><b>等名额的方式</b>：Postgres 下维护一条独立的非池化长连接执行 {@code LISTEN query_slot_free}，
  * {@link Permit#close()} 归还租约后发 {@code pg_notify} 唤醒本地等待者重查名额。通知可能丢失
@@ -257,10 +261,11 @@ class QueryQuotaService {
         int maxConcurrent = Math.max(1, properties.getQuery().getMaxConcurrentQueries());
         long leaseMs = Math.max(1, properties.getQuery().getTimeoutSeconds()) * 1000L + LEASE_SLACK_MS;
         String permitId = UUID.randomUUID().toString();
-        long deadline = System.currentTimeMillis() + Math.max(1, properties.getQuery().getAcquireTimeoutMs());
+        long lockTimeoutMs = Math.max(1, properties.getQuery().getAcquireTimeoutMs());
+        long deadline = System.currentTimeMillis() + lockTimeoutMs;
 
         return Mono.defer(() -> Mono.fromCallable(
-                        () -> new Attempt(tryOnce(key, maxRate, maxConcurrent, permitId, leaseMs)))
+                        () -> new Attempt(tryOnce(key, maxRate, maxConcurrent, permitId, leaseMs, lockTimeoutMs)))
                         .subscribeOn(blocking))
                 .flatMap(attempt -> {
                     String reason = attempt.reason();
@@ -306,9 +311,16 @@ class QueryQuotaService {
     }
 
     /** @return null 表示拿到名额；否则是拒绝原因（rate-limit / concurrency） */
-    private String tryOnce(String client, int maxRate, int maxConcurrent, String permitId, long leaseMs) {
+    private String tryOnce(String client, int maxRate, int maxConcurrent, String permitId,
+                           long leaseMs, long lockTimeoutMs) {
         return tx.execute(status -> jdbc.execute((ConnectionCallback<String>) conn -> {
-            DbLocks.lock(conn, DbLocks.QUERY_QUOTA);
+            try {
+                DbLocks.lockWithTimeout(conn, DbLocks.QUERY_QUOTA, lockTimeoutMs);
+            } catch (SQLException e) {
+                // 等锁超时也走重试（最终 429），不要变成 500 或一直挂着
+                status.setRollbackOnly();
+                return "concurrency";
+            }
             long now = System.currentTimeMillis();
             jdbc.update(DELETE_OLD_EVENTS, now - WINDOW_MS);
             // 崩溃实例没来得及 close 的租约，到期后在这里顺手回收
@@ -333,34 +345,28 @@ class QueryQuotaService {
     }
 
     private void releaseSlot(String permitId) {
+        long lockTimeoutMs = Math.max(1, properties.getQuery().getAcquireTimeoutMs());
         try {
             tx.execute(status -> jdbc.execute((ConnectionCallback<Void>) conn -> {
-                DbLocks.lock(conn, DbLocks.QUERY_QUOTA);
+                DbLocks.lockWithTimeout(conn, DbLocks.QUERY_QUOTA, lockTimeoutMs);
                 jdbc.update(DELETE_LEASE, permitId);
+                // pg_notify 是事务性的：随删除一起 commit 后才投递，等待者醒来一定能看见空出的名额。
+                // 放在同一事务里省掉一次连接借还；通知本身 best-effort，失败只回滚通知，不丢名额归还。
+                if (postgres) {
+                    Savepoint beforeNotify = conn.setSavepoint();
+                    try (Statement stmt = conn.createStatement()) {
+                        stmt.execute(NOTIFY_SQL);
+                    } catch (SQLException e) {
+                        conn.rollback(beforeNotify);
+                        log.warn("通知查询名额释放失败（等待者仍会超时兜底）: {}", e.getMessage());
+                    } finally {
+                        conn.releaseSavepoint(beforeNotify);
+                    }
+                }
                 return null;
             }));
         } catch (DataAccessException e) {
-            log.error("归还查询名额失败: {}", e.getMessage());
-            return;
-        }
-        // 删除先提交、再通知：被唤醒的等待者重查时一定能看见已释放的名额。
-        // 通知走独立短连接且 best-effort，失败不影响已经提交的归还。
-        notifySlotFree();
-    }
-
-    private void notifySlotFree() {
-        if (!postgres) {
-            return;
-        }
-        try {
-            jdbc.execute((ConnectionCallback<Void>) conn -> {
-                try (Statement st = conn.createStatement()) {
-                    st.execute(NOTIFY_SQL);
-                }
-                return null;
-            });
-        } catch (DataAccessException e) {
-            log.warn("通知查询名额释放失败（等待者仍会超时兜底）: {}", e.getMessage());
+            log.error("归还查询名额失败（租约到期后会被回收）: {}", e.getMessage());
         }
     }
 

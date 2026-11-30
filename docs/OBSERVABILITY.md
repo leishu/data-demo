@@ -42,7 +42,18 @@ lake-service 用 Micrometer 埋点，同时暴露 `GET /actuator/metrics`（人�
 `lake.metrics.governance.enabled/interval-seconds` 调整。服务只暴露数字，不在 Java 里判定告警，
 阈值交给 Prometheus 规则比较。
 
-Spring Boot 自带 `http.server.requests`、`jvm.*`、`hikari.*` 等基础指标，不再重复定义。
+Spring Boot 自带 `http.server.requests`、`jvm.*`、`hikari.*` 等基础指标，不再重复定义。状态库连接池在
+`hikari.*` 里按 `pool=batch-state` 区分（Trino 池是 `pool=trino`）；并发压测重点看
+`hikaricp_connections_pending` 是否持续非零——它说明配额/调度在等连接，而不是额度本身不够。
+
+**配额压测实测**（本机 Postgres 16，64 线程反复 acquire/release，各 200 次）：池 4 / 8 / 16 的吞吐
+约 439 / 424 / 412 次每秒，p95 约 90 / 95 / 99 ms。当前配额仍是单行锁，放大连接池只会让更多事务
+同时挤在同一行上，所以在分片计数器落地前 `lake.batch.state.pool-size` 保持 4；先降锁竞争，再谈扩容。
+
+复现命令已固化在仓库：`bin/load-test.sh quota 64 200 64 4`（第 4 个参数换成 8/16 做对比）、
+`bin/load-test.sh http 96 5`（需先启动服务，看 429 是否落在 `acquire-timeout-ms` 边界）。
+工具源码在 `bin/load-test/`，不进 Maven 源码树，也不参与 CI 默认流程；quota 模式默认会清空
+`lake_batch.query_events` / `query_leases`，不要对仍有用户查询的共享状态库运行。
 
 **Prometheus 命名换算**：Micrometer 的 `lake.query.executed` 在抓取文本里是 `lake_query_executed_total`；
 timer 会展开成 `lake_query_duration_seconds_bucket` / `_sum` / `_count`；gauge 保持

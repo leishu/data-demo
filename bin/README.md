@@ -18,6 +18,7 @@ AI 助手改代码后需要重跑的命令见 [AGENTS.md「修改前的校验思
 | `storage-lifecycle.sh` | 配置了 bucket lifecycle 模板 | `bin/storage-lifecycle.sh` |
 | `install-docker.sh` | 一次性安装 Docker Engine + Compose v2 | `bash bin/install-docker.sh` |
 | `build-ui.sh` | 前端构建（Vite → `lake-service/src/main/resources/static/ui/`，随 jar 打包） | `bin/build-ui.sh`；或 `npm --prefix lake-ui run dev` 开发模式 |
+| `load-test.sh` | 可选压测：配额行锁直连 Postgres / 查询入口 HTTP（Python 标准库） | `bin/load-test.sh quota 32 300 64 4`；`bin/load-test.sh http 96 5`；资源在 `bin/load-test/`，用法 `bin/load-test.sh help` |
 
 **命令行直跑的日志**：`dev-batch.sh` 会自动编 run_id（尊重 `--run-id`），用 `tee` 把 stdout 同时写到终端和 `logs/batch/<runId>.log`，并通过 `BATCH_RUN_ID` / `BATCH_RUN_LOG` 传给 BatchApp。因此 `ops.batch_runs.log_file` 有值，控制台「日志尾部」可从该文件回放；日志目录可用 `LAKE_BATCH_LOG_DIR` 覆盖。服务触发的作业由执行器接管日志与 run_id，脚本不会重复接管。注意共享表 `lake_batch.batch_log_lines` 仍只由服务执行器写入，CLI 直跑的日志跨实例不可见。
 
@@ -32,3 +33,4 @@ AI 助手改代码后需要重跑的命令见 [AGENTS.md「修改前的校验思
 | 语义层/审计异常 | `curl -u operator:operator http://localhost:8088/api/config` |
 | 怀疑查询被拒 | `curl -u viewer:viewer -H 'Content-Type: application/json' -d '{"sql":"update t set x=1"}' http://localhost:8088/api/query` 应报只读拦截；注意 `bin/trino-query.sh` 直连 Trino，不经过 SqlGuard |
 | 脱敏视图没建出来 | 先看服务启动日志的「创建脱敏视图失败」，再 `bin/init-views.sh --print-only` 查渲染 SQL；安全 profile 下用 `--user etl` |
+| 怀疑并发/配额瓶颈 | `bin/load-test.sh quota 64 200 64 4`（第 4 个参数换 8/16 对比池大小）；`bin/load-test.sh http 96 5` 看 429 是否卡在 `acquire-timeout-ms`。**quota 模式默认清空配额表，别在共享状态库上跑** |

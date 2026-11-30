@@ -19,6 +19,8 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Types;
 import java.time.Instant;
+import java.util.Collection;
+import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
 
@@ -35,6 +37,8 @@ import java.util.Optional;
 public class JdbcRunStateStore implements RunStateStore {
 
     private static final String TABLE = StateDbTables.BATCH_RUNS;
+    /** 调度在后台线程跑：等锁也要有上限，否则一条卡住的事务会长期占着状态库连接 */
+    private static final long DISPATCH_LOCK_TIMEOUT_MS = 3_000;
     /** SQL 里的状态字面量统一取自枚举，避免与 Java 侧定义漂移 */
     private static final String S_RUNNING = BatchRunStatus.RUNNING.name();
     private static final String S_QUEUED = BatchRunStatus.QUEUED.name();
@@ -79,6 +83,11 @@ public class JdbcRunStateStore implements RunStateStore {
             UPDATE %s SET heartbeat_ms=?, updated_ms=?
             WHERE run_id=? AND status=?
             """.formatted(TABLE);
+    /** 占位符个数按本轮活跃 run 数拼，值仍走 ? 绑定；H2 不支持 ANY(?) 数组参数 */
+    private static final String HEARTBEAT_BATCH = """
+            UPDATE %s SET heartbeat_ms=?, updated_ms=?
+            WHERE status=? AND run_id IN (%s)
+            """;
     private static final String MARK_LOST = """
             UPDATE %s SET status=?, exit_code=1, finished_ms=?,
             duration_ms=? - started_ms, message=?, updated_ms=? WHERE run_id=? AND status=?
@@ -104,7 +113,12 @@ public class JdbcRunStateStore implements RunStateStore {
         try {
             jdbc.execute(StateDbDdl.schemaBatch());
             jdbc.execute(StateDbDdl.batchRuns());
-            jdbc.execute(StateDbDdl.batchRunsIndex());
+            try {
+                jdbc.execute(StateDbDdl.batchRunsIndex());
+                jdbc.execute(StateDbDdl.batchRunsStatusIndex());
+            } catch (DataAccessException ignored) {
+                // 老版本 H2 可能不支持 IF NOT EXISTS；索引只是优化，缺了不影响正确性
+            }
             // 老库升级：幂等/调度引入的新列按需补上（Postgres 与 H2 都支持 information_schema）
             ensureColumn("handle", StateDbDdl.batchRunsAddHandle());
             jdbc.execute(StateDbDdl.idempotency());
@@ -192,9 +206,31 @@ public class JdbcRunStateStore implements RunStateStore {
 
     @Override
     public void heartbeat(String runId, Instant now) {
-        jdbc.update(HEARTBEAT,
-                new Object[]{now.toEpochMilli(), now.toEpochMilli(), runId, S_RUNNING},
-                new int[]{Types.BIGINT, Types.BIGINT, Types.VARCHAR, Types.VARCHAR});
+        heartbeat(List.of(runId), now);
+    }
+
+    @Override
+    public void heartbeat(Collection<String> runIds, Instant now) {
+        if (runIds.isEmpty()) {
+            return;
+        }
+        String placeholders = String.join(",", Collections.nCopies(runIds.size(), "?"));
+        Object[] params = new Object[runIds.size() + 3];
+        params[0] = now.toEpochMilli();
+        params[1] = now.toEpochMilli();
+        params[2] = S_RUNNING;
+        int index = 3;
+        for (String runId : runIds) {
+            params[index++] = runId;
+        }
+        int[] types = new int[params.length];
+        types[0] = Types.BIGINT;
+        types[1] = Types.BIGINT;
+        types[2] = Types.VARCHAR;
+        for (int i = 3; i < types.length; i++) {
+            types[i] = Types.VARCHAR;
+        }
+        jdbc.update(String.format(HEARTBEAT_BATCH, TABLE, placeholders), params, types);
     }
 
     @Override
@@ -256,7 +292,13 @@ public class JdbcRunStateStore implements RunStateStore {
         return tx.execute(status -> {
             // 名额检查 + 认领在同一把全局行锁内完成，跨实例也不会一起超员
             return jdbc.execute((ConnectionCallback<BatchRun>) conn -> {
-                DbLocks.lock(conn, DbLocks.DISPATCH);
+                try {
+                    DbLocks.lockWithTimeout(conn, DbLocks.DISPATCH, DISPATCH_LOCK_TIMEOUT_MS);
+                } catch (SQLException e) {
+                    // 等锁超时：本轮放弃认领，连接及时归还；下一轮扫描再试
+                    status.setRollbackOnly();
+                    return null;
+                }
                 if (jdbc.queryForObject(COUNT_BY_STATUS, Long.class, S_RUNNING)
                         >= maxConcurrent) {
                     status.setRollbackOnly();

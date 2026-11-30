@@ -101,6 +101,7 @@ public class LakeConfiguration {
         hikari.setPassword(state.getPassword());
         hikari.setDriverClassName("org.postgresql.Driver");
         hikari.setMaximumPoolSize(state.getPoolSize());
+        hikari.setConnectionTimeout(state.getConnectionTimeoutMs());
         hikari.setInitializationFailTimeout(-1);
         log.info("运行状态库 -> {} (pool={})", state.getUrl(), state.getPoolSize());
         return new HikariDataSource(hikari);

@@ -88,6 +88,21 @@ class JdbcRunStateStoreTest {
     }
 
     @Test
+    void 批量心跳一次刷新多个活跃run() throws Exception {
+        store.insert(running("bulk-1", Instant.now().minusSeconds(600)), "svc-a");
+        store.insert(running("bulk-2", Instant.now().minusSeconds(600)), "svc-a");
+        try (Connection c = open(); Statement s = c.createStatement()) {
+            s.executeUpdate("UPDATE lake_batch.batch_runs SET heartbeat_ms=0");
+        }
+        assertEquals(2, store.staleRunning(Instant.now().minusSeconds(120)).size());
+
+        store.heartbeat(List.of("bulk-1", "bulk-2"), Instant.now());
+        assertEquals(0, store.staleRunning(Instant.now().minusSeconds(120)).size());
+        // 空集合是心跳周期的常态（没有活跃作业），不能生成 IN () 这种无效 SQL
+        store.heartbeat(List.of(), Instant.now());
+    }
+
+    @Test
     void recent按开始时间倒序并限量() {
         Instant base = Instant.parse("2026-01-01T00:00:00Z");
         for (int i = 0; i < 5; i++) {

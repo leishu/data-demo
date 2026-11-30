@@ -67,8 +67,9 @@ public class JdbcLogStore implements LogStore {
         }
         try {
             tx.execute(status -> jdbc.execute((ConnectionCallback<Void>) conn -> {
-                // MAX(seq)+1 必须在锁内：同一 run 出现第二个写入者时，否则会主键冲突整批丢日志
-                DbLocks.lock(conn, DbLocks.LOG_APPEND);
+                // MAX(seq)+1 必须在锁内：同一 run 出现第二个写入者时，否则会主键冲突整批丢日志。
+                // 按 run 分锁：不同 run 的日志可以并行写，不再被一个全局锁串成一条队。
+                DbLocks.lock(conn, lockName(runId));
                 long seq = jdbc.queryForObject(MAX_SEQ, Long.class, runId);
                 long now = System.currentTimeMillis();
                 List<Object[]> batch = new ArrayList<>(lines.size());
@@ -123,6 +124,13 @@ public class JdbcLogStore implements LogStore {
             log.warn("过期作业日志清理失败: {}", e.getMessage());
             return 0;
         }
+    }
+
+    /** 锁行名有 64 字符上限；正常 run id 远小于此，超长时退回哈希，避免写不进锁表 */
+    private static String lockName(String runId) {
+        String prefix = DbLocks.LOG_APPEND + ":";
+        String name = prefix + runId;
+        return name.length() <= 64 ? name : prefix + Integer.toHexString(runId.hashCode());
     }
 
     private static String truncate(String line) {

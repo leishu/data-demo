@@ -78,12 +78,11 @@ public class BatchJobService {
         maintenance.add(Flux.interval(Duration.ofSeconds(Math.max(1, conf.getHeartbeatSeconds())))
                 .flatMap(tick -> Mono.fromCallable(() -> {
                     // 只给「执行器还活着」的 run 续心跳；写终态失败时心跳也会停，交给对账收尸
-                    for (String runId : liveRuns.snapshot()) {
-                        try {
-                            state.heartbeat(runId, Instant.now());
-                        } catch (RuntimeException e) {
-                            log.warn("run {} 心跳失败: {}", runId, e.getMessage());
-                        }
+                    // 批量 UPDATE：活跃作业多时避免 N 次状态库往返把连接池打满
+                    try {
+                        state.heartbeat(liveRuns.snapshot(), Instant.now());
+                    } catch (RuntimeException e) {
+                        log.warn("运行态心跳失败: {}", e.getMessage());
                     }
                     return true;
                 }).onErrorResume(e -> {

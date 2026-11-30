@@ -11,6 +11,11 @@ import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -49,6 +54,34 @@ class JdbcLogStoreTest {
         assertEquals(2000, tail.size());
         assertEquals("L10", tail.get(0).text());
         assertEquals("L2009", tail.get(tail.size() - 1).text());
+    }
+
+    @Test
+    void 不同run并发追加各自序号连续() throws Exception {
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        CountDownLatch start = new CountDownLatch(1);
+        try {
+            Future<?> first = pool.submit(() -> {
+                start.await();
+                store.append("parallel-1", IntStream.range(0, 100).mapToObj(i -> "a" + i).toList());
+                return null;
+            });
+            Future<?> second = pool.submit(() -> {
+                start.await();
+                store.append("parallel-2", IntStream.range(0, 100).mapToObj(i -> "b" + i).toList());
+                return null;
+            });
+            start.countDown();
+            first.get(5, TimeUnit.SECONDS);
+            second.get(5, TimeUnit.SECONDS);
+        } finally {
+            pool.shutdownNow();
+        }
+
+        assertEquals(100, store.tail("parallel-1", 1000).size());
+        assertEquals(100, store.tail("parallel-2", 1000).size());
+        assertEquals("a0", texts(store.tail("parallel-1", 1000)).getFirst());
+        assertEquals("b0", texts(store.tail("parallel-2", 1000)).getFirst());
     }
 
     @Test
