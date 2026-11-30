@@ -4,6 +4,7 @@ import com.demo.lake.server.observability.store.AuditBuffer;
 import com.demo.lake.server.observability.model.AuditEvent;
 import com.demo.lake.server.observability.service.AuditService;
 import com.demo.lake.server.observability.store.AuditTextStore;
+import com.demo.lake.server.support.ClientIdentity;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.responses.ApiResponse;
@@ -55,7 +56,7 @@ public class AuditController {
             @Parameter(hidden = true) Principal principal) {
         AuditTextStore.TextRecord record = auditTextStore.find(eventId).orElseThrow(() ->
                 new ResponseStatusException(HttpStatus.NOT_FOUND, "没有这条查询原文，或保险箱未开启"));
-        auditService.record("audit.text_access", actor(principal),
+        auditService.record("audit.text_access", ClientIdentity.actor(principal),
                 Map.of("event_id", eventId, "reason", reason));
 
         return ResponseEntity.ok()
@@ -83,15 +84,11 @@ public class AuditController {
             @Parameter(description = "true=置位保全，false=解除") @RequestParam(defaultValue = "true") boolean hold,
             @Parameter(hidden = true) Principal principal) {
         boolean ok = auditTextStore.setLegalHold(eventId, hold);
-        auditService.record("audit.text_hold", actor(principal),
+        auditService.record("audit.text_hold", ClientIdentity.actor(principal),
                 Map.of("event_id", eventId, "hold", String.valueOf(hold)));
         if (!ok) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "没有这条查询原文");
         }
         return Map.of("event_id", eventId, "legal_hold", hold);
-    }
-
-    private static String actor(Principal principal) {
-        return principal == null || principal.getName() == null ? "anonymous" : principal.getName();
     }
 }

@@ -48,6 +48,8 @@
       在模块内把 release 覆盖成 21；本文件保持 11 以适配 Spark 集群。
     -->
     <spring.boot.version>4.2.0</spring.boot.version>
+    <!-- 与 Boot 4.2.0 传递的 spring-web 对齐，MockServerHttpRequest 单测用 -->
+    <spring.framework.version>7.1.0</spring.framework.version>
     <!-- 与 Boot 4.2.0 自带的 micrometer-core 对齐（见 mvn dependency:tree），Prometheus registry 不要另起版本 -->
     <micrometer.version>1.18.0</micrometer.version>
     <!-- springdoc 3.x 对应 Boot 4（2.x 只支持 Boot 3）；3.1.1 基于 Boot 4.1.0，实测与 4.2.0 兼容 -->
@@ -180,6 +182,11 @@
         <groupId>org.springframework.boot</groupId>
         <artifactId>spring-boot-starter-actuator</artifactId>
         <version>${spring.boot.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>org.springframework</groupId>
+        <artifactId>spring-test</artifactId>
+        <version>${spring.framework.version}</version>
       </dependency>
       <!-- Prometheus registry：接上 Micrometer 后 /actuator/prometheus 才输出可被抓取的文本 -->
       <dependency>

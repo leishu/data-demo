@@ -9,6 +9,7 @@ import com.demo.lake.server.config.LakeProperties;
 import com.demo.lake.server.observability.service.AuditService;
 import com.demo.lake.server.observability.store.AuditTextStore;
 import com.demo.lake.server.observability.service.LakeMetrics;
+import com.demo.lake.server.support.ClientIdentity;
 import com.demo.lake.server.query.service.InvalidSemanticQueryException;
 import com.demo.lake.server.query.model.QueryResult;
 import com.demo.lake.server.query.service.QueryService;
@@ -100,9 +101,8 @@ public class SemanticController {
                                    @Parameter(hidden = true) Principal principal,
                                    @Parameter(hidden = true) ServerHttpRequest http) {
         String sql = sql(request, SemanticSqlRenderer.Dialect.TRINO);
-        String actor = principal == null || principal.getName() == null ? "anonymous" : principal.getName();
-        String ip = http == null || http.getRemoteAddress() == null
-                ? null : http.getRemoteAddress().getAddress().getHostAddress();
+        String actor = ClientIdentity.actor(principal);
+        String ip = ClientIdentity.clientIp(http);
         return queryService.queryWithQuota(actor, sql, request.limit())
                 .doOnSuccess(result -> {
                     metrics.queryExecuted(true, result.elapsedMs(), result.rows().size());

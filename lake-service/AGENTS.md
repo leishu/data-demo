@@ -41,6 +41,7 @@ lake-service/src/main/java/com/demo/lake/server/
 ├── filter/                              # WebAccessLogFilter
 ├── health/TrinoHealthIndicator.java     # /actuator/health（trino 组件）
 └── support/                             # StateDbDdl（DDL 模板装载）/ StateDbTables（表名单一事实源）/ DbLocks
+                                         # + ClientIdentity（actor / clientIp / clientAddress，控制器与访问日志共用）
 
 lake-service/src/main/resources/sql/state/   # H2/Postgres 双兼容 DDL：schema / 各表 / 索引 / 迁移列定义
 ```

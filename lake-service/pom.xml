@@ -90,6 +90,12 @@
       <artifactId>junit-jupiter</artifactId>
       <scope>test</scope>
     </dependency>
+    <!-- MockServerHttpRequest：给控制器公共身份提取逻辑造 HTTP 入参 -->
+    <dependency>
+      <groupId>org.springframework</groupId>
+      <artifactId>spring-test</artifactId>
+      <scope>test</scope>
+    </dependency>
     <!-- 命名架构守卫：注解与角色后缀的一致性（Checkstyle 看源码，ArchUnit 看字节码） -->
     <dependency>
       <groupId>com.tngtech.archunit</groupId>

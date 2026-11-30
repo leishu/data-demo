@@ -14,6 +14,7 @@ import com.demo.lake.server.query.model.QueryResult;
 import com.demo.lake.server.query.model.TableInfo;
 import com.demo.lake.server.query.service.QueryService;
 import com.demo.lake.server.security.ApiPrincipal;
+import com.demo.lake.server.support.ClientIdentity;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.media.Schema;
@@ -71,8 +72,8 @@ public class QueryController {
                                    @Parameter(hidden = true) Principal principal,
                                    @Parameter(hidden = true) ServerHttpRequest http) {
         // 配额只罩用户发起的查询：内部读运行历史走 QueryService，不占名额
-        String actor = client(principal);
-        String ip = clientIp(http);
+        String actor = ClientIdentity.actor(principal);
+        String ip = ClientIdentity.clientIp(http);
         return queryService.queryWithQuota(actor, request.sql(), request.maxRows())
                 .doOnSuccess(result -> {
                     metrics.queryExecuted(true, result.elapsedMs(), result.rows().size());
@@ -94,13 +95,6 @@ public class QueryController {
         auditTextStore.save(eventId, actor, ip, sql);
     }
 
-    private static String clientIp(ServerHttpRequest http) {
-        if (http == null || http.getRemoteAddress() == null || http.getRemoteAddress().getAddress() == null) {
-            return null;
-        }
-        return http.getRemoteAddress().getAddress().getHostAddress();
-    }
-
     /**
      * 同一条 SQL 的流式版本：meta → rows(多批) → done，失败则 error。
      *
@@ -116,8 +110,8 @@ public class QueryController {
     public Flux<ServerSentEvent<QueryEvent>> queryStream(@RequestBody QueryRequest request,
                                                          @Parameter(hidden = true) Principal principal,
                                                          @Parameter(hidden = true) ServerHttpRequest http) {
-        String actor = client(principal);
-        String ip = clientIp(http);
+        String actor = ClientIdentity.actor(principal);
+        String ip = ClientIdentity.clientIp(http);
         return queryService.streamQueryWithQuota(actor, request.sql(), request.maxRows())
                 .map(ev -> ServerSentEvent.builder(ev).event(ev.type()).build())
                 .onErrorResume(e -> {
@@ -142,7 +136,7 @@ public class QueryController {
     @Operation(summary = "表清单", description = "读 information_schema，返回当前库的表及字段（字段 comment 即 DDL 里的中文名）")
     @GetMapping("/tables")
     public Mono<List<TableInfo>> tables(@Parameter(hidden = true) Principal principal) {
-        return queryService.listTablesWithQuota(client(principal));
+        return queryService.listTablesWithQuota(ClientIdentity.actor(principal));
     }
 
     @Operation(summary = "表采样", description = "按 limit 采样一张表；敏感表按角色走脱敏视图，返回结构与 /api/query 相同")
@@ -152,7 +146,7 @@ public class QueryController {
             @Parameter(description = "采样行数，默认 10") @RequestParam(defaultValue = "10") int limit,
             @Parameter(hidden = true) Principal principal) {
         MaskingCatalog.Access access = accessOf(principal);
-        return queryService.sampleWithQuota(client(principal), table, limit, access);
+        return queryService.sampleWithQuota(ClientIdentity.actor(principal), table, limit, access);
     }
 
     /** 服务角色 → 脱敏档位：AUDITOR 看明文，ANALYST 看 merchant_id 明文，其余一律最严 */
@@ -166,11 +160,6 @@ public class QueryController {
             }
         }
         return MaskingCatalog.Access.RESTRICTED;
-    }
-
-    /** 配额按认证账号分桶；没拿到 Principal（鉴权关闭时）退回匿名桶 */
-    private static String client(Principal principal) {
-        return principal == null || principal.getName() == null ? "anonymous" : principal.getName();
     }
 
     /** 有效配置回显：只给非敏感项，S3 密钥用 PlatformConfig.describe() 打码后的结果 */

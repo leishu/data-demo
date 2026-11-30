@@ -1,5 +1,6 @@
 package com.demo.lake.server.filter;
 
+import com.demo.lake.server.support.ClientIdentity;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.core.Ordered;
 import org.springframework.core.annotation.Order;
@@ -17,7 +18,6 @@ import org.springframework.web.server.WebFilterChain;
 import reactor.core.publisher.Mono;
 import reactor.core.publisher.SignalType;
 
-import java.net.InetSocketAddress;
 import java.util.AbstractMap;
 import java.util.List;
 import java.util.Map;
@@ -90,7 +90,7 @@ public class WebAccessLogFilter implements WebFilter {
                            long startNanos, SignalType signal, Throwable error) {
         long costMs = (System.nanoTime() - startNanos) / 1_000_000;
         String status = status(exchange, signal, error);
-        String client = clientAddress(exchange.getRequest());
+        String client = ClientIdentity.clientAddress(exchange.getRequest());
 
         if (error != null) {
             log.warn("<-- {} {} -> {}, cost={}ms, client={}, 异常: {}",
@@ -136,14 +136,6 @@ public class WebAccessLogFilter implements WebFilter {
         return target.length() <= MAX_LOGGED_LENGTH
                 ? target
                 : target.substring(0, MAX_LOGGED_LENGTH) + "...";
-    }
-
-    private static String clientAddress(ServerHttpRequest request) {
-        InetSocketAddress remote = request.getRemoteAddress();
-        if (remote == null) {
-            return "-";
-        }
-        return remote.getAddress() != null ? remote.getAddress().getHostAddress() : remote.getHostString();
     }
 
     private static boolean isExcluded(String path) {
