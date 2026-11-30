@@ -15,7 +15,10 @@ const runs = ref([])
 // 湖表历史这份的可用性：OK / NOT_INITIALIZED / UNAVAILABLE / ERROR，读不到只降级提示
 const historyInfo = ref(null)
 const runsError = ref(null)
-const runError = ref(null)
+/** 提交与详情读取分开存，避免互覆盖，也不会把详情错误显示成「作业提交失败」 */
+const submitError = ref(null)
+const detailError = ref(null)
+let lastJob = null
 const submitting = ref(null)
 const activeRun = ref(null)
 const logTail = ref([])
@@ -84,7 +87,8 @@ async function loadRuns() {
 
 async function submit(job) {
   submitting.value = job
-  runError.value = null
+  lastJob = job
+  submitError.value = null
   try {
     const run = await api.submitJob(job)
     activeRun.value = run
@@ -93,11 +97,25 @@ async function submit(job) {
     follow(run.id)
     await loadRuns()
   } catch (e) {
-    runError.value = e
+    submitError.value = e
     ElMessage.error(e.message || '提交失败')
   } finally {
     submitting.value = null
   }
+}
+
+function retrySubmit() {
+  if (lastJob) submit(lastJob)
+}
+
+function retryDetail() {
+  if (activeRun.value) showDetail(activeRun.value.id)
+}
+
+/** 网络错误（status=0）在服务恢复后自动消掉，别把上一次重启时的提示一直挂在页面上 */
+function clearRecoveredNetworkErrors() {
+  if (submitError.value?.status === 0) submitError.value = null
+  if (detailError.value?.status === 0) detailError.value = null
 }
 
 /** 停掉当前监控流与待执行的重连 */
@@ -132,6 +150,7 @@ function follow(id) {
       if (seq !== watchSeq) return
       activeRun.value = run
       watching.value = true
+      clearRecoveredNetworkErrors() // 详情流恢复，旧的网络错误可以撤掉
       retryDelay = 1000 // 收到帧说明链路通，下次断线从 1s 重新退避
       if (firstStatus) {
         firstStatus = false
@@ -200,6 +219,7 @@ async function inspect(run) {
 
 /** 支持 #/jobs?run=xxx 直达某次运行（便于贴链接给别人看） */
 async function showDetail(id) {
+  detailError.value = null
   try {
     const detail = await api.run(id, 80)
     activeRun.value = detail.run
@@ -207,7 +227,7 @@ async function showDetail(id) {
     await scrollLogBottom()
     if (detail.run.status === 'RUNNING') follow(detail.run.id)
   } catch (e) {
-    runError.value = e
+    detailError.value = e
   }
 }
 
@@ -216,6 +236,7 @@ function applyList(view) {
   runs.value = view?.runs || []
   historyInfo.value = view?.history || null
   runsError.value = null
+  clearRecoveredNetworkErrors()
 }
 
 /** 停掉列表流与待执行的重连；序号让迟到事件失效 */
@@ -348,7 +369,7 @@ onUnmounted(() => {
     </template>
   </el-card>
 
-  <ErrorNotice v-if="runError" :error="runError" title="作业提交失败" @retry="loadRuns" />
+  <ErrorNotice v-if="submitError" :error="submitError" title="作业提交失败" @retry="retrySubmit" />
 
   <div class="split">
     <el-card>
@@ -459,6 +480,13 @@ onUnmounted(() => {
           {{ detailRun.message || '选一条运行记录，这里显示退出码、耗时与日志尾部' }}
         </el-descriptions-item>
       </el-descriptions>
+
+      <ErrorNotice
+        v-if="detailError"
+        :error="detailError"
+        title="运行详情读取失败"
+        @retry="retryDetail"
+      />
 
       <div class="log-head">
         <span class="faint note">日志尾部（{{ logTail.length }} 行）</span>
