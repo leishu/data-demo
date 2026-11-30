@@ -29,16 +29,20 @@ class StateDbDdlTest {
         assertTrue(StateDbDdl.serverLocks().contains(StateDbTables.SERVER_LOCKS));
         assertTrue(StateDbDdl.queryLeases().contains(StateDbTables.QUERY_LEASES));
         assertTrue(StateDbDdl.queryEvents().contains(StateDbTables.QUERY_EVENTS));
+        assertTrue(StateDbDdl.queryWindows().contains(StateDbTables.QUERY_WINDOWS));
+        assertTrue(StateDbDdl.queryCounters().contains(StateDbTables.QUERY_COUNTERS));
+        assertTrue(StateDbDdl.batchCounters().contains(StateDbTables.BATCH_COUNTERS));
         assertTrue(StateDbDdl.batchRuns().contains(StateDbTables.BATCH_RUNS));
         assertTrue(StateDbDdl.idempotency().contains(StateDbTables.IDEMPOTENCY));
         assertTrue(StateDbDdl.batchLogLines().contains(StateDbTables.BATCH_LOG_LINES));
         assertTrue(StateDbDdl.queryText().contains(StateDbTables.QUERY_TEXT));
 
         List<String> indexes = StateDbDdl.queryIndexes();
-        assertTrue(indexes.size() == 3);
+        assertTrue(indexes.size() == 4);
         assertTrue(indexes.get(0).contains(StateDbTables.QUERY_EVENTS));
         assertTrue(indexes.get(1).contains(StateDbTables.QUERY_EVENTS));
         assertTrue(indexes.get(2).contains(StateDbTables.QUERY_LEASES));
+        assertTrue(indexes.get(3).contains(StateDbTables.QUERY_WINDOWS));
         assertTrue(StateDbDdl.batchRunsIndex().contains(StateDbTables.BATCH_RUNS));
         assertTrue(StateDbDdl.batchRunsStatusIndex().contains(StateDbTables.BATCH_RUNS));
     }

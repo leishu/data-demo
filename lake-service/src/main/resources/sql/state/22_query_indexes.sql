@@ -3,3 +3,5 @@
 CREATE INDEX IF NOT EXISTS idx_query_events_at ON lake_batch.query_events(at_ms);
 CREATE INDEX IF NOT EXISTS idx_query_events_client_at ON lake_batch.query_events(client, at_ms);
 CREATE INDEX IF NOT EXISTS idx_query_leases_expires ON lake_batch.query_leases(expires_ms);
+-- 桶化限流：按时间清理旧桶时走这个索引，按 client 计数走主键。
+CREATE INDEX IF NOT EXISTS idx_query_windows_bucket ON lake_batch.query_windows(bucket_ms);

@@ -25,7 +25,7 @@ import java.util.concurrent.atomic.AtomicLong;
  * 配额压测（可选工具，不在 Maven 源码树里，由 bin/load-test.sh 临时编译运行）。
  *
  * <p>放在与 {@link QueryQuotaService} 相同的包下，是为了直接调用包内可见的 acquire/release，
- * 不经过 HTTP/Trino，专门测「全局行锁 + 状态库连接池」的吞吐与尾延迟。</p>
+ * 不经过 HTTP/Trino，专门测「分片原子计数 + 桶化限流 + 状态库连接池」的吞吐与尾延迟。</p>
  *
  * <p>参数：threads ops maxConcurrent poolSize；连接信息走环境变量
  * {@code LAKE_LOAD_TEST_DB_URL / USER / PASSWORD}。默认会 TRUNCATE 配额两张表，

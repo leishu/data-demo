@@ -17,6 +17,9 @@ public final class StateDbTables {
     public static final String SERVER_LOCKS = "lake_batch.server_locks";
     public static final String QUERY_LEASES = "lake_batch.query_leases";
     public static final String QUERY_EVENTS = "lake_batch.query_events";
+    public static final String QUERY_WINDOWS = "lake_batch.query_windows";
+    public static final String QUERY_COUNTERS = "lake_batch.query_counters";
+    public static final String BATCH_COUNTERS = "lake_batch.batch_counters";
     public static final String QUERY_TEXT = "lake_audit.query_text";
 
     private StateDbTables() {

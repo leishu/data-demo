@@ -204,10 +204,12 @@ open http://localhost:8088/swagger-ui.html # 接口文档（OpenAPI 3 / Swagger 
   `operator/operator` 额外能触发作业和看 actuator 指标；页面、`/actuator/health`、`/actuator/info` 公开。
   生产环境请设 `lake.security.enabled=false`，由网关 / IdP 做认证授权（静态口令只适合本机演示）。
 - **查询有配额**。全局并发上限（`max-concurrent-queries`）+ 单账号滑动窗口
-  （`max-queries-per-minute`）都放在 Postgres（`lake_batch.query_leases` / `query_events`），
-  多实例共享同一份额度；并发名额是带过期时间的租约，实例崩溃没归还也会自动回收；
+  （`max-queries-per-minute`）都放在 Postgres，多实例共享同一份额度：并发名额用
+  `lake_batch.query_counters` 的分片原子计数（最多 32 片，总和等于上限），
+  `query_leases` 只记录谁占了哪一片，实例崩溃没归还时由下一次请求按数据库时钟回收；
+  限流用 `query_windows` 的一秒桶计数，60 个桶覆盖滑动窗口，不再「每次请求一行」。
   等不到名额返回 **429** 而不是一直挂着；内部读运行历史不占配额。
-  等名额走 Postgres `LISTEN query_slot_free` 推送（专用长连接，一次通知只唤醒一个本地等待者），
+  等名额走 Postgres `LISTEN query_slot_free` 推送（专用长连接，一次通知按空位唤醒多个本地等待者），
   LISTEN 不可用时退化为低频轮询（`quota-fallback-poll-ms`，默认 300ms）；
   `acquire-timeout-ms` 是最后兜底，防止通知丢失导致请求永久挂起。
 - **Trino 挂了服务照常启动**（连接池 `initializationFailTimeout=-1`），查询返回 **503** 并给出
@@ -215,8 +217,9 @@ open http://localhost:8088/swagger-ui.html # 接口文档（OpenAPI 3 / Swagger 
 - **批作业用子进程**，不在 Web 容器里养 SparkSession：内存、线程、崩溃隔离都更省心，
   换成 `spark-submit --master yarn ...` 也只改 `lake.batch.command-template`。
 - **作业走调度器，不再由请求线程直接 fork**。提交只落一条 `QUEUED` 记录；`JobDispatcher`
-  按提交顺序认领，名额检查与认领放在同一把数据库行锁里，多实例共享同一个并发上限
-  （`lake.batch.max-concurrent-jobs`）。执行方式可切：
+  按提交顺序认领（Postgres 用 `FOR UPDATE SKIP LOCKED`），名额是 `lake_batch.batch_counters`
+  的条件加一、终态时减一，多实例共享同一个并发上限（`lake.batch.max-concurrent-jobs`）。
+  执行方式可切：
   `local` 是本机子进程（默认），`kubernetes` 通过 K8s Job API 提交、轮询终态并把 Pod 日志搬进状态库，
   且可带 `Idempotency-Key` 去重——抢占幂等键和写入 `QUEUED` 在同一事务里，同一 key 并发重复 POST
   也只会得到同一条运行记录。

@@ -22,6 +22,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -160,6 +161,28 @@ class JdbcRunStateStoreTest {
     }
 
     @Test
+    void 调度计数器随认领与终态增减() throws Exception {
+        Instant now = Instant.now();
+        store.insert(queued("gate-1", now), "svc-a");
+        store.insert(queued("gate-2", now), "svc-a");
+        assertEquals(0, runningCounter());
+
+        BatchRun first = store.claimNextIfSlotAvailable("svc-a", 1);
+        assertNotNull(first);
+        assertEquals(1, runningCounter());
+        assertNull(store.claimNextIfSlotAvailable("svc-b", 1), "名额被占满时不能再认领");
+
+        store.finish(new BatchRun("gate-1", "init", "--job init", BatchRunStatus.SUCCEEDED, 0,
+                now, Instant.now(), 100L, null, "完成"));
+        assertEquals(0, runningCounter(), "终态归还名额");
+        assertNotNull(store.claimNextIfSlotAvailable("svc-b", 1));
+
+        store.markLost("gate-2", "实例失联", Instant.now());
+        assertEquals(0, runningCounter(), "失联终态也要归还名额");
+        assertEquals(0, store.runningCount(), "终态后没有 RUNNING 记录");
+    }
+
+    @Test
     void 失联终态保留耗时() {
         Instant started = Instant.now().minusSeconds(30);
         store.insert(running("lost", started), "svc-a");
@@ -172,6 +195,15 @@ class JdbcRunStateStoreTest {
     private static BatchRun queued(String id, Instant started) {
         return new BatchRun(id, "init", "--job init", BatchRunStatus.QUEUED, null,
                 started, null, null, null, "已排队");
+    }
+
+    private long runningCounter() throws Exception {
+        try (Connection conn = open(); Statement stmt = conn.createStatement();
+             ResultSet rs = stmt.executeQuery(
+                     "SELECT used FROM lake_batch.batch_counters WHERE name='running'")) {
+            rs.next();
+            return rs.getLong(1);
+        }
     }
 
     private Connection open() throws Exception {

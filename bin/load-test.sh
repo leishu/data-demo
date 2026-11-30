@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # 可选压测工具（不进 CI 默认流程）：配额行锁直连 Postgres / 查询入口 HTTP 压测。
 #
-#   bin/load-test.sh quota [threads=32] [ops=300] [max-concurrent=64] [pool-size=4]
+#   bin/load-test.sh quota [threads=32] [ops=300] [max-concurrent=64] [pool-size=16]
 #   bin/load-test.sh http  [threads=32] [count=3] [url=http://127.0.0.1:8088/api/query]
 #
 # 环境变量：
@@ -27,9 +27,9 @@ usage() {
   cat <<'EOF'
 用法: bin/load-test.sh <quota|http|help> [参数]
 
-  quota [threads=32] [ops=300] [max-concurrent=64] [pool-size=4]
-        直连状态库反复 acquire/release，测配额行锁的吞吐与延迟分位。
-        改第 4 个参数对比池 4/8/16；默认会清空配额表（见脚本头注释）。
+  quota [threads=32] [ops=300] [max-concurrent=64] [pool-size=16]
+        直连状态库反复 acquire/release，测分片计数器的吞吐与延迟分位。
+        改第 4 个参数对比池 4/16/32；默认会清空配额表（见脚本头注释）。
 
   http [threads=32] [count=3] [url=http://127.0.0.1:8088/api/query]
         用 Basic 账号并发打查询接口，统计 200/429/5xx 与延迟分位；服务需先启动。
@@ -56,7 +56,7 @@ find_jdk21() {
 }
 
 quota() {
-  local threads="${1:-32}" ops="${2:-300}" max_concurrent="${3:-64}" pool_size="${4:-4}"
+  local threads="${1:-32}" ops="${2:-300}" max_concurrent="${3:-64}" pool_size="${4:-16}"
   local java_home classpath
   java_home="$(find_jdk21)" || { err "需要 JDK 21：设 JAVA21_HOME 指到 jdk-21 目录"; exit 1; }
   export JAVA_HOME="$java_home"

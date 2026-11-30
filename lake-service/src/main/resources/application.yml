@@ -119,8 +119,8 @@ lake:
       url: jdbc:postgresql://localhost:5432/metastore
       user: hive
       password: hive
-      # 配额行锁未分片前放大池子只会加剧锁竞争（实测 4 优于 8/16）；扩容先拆池或改算法
-      pool-size: 4
+      # 配额已改成分片原子计数，池 16 优于池 4（实测 64 线程 1650/s vs 1280/s）
+      pool-size: 16
       connection-timeout-ms: 5000
       heartbeat-seconds: 15
       stale-after-seconds: 120

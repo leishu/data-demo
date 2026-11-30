@@ -104,11 +104,11 @@ public class LakeProperties {
             private String user = "hive";
             private String password = "hive";
             /**
-             * 配额/调度/心跳/日志共用。实测（真实 Postgres，64 线程反复 acquire/release）：
-             * 放大到 8/16 会让更多事务同时挤在 query-quota 行锁上，吞吐和 p95 都更差；
-             * 在配额改成分片计数器之前，池子维持 4 更稳。要扩容先拆池或改算法。
+             * 配额/调度/心跳/日志共用。P1 把配额与调度改成原子计数后，连接池不再挤在单行锁上：
+             * 实测 64 线程下池 16 约 1650/s、p95 27ms，池 4 约 1280/s、p95 33ms，所以回到 16。
+             * （P0 时期还是全局行锁时，池 4 反而优于 16；扩容结论随算法改变。）
              */
-            private int poolSize = 4;
+            private int poolSize = 16;
             /** 借不到连接时快速失败，别把 Netty/虚拟线程挂满 30 秒 */
             private int connectionTimeoutMs = 5_000;
             /** 心跳周期：更新本实例名下 RUNNING 记录的心跳时间 */

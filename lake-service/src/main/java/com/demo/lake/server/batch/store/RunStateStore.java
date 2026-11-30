@@ -67,7 +67,8 @@ public interface RunStateStore {
     /**
      * 在全局闸门内检查「RUNNING 数 &lt; max」并认领一条 QUEUED。
      *
-     * <p>检查和认领放在同一个数据库事务/行锁里，多实例不会各自误以为还有名额。</p>
+     * <p>名额条件加一与认领放在同一个数据库事务里，多实例不会各自误以为还有名额；
+     * Postgres 下认领候选走 FOR UPDATE SKIP LOCKED。</p>
      *
      * @return 认领到的 run；名额满或队列空时返回 null
      */

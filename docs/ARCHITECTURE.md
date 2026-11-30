@@ -45,10 +45,10 @@ Iceberg 是存储/表格式层（format-version=2）；catalog：本地为 hadoo
    `platform-common` 的 `SemanticCatalog` 定义 GMV / 净收入等指标；调用方只能选指标 + 白名单维度 + 过滤，服务端生成 SQL；`SemanticSqlRenderer` 同时产出 Trino / Spark 两种方言（引号风格不同、口径一致）。
 
 5. **服务无状态，作业由调度器编排**。
-   作业状态不放内存：提交落 `lake_batch.batch_runs` 的 `QUEUED` 记录，`JobDispatcher` 按提交顺序认领；并发名额（`lake.batch.max-concurrent-jobs`）在同一把 Postgres 行锁里检查+认领，多实例共享。等锁有上限（`SET LOCAL lock_timeout`），不会长期占住状态库连接；`status, started_ms` 索引覆盖按状态计数与认领扫描。执行方式可切：`local`（本机子进程）/ `kubernetes`（K8s Job API + 终态归档 Pod 日志）。
+   作业状态不放内存：提交落 `lake_batch.batch_runs` 的 `QUEUED` 记录，`JobDispatcher` 按提交顺序认领；并发名额（`lake.batch.max-concurrent-jobs`）在 `batch_counters` 上条件加一后认领、终态时减一，多实例共享；Postgres 用 `FOR UPDATE SKIP LOCKED` 取候选，不再有全局 DISPATCH 行锁。等锁有上限（`SET LOCAL lock_timeout`），`status, started_ms` 索引覆盖按状态计数与认领扫描。执行方式可切：`local`（本机子进程）/ `kubernetes`（K8s Job API + 终态归档 Pod 日志）。
 
 6. **查询有配额，只读守卫严格白名单**。
-   全局并发上限 + 单账号滑动窗口都放在 Postgres（`query_leases` / `query_events`），多实例共享；超限返回 **429**（不等待）。`SqlGuard` 默认只放行 `select/with/show/describe/explain`，特别看穿 `EXPLAIN ANALYZE`（Trino JDBC 的 `setReadOnly` 只是标记，内层语句没有服务端拦截）。
+   全局并发上限用 `query_counters` 的分片原子计数（`query_leases` 只做崩溃回收），单账号滑动窗口用 `query_windows` 的一秒桶计数，都在 Postgres 多实例共享；超限返回 **429**（不等待）。`SqlGuard` 默认只放行 `select/with/show/describe/explain`，特别看穿 `EXPLAIN ANALYZE`（Trino JDBC 的 `setReadOnly` 只是标记，内层语句没有服务端拦截）。
 
 7. **服务层不侵入 Spark 代码**。
    Spring 只在 driver/服务侧；批处理 jar 走 `spark-submit` / `java -cp`，要序列化到 executor，塞 `ApplicationContext` 只会让集群问题更难查。
@@ -91,7 +91,7 @@ lake-ui：独立 Vue 前端，构建产物进 lake-service 静态资源，不参
 | 运行状态 | Postgres `lake_batch.batch_runs` | 服务无状态；每 run 一条运行记录（run_id/job/status/耗时/日志路径） |
 | 全局湖表归档 | `ops.batch_runs` | `BatchApp` 写终态；`--no-record` 可关 |
 | 作业日志 | 本地 `logs/batch/{id}.log` / K8s Pod stdout | 每 run 尾部 2000 行 |
-| 查询租约/配额 | Postgres `lake_batch.query_leases` / `query_events` | 实例崩溃自动回收过期租约；`pg_notify` 在归还租约的同一事务里投递 |
+| 查询租约/配额 | Postgres `lake_batch.query_counters` / `query_leases` / `query_windows` | 分片原子计数占位；租约只记归属与过期时间，崩溃后按数据库时钟回收；限流按秒分桶 |
 | 审计事件 | `logs/audit.log` + 内存环形缓冲 | 只记身份/动作/结果 + SQL 指纹，不记 SQL 原文 |
 | 查询原文保险箱（可选） | Postgres `lake_audit.query_text` | AES-256 加密；写入前经 `SqlRedactor` 对字面量脱敏 |
 

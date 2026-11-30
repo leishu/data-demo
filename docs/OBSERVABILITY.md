@@ -46,11 +46,17 @@ Spring Boot 自带 `http.server.requests`、`jvm.*`、`hikari.*` 等基础指标
 `hikari.*` 里按 `pool=batch-state` 区分（Trino 池是 `pool=trino`）；并发压测重点看
 `hikaricp_connections_pending` 是否持续非零——它说明配额/调度在等连接，而不是额度本身不够。
 
-**配额压测实测**（本机 Postgres 16，64 线程反复 acquire/release，各 200 次）：池 4 / 8 / 16 的吞吐
-约 439 / 424 / 412 次每秒，p95 约 90 / 95 / 99 ms。当前配额仍是单行锁，放大连接池只会让更多事务
-同时挤在同一行上，所以在分片计数器落地前 `lake.batch.state.pool-size` 保持 4；先降锁竞争，再谈扩容。
+**配额压测实测**（本机 Postgres 16，64 线程反复 acquire/release，各 200 次）：
 
-复现命令已固化在仓库：`bin/load-test.sh quota 64 200 64 4`（第 4 个参数换成 8/16 做对比）、
+| 版本 | 池 4 | 池 16 |
+|---|---|---|
+| P0（全局行锁） | 439/s，p95 90ms | 412/s，p95 99ms |
+| P1（分片原子计数） | 1281/s，p95 33ms | **1648/s，p95 27ms** |
+
+结论随算法改变：全局行锁时期放大连接池只会让更多事务挤在同一行上；分片计数器落地后，
+池 16 反而比池 4 快约 29%。所以现在 `lake.batch.state.pool-size` 默认 16（32 与 16 基本持平）。
+
+复现命令已固化在仓库：`bin/load-test.sh quota 64 200 64 16`（第 4 个参数换成 4/32 做对比）、
 `bin/load-test.sh http 96 5`（需先启动服务，看 429 是否落在 `acquire-timeout-ms` 边界）。
 工具源码在 `bin/load-test/`，不进 Maven 源码树，也不参与 CI 默认流程；quota 模式默认会清空
 `lake_batch.query_events` / `query_leases`，不要对仍有用户查询的共享状态库运行。

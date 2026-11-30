@@ -25,19 +25,24 @@ public final class StateDbDdl {
     private static final String QUERY_LEASES = "sql/state/20_query_leases.sql";
     private static final String QUERY_EVENTS = "sql/state/21_query_events.sql";
     private static final String QUERY_INDEXES = "sql/state/22_query_indexes.sql";
+    private static final String QUERY_LEASES_ADD_SHARD = "sql/state/23_query_leases_add_shard.sql";
+    private static final String QUERY_WINDOWS = "sql/state/24_query_windows.sql";
+    private static final String QUERY_COUNTERS = "sql/state/25_query_counters.sql";
     private static final String BATCH_RUNS = "sql/state/30_batch_runs.sql";
     private static final String BATCH_RUNS_INDEX = "sql/state/31_batch_runs_index.sql";
     private static final String BATCH_RUNS_ADD_HANDLE = "sql/state/32_batch_runs_add_handle.sql";
     private static final String IDEMPOTENCY = "sql/state/33_idempotency.sql";
     private static final String BATCH_RUNS_STATUS_INDEX = "sql/state/34_batch_runs_status_index.sql";
+    private static final String BATCH_COUNTERS = "sql/state/35_batch_counters.sql";
     private static final String BATCH_LOG_LINES = "sql/state/40_batch_log_lines.sql";
     private static final String QUERY_TEXT = "sql/state/50_query_text.sql";
 
     private static final List<String> ALL = Collections.unmodifiableList(Arrays.asList(
             SCHEMA_BATCH, SCHEMA_AUDIT, SERVER_LOCKS,
-            QUERY_LEASES, QUERY_EVENTS, QUERY_INDEXES,
+            QUERY_LEASES, QUERY_EVENTS, QUERY_INDEXES, QUERY_LEASES_ADD_SHARD,
+            QUERY_WINDOWS, QUERY_COUNTERS,
             BATCH_RUNS, BATCH_RUNS_INDEX, BATCH_RUNS_ADD_HANDLE, IDEMPOTENCY, BATCH_RUNS_STATUS_INDEX,
-            BATCH_LOG_LINES, QUERY_TEXT));
+            BATCH_COUNTERS, BATCH_LOG_LINES, QUERY_TEXT));
 
     private StateDbDdl() {
     }
@@ -67,9 +72,26 @@ public final class StateDbDdl {
         return one(QUERY_EVENTS);
     }
 
-    /** 查询配额的 3 条索引，缺了只影响性能，调用方可单独吞异常。 */
+    /** 查询配额的 4 条索引，缺了只影响性能，调用方可单独吞异常。 */
     public static List<String> queryIndexes() {
         return statements(QUERY_INDEXES);
+    }
+
+    /** 老库升级：租约表的分片列定义（不带分号，供 ALTER TABLE ... ADD COLUMN 拼接）。 */
+    public static String queryLeasesAddShard() {
+        return one(QUERY_LEASES_ADD_SHARD);
+    }
+
+    public static String queryWindows() {
+        return one(QUERY_WINDOWS);
+    }
+
+    public static String queryCounters() {
+        return one(QUERY_COUNTERS);
+    }
+
+    public static String batchCounters() {
+        return one(BATCH_COUNTERS);
     }
 
     public static String batchRuns() {
@@ -107,7 +129,7 @@ public final class StateDbDdl {
         if (statements.size() != 1) {
             throw new IllegalStateException("状态库 DDL 模板应只有一条语句: " + resource);
         }
-        return statements.get(0);
+        return statements.getFirst();
     }
 
     private static List<String> statements(String resource) {

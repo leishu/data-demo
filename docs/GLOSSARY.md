@@ -14,7 +14,7 @@
 | **snapshot / 快照** | Iceberg 快照；`$snapshots` 是访问元数据的 Trino 表（要双引号）；时间旅行用 `FOR VERSION AS OF` / `FOR TIMESTAMP AS OF` |
 | **TableRef / catalog.db.table** | 项目统一的表引用形式（platform-common `TableRef`） |
 | **batch_runs** | 三张表：`lake_batch.batch_runs`（服务写的运行记录/终态）、`ops.batch_runs`（BatchApp 写终态，跨引擎归档）、`lake_batch.batch_log_lines`（每 run 尾部日志） |
-| **quota** | 查询配额：全局并发上限 + 单账号滑动窗口，放在 Postgres `lake_batch.query_leases` / `query_events`，超限返回 429 |
+| **quota** | 查询配额：全局并发上限用 Postgres `lake_batch.query_counters` 分片原子计数（`query_leases` 只做崩溃回收），单账号滑动窗口用 `query_windows` 一秒桶，超限返回 429 |
 | **CoW（copy-on-write）** | 默认写入模式（`platform.write-mode=copy-on-write`）；Trino 读 MoR 表跨引擎静默出错风险下，CoW 是更安全默认 |
 | **epoch 毫秒** | 时间的权威表示；`spark.sql.session.timeZone=UTC` 钉死，不依赖会话时区 |
 | **隐藏分区（days(event_time)）** | ODS/DWD 分区按事件时间路由，上游 `dt=` 目录只影响读取范围 |

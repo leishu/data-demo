@@ -22,6 +22,7 @@ import java.time.Instant;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
+import java.util.Locale;
 import java.util.Optional;
 
 /**
@@ -30,6 +31,10 @@ import java.util.Optional;
  *
  * <p>表在服务启动时幂等创建；SQL 全是固定语句 + 占位符，没有 SQL 注入面。
  * 每条记录带 owner / heartbeat_ms：心跳只由「执行器还活着」的 run 续期，失联的对账后落终态。</p>
+ *
+ * <p>调度并发闸门在 {@code batch_counters} 上条件加一，终态/失联时减一；认领候选在 Postgres 下用
+ * {@code FOR UPDATE SKIP LOCKED}，多实例可以并行扫队列而不互相抢同一把全局锁。H2 单测下退回普通 SELECT，
+ * 由条件 UPDATE 保证只有一个实例认领成功。</p>
  */
 @Component
 @Slf4j
@@ -37,6 +42,8 @@ import java.util.Optional;
 public class JdbcRunStateStore implements RunStateStore {
 
     private static final String TABLE = StateDbTables.BATCH_RUNS;
+    private static final String BATCH_COUNTERS = StateDbTables.BATCH_COUNTERS;
+    private static final String RUNNING_NAME = "running";
     /** 调度在后台线程跑：等锁也要有上限，否则一条卡住的事务会长期占着状态库连接 */
     private static final long DISPATCH_LOCK_TIMEOUT_MS = 3_000;
     /** SQL 里的状态字面量统一取自枚举，避免与 Java 侧定义漂移 */
@@ -77,7 +84,7 @@ public class JdbcRunStateStore implements RunStateStore {
     private static final String SELECT_STALE = SELECT + " WHERE status=? AND heartbeat_ms < ? ORDER BY started_ms";
     private static final String FINISH_RUN = """
             UPDATE %s SET status=?, exit_code=?, finished_ms=?,
-            duration_ms=?, message=?, updated_ms=? WHERE run_id=?
+            duration_ms=?, message=?, updated_ms=? WHERE run_id=? AND status=?
             """.formatted(TABLE);
     private static final String HEARTBEAT = """
             UPDATE %s SET heartbeat_ms=?, updated_ms=?
@@ -101,12 +108,22 @@ public class JdbcRunStateStore implements RunStateStore {
             UPDATE %s SET status=?, owner=?, heartbeat_ms=?, updated_ms=?
             WHERE run_id=? AND status=?
             """.formatted(TABLE);
+    private static final String SELECT_CLAIM_CANDIDATE_SKIP = SELECT_CLAIM_CANDIDATE + " FOR UPDATE SKIP LOCKED";
+    private static final String INSERT_RUNNING_COUNTER = "INSERT INTO " + BATCH_COUNTERS + " (name, used) VALUES (?,0)";
+    private static final String TAKE_RUNNING =
+            "UPDATE " + BATCH_COUNTERS + " SET used=used+1 WHERE name=? AND used<?";
+    private static final String RELEASE_RUNNING =
+            "UPDATE " + BATCH_COUNTERS + " SET used=used-1 WHERE name=? AND used>0";
+    private static final String SYNC_RUNNING =
+            "UPDATE " + BATCH_COUNTERS + " SET used=(SELECT COUNT(*) FROM " + TABLE + " WHERE status=?) WHERE name=?";
     private static final String SET_HANDLE = "UPDATE " + TABLE + " SET handle=?, updated_ms=? WHERE run_id=?";
 
     @Qualifier("stateJdbc")
     private final JdbcTemplate jdbc;
     @Qualifier("stateTx")
     private final TransactionTemplate tx;
+    /** H2 不支持 SKIP LOCKED，认领时按数据库类型选择 SQL */
+    private volatile boolean postgres;
 
     @PostConstruct
     public void init() {
@@ -122,7 +139,18 @@ public class JdbcRunStateStore implements RunStateStore {
             // 老库升级：幂等/调度引入的新列按需补上（Postgres 与 H2 都支持 information_schema）
             ensureColumn("handle", StateDbDdl.batchRunsAddHandle());
             jdbc.execute(StateDbDdl.idempotency());
+            jdbc.execute(StateDbDdl.batchCounters());
             DbLocks.ensure(jdbc.getDataSource(), DbLocks.SUBMIT, DbLocks.DISPATCH);
+            try {
+                jdbc.update(INSERT_RUNNING_COUNTER, RUNNING_NAME);
+            } catch (DataAccessException duplicate) {
+                // 计数器行已存在
+            }
+            // 升级/重启时以真实 RUNNING 记录为准重建计数；之后由认领与终态回调增量维护
+            jdbc.update(SYNC_RUNNING, S_RUNNING, RUNNING_NAME);
+            String product = jdbc.execute((ConnectionCallback<String>) conn ->
+                    conn.getMetaData().getDatabaseProductName());
+            postgres = product != null && product.toLowerCase(Locale.ROOT).contains("postgres");
             log.info("运行状态表就绪: {}", TABLE);
         } catch (DataAccessException e) {
             // 不阻止启动：infra 没起时只读查询还能用，批作业接口会返回 503
@@ -181,12 +209,15 @@ public class JdbcRunStateStore implements RunStateStore {
 
     @Override
     public void finish(BatchRun run) {
-        jdbc.update(FINISH_RUN,
+        int changed = jdbc.update(FINISH_RUN,
                 new Object[]{run.status() == null ? null : run.status().name(), run.exitCode(),
                         run.finishedAt() == null ? System.currentTimeMillis() : run.finishedAt().toEpochMilli(),
-                        run.durationMs(), run.message(), System.currentTimeMillis(), run.id()},
+                        run.durationMs(), run.message(), System.currentTimeMillis(), run.id(), S_RUNNING},
                 new int[]{Types.VARCHAR, Types.INTEGER, Types.BIGINT, Types.BIGINT, Types.VARCHAR,
-                        Types.BIGINT, Types.VARCHAR});
+                        Types.BIGINT, Types.VARCHAR, Types.VARCHAR});
+        if (changed == 1) {
+            releaseRunning();
+        }
     }
 
     @Override
@@ -242,9 +273,17 @@ public class JdbcRunStateStore implements RunStateStore {
 
     @Override
     public void markLost(String id, String message, Instant now) {
-        jdbc.update(MARK_LOST,
+        int changed = jdbc.update(MARK_LOST,
                 new Object[]{S_FAILED, now.toEpochMilli(), now.toEpochMilli(), message, now.toEpochMilli(), id, S_RUNNING},
                 new int[]{Types.VARCHAR, Types.BIGINT, Types.BIGINT, Types.VARCHAR, Types.BIGINT, Types.VARCHAR, Types.VARCHAR});
+        if (changed == 1) {
+            releaseRunning();
+        }
+    }
+
+    /** 终态只减一次：UPDATE 带 RUNNING 条件，重复回调不会把计数扣成负数 */
+    private void releaseRunning() {
+        jdbc.update(RELEASE_RUNNING, RUNNING_NAME);
     }
 
     @Override
@@ -284,33 +323,32 @@ public class JdbcRunStateStore implements RunStateStore {
 
     @Override
     public BatchRun claimNext(String owner) {
-        return tx.execute(status -> claimOnConnection(owner));
+        return claimNextIfSlotAvailable(owner, Integer.MAX_VALUE);
     }
 
     @Override
     public BatchRun claimNextIfSlotAvailable(String owner, int maxConcurrent) {
-        return tx.execute(status -> {
-            // 名额检查 + 认领在同一把全局行锁内完成，跨实例也不会一起超员
-            return jdbc.execute((ConnectionCallback<BatchRun>) conn -> {
-                try {
-                    DbLocks.lockWithTimeout(conn, DbLocks.DISPATCH, DISPATCH_LOCK_TIMEOUT_MS);
-                } catch (SQLException e) {
-                    // 等锁超时：本轮放弃认领，连接及时归还；下一轮扫描再试
-                    status.setRollbackOnly();
-                    return null;
-                }
-                if (jdbc.queryForObject(COUNT_BY_STATUS, Long.class, S_RUNNING)
-                        >= maxConcurrent) {
-                    status.setRollbackOnly();
-                    return null;
-                }
-                return claimOnConnection(owner);
-            });
-        });
+        return tx.execute(status -> jdbc.execute((ConnectionCallback<BatchRun>) conn -> {
+            DbLocks.setLockTimeout(conn, DISPATCH_LOCK_TIMEOUT_MS);
+            // 条件加一就是名额闸门：满了不扣，跨实例也不会一起超员
+            int taken = jdbc.update(TAKE_RUNNING, RUNNING_NAME, Math.max(1, maxConcurrent));
+            if (taken == 0) {
+                status.setRollbackOnly();
+                return null;
+            }
+            BatchRun claimed = claimOnConnection(owner);
+            if (claimed == null) {
+                // 队列空或候选被别人抢走：连同计数一起回滚，别留下幽灵名额
+                status.setRollbackOnly();
+                return null;
+            }
+            return claimed;
+        }));
     }
 
     private BatchRun claimOnConnection(String owner) {
-        List<String> ids = jdbc.query(SELECT_CLAIM_CANDIDATE,
+        String candidateSql = postgres ? SELECT_CLAIM_CANDIDATE_SKIP : SELECT_CLAIM_CANDIDATE;
+        List<String> ids = jdbc.query(candidateSql,
                 (rs, n) -> rs.getString(1),
                 new Object[]{S_QUEUED});
         if (ids.isEmpty()) {

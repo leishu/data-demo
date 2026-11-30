@@ -46,27 +46,31 @@ public final class DbLocks {
     }
 
     /**
-     * 带等待上限的加锁：Postgres 用 {@code SET LOCAL lock_timeout} 限制等锁时间；
-     * H2 不支持该语句时回退为不限时，仍照常加锁。调用方必须自己管理事务。
-     *
-     * <p>设置失败时用 savepoint 回滚，避免 Postgres 把事务标记为 aborted；
-     * {@code SET LOCAL} 的作用域是当前事务，成功设置后对所有后续锁语句生效。</p>
+     * 给当前事务设置等锁上限（Postgres 用 {@code SET LOCAL lock_timeout}）；
+     * H2 不支持时静默回退为不限时。设置失败时用 savepoint 回滚，避免 Postgres 把事务标记为 aborted。
+     * 调用方必须自己管理事务；作用域仅当前事务。
      */
-    public static void lockWithTimeout(Connection conn, String name, long lockTimeoutMs) throws SQLException {
-        if (lockTimeoutMs > 0) {
-            Savepoint savepoint = conn.getAutoCommit() ? null : conn.setSavepoint();
-            try (Statement stmt = conn.createStatement()) {
-                stmt.execute("SET LOCAL lock_timeout = '" + lockTimeoutMs + "ms'");
-            } catch (SQLException unsupported) {
-                if (savepoint != null) {
-                    conn.rollback(savepoint);
-                }
-            } finally {
-                if (savepoint != null) {
-                    conn.releaseSavepoint(savepoint);
-                }
+    public static void setLockTimeout(Connection conn, long lockTimeoutMs) throws SQLException {
+        if (lockTimeoutMs <= 0) {
+            return;
+        }
+        Savepoint savepoint = conn.getAutoCommit() ? null : conn.setSavepoint();
+        try (Statement stmt = conn.createStatement()) {
+            stmt.execute("SET LOCAL lock_timeout = '" + lockTimeoutMs + "ms'");
+        } catch (SQLException unsupported) {
+            if (savepoint != null) {
+                conn.rollback(savepoint);
+            }
+        } finally {
+            if (savepoint != null) {
+                conn.releaseSavepoint(savepoint);
             }
         }
+    }
+
+    /** 带等待上限的加锁：先设事务级超时，再拿主题锁行。 */
+    public static void lockWithTimeout(Connection conn, String name, long lockTimeoutMs) throws SQLException {
+        setLockTimeout(conn, lockTimeoutMs);
         lock(conn, name);
     }
 

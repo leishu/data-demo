@@ -62,7 +62,7 @@ public class JobDispatcher {
         metrics.setQueueDepth(state.queuedCount());
         int max = Math.max(1, properties.getBatch().getMaxConcurrentJobs());
         while (true) {
-            // 名额检查与认领由状态库的全局行锁包住：多实例共享同一个并发上限
+            // 名额是 batch_counters 的条件加一，候选由 SKIP LOCKED 取；多实例共享同一个并发上限
             BatchRun claimed = state.claimNextIfSlotAvailable(identity.id(), max);
             if (claimed == null) {
                 return;

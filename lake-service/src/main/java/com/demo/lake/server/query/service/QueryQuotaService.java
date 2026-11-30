@@ -23,11 +23,14 @@ import reactor.util.retry.Retry;
 
 import java.sql.Connection;
 import java.sql.DriverManager;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
 import java.sql.Savepoint;
 import java.sql.SQLException;
 import java.sql.Statement;
-import java.sql.Types;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
 import java.util.Queue;
 import java.util.UUID;
@@ -37,27 +40,28 @@ import java.util.concurrent.atomic.AtomicBoolean;
 /**
  * 查询配额：全局并发上限 + 单账号 60 秒滑动窗口，状态放在 Postgres。
  *
- * <p>以前信号量和窗口都在 JVM 里，多开一个实例额度就翻一倍，README 里写的“全局”并不成立。
- * 现在两个名额都放在状态库，并用 {@link DbLocks#QUERY_QUOTA} 行锁把「清理 + 计数 + 占位」
- * 包成事务；{@code acquire-timeout-ms} 内抢不到并发名额才返回 429。</p>
+ * <p>以前信号量和窗口都在 JVM 里，多开一个实例额度就翻一倍。现在两者都在状态库，多实例共享；
+ * {@code acquire-timeout-ms} 内抢不到并发名额才返回 429。</p>
  *
- * <p>并发名额用的是带过期时间的租约行，而不是一个只增只减的计数器：实例被 kill 时
- * {@code usingWhen} 的清理来不及跑，租约到期后会被下一次请求顺手回收，不会永久吃掉额度。</p>
+ * <p><b>并发名额</b>：{@code query_counters} 把上限切成最多 {@value #SHARD_COUNT} 个分片，
+ * 占位是一条条件更新 {@code UPDATE ... SET used=used+1 WHERE shard=? AND used<cap}：
+ * 每个分片一行锁，没有全局互斥锁，也不需要 {@code COUNT(*)}。分片容量按配置均分，
+ * 总和恰好等于上限；配置变更立即生效（已占名额在归还时自然回落）。</p>
  *
- * <p>每把全局锁都带 {@code SET LOCAL lock_timeout}（上限取 acquire-timeout-ms）：
- * 高并发下等锁失败按「名额忙」处理，不会让请求挂过 deadline，也不会长期占用状态库连接。</p>
+ * <p><b>崩溃回收</b>：租约行记录自己占用的分片。实例被 kill 时 {@code usingWhen} 的清理来不及跑，
+ * 下一次 acquire 按数据库时钟（Postgres {@code clock_timestamp()}）回收过期租约，
+ * 并只对该轮实际删掉的行减回计数，避免与正常归还重复扣减。</p>
  *
- * <p><b>等名额的方式</b>：Postgres 下维护一条独立的非池化长连接执行 {@code LISTEN query_slot_free}，
- * {@link Permit#close()} 归还租约后发 {@code pg_notify} 唤醒本地等待者重查名额。通知可能丢失
- * （连接重连、实例重启），所以仍保留应用层 deadline 兜底；LISTEN 不可用（H2 / 连接断开）时
- * 自动退化为低频轮询。唤醒是「一次通知放一个等待者」，避免所有等待者同时打状态库造成惊群。</p>
+ * <p><b>单账号限流</b>：{@code query_windows} 一秒一个桶，一桶一行累加计数；60 个桶覆盖滑动窗口。
+ * 相比「每次请求一行」，高频下的写入量从 O(请求数) 降到 O(秒数)。</p>
  *
- * <p>配额由 {@link QueryService} 的 {@code *WithQuota} 方法获取/释放，Controller 不再直接接触本类；
- * 内部调用（{@code BatchHistoryService} 读运行历史、{@code GovernanceService} 读资产目录）
- * 走 {@link QueryService} 的无配额方法，不占用户额度；{@code usingWhen} 保证正常完成、出错、
- * 客户端取消都会归还名额。</p>
+ * <p><b>等名额</b>：Postgres 下用独立长连接 {@code LISTEN query_slot_free}，归还租约时发
+ * {@code pg_notify}（与删除同事务，commit 后才投递）；一次通知按当前空位唤醒多个本地等待者。
+ * 通知可能丢失（重连/重启），所以保留应用层 deadline 兜底；LISTEN 不可用时退化为低频轮询。</p>
  *
- * <p>本类是 {@link QueryService} 的实现细节，包内可见，不对外暴露。</p>
+ * <p>配额由 {@link QueryService} 的 {@code *WithQuota} 方法获取/释放；内部调用不占用户额度；
+ * {@code usingWhen} 保证正常完成、出错、客户端取消都会归还名额。本类是 {@link QueryService}
+ * 的实现细节，包内可见，不对外暴露。</p>
  */
 @Service
 @Slf4j
@@ -66,22 +70,44 @@ class QueryQuotaService {
     private static final long WINDOW_MS = 60_000;
     /** 租约在查询超时之外再留的余量，覆盖结果集读取与调度延迟 */
     private static final long LEASE_SLACK_MS = 5_000;
+    /** 分片数固定；上限小于它时只启用「上限」个分片，每片一个名额 */
+    private static final int SHARD_COUNT = 32;
     private static final String LEASES = StateDbTables.QUERY_LEASES;
-    private static final String EVENTS = StateDbTables.QUERY_EVENTS;
+    private static final String WINDOWS = StateDbTables.QUERY_WINDOWS;
+    private static final String COUNTERS = StateDbTables.QUERY_COUNTERS;
     /** 名额释放通知的频道；只有 Postgres 有 LISTEN/NOTIFY，H2 自动走兜底轮询 */
     private static final String NOTIFY_CHANNEL = "query_slot_free";
 
-    private static final String DELETE_OLD_EVENTS = "DELETE FROM " + EVENTS + " WHERE at_ms < ?";
-    private static final String DELETE_EXPIRED_LEASES = "DELETE FROM " + LEASES + " WHERE expires_ms <= ?";
-    private static final String COUNT_EVENTS = "SELECT COUNT(*) FROM " + EVENTS + " WHERE client=?";
-    private static final String COUNT_LEASES = "SELECT COUNT(*) FROM " + LEASES;
-    private static final String INSERT_LEASE = """
-            INSERT INTO %s (permit_id, client, acquired_ms, expires_ms)
-            VALUES (?,?,?,?)
+    private static final String FIND_SHARD_COLUMN = """
+            SELECT 1 FROM information_schema.columns
+            WHERE LOWER(table_schema)='lake_batch' AND LOWER(table_name)='query_leases'
+            AND LOWER(column_name)=?
+            """;
+    private static final String INSERT_COUNTER = "INSERT INTO " + COUNTERS + " (shard, used) VALUES (?,0)";
+    private static final String DB_NOW_POSTGRES = "SELECT clock_timestamp()";
+    private static final String DB_NOW = "SELECT CURRENT_TIMESTAMP";
+    private static final String FIND_EXPIRED = """
+            SELECT shard, COUNT(*) FROM %s WHERE expires_ms <= ? GROUP BY shard
             """.formatted(LEASES);
-    private static final String INSERT_EVENT = "INSERT INTO " + EVENTS + " (client, at_ms) VALUES (?,?)";
+    private static final String DELETE_EXPIRED = "DELETE FROM " + LEASES + " WHERE shard=? AND expires_ms<=?";
+    private static final String DECREMENT = "UPDATE " + COUNTERS + " SET used=used-? WHERE shard=? AND used>=?";
+    private static final String DELETE_OLD_WINDOWS = "DELETE FROM " + WINDOWS + " WHERE bucket_ms<?";
+    private static final String BUMP_WINDOW = "UPDATE " + WINDOWS + " SET used=used+1 WHERE client=? AND bucket_ms=?";
+    private static final String INSERT_WINDOW = "INSERT INTO " + WINDOWS + " (client, bucket_ms, used) VALUES (?,?,1)";
+    private static final String COUNT_WINDOW = """
+            SELECT COALESCE(SUM(used),0) FROM %s WHERE client=? AND bucket_ms>?
+            """.formatted(WINDOWS);
+    private static final String TAKE_SLOT = "UPDATE " + COUNTERS + " SET used=used+1 WHERE shard=? AND used<?";
+    private static final String SUM_USED = "SELECT COALESCE(SUM(used),0) FROM " + COUNTERS;
+    private static final String INSERT_LEASE = """
+            INSERT INTO %s (permit_id, client, shard, acquired_ms, expires_ms)
+            VALUES (?,?,?,?,?)
+            """.formatted(LEASES);
+    private static final String FIND_LEASE_SHARD = "SELECT shard FROM " + LEASES + " WHERE permit_id=?";
     private static final String DELETE_LEASE = "DELETE FROM " + LEASES + " WHERE permit_id=?";
     private static final String NOTIFY_SQL = "SELECT pg_notify('" + NOTIFY_CHANNEL + "', '')";
+    /** Postgres 的等锁超时；只有它按「名额忙」重试，其他 SQL 错误照常上抛 */
+    private static final String LOCK_TIMEOUT_STATE = "55P03";
 
     /** listener 在专用连接上读通知的间隔，与等待请求无关 */
     private static final long LISTEN_POLL_MS = 100;
@@ -95,7 +121,7 @@ class QueryQuotaService {
     private final JdbcTemplate jdbc;
     private final TransactionTemplate tx;
 
-    /** 本地等待队列：一次通知只唤醒队首一个，避免惊群 */
+    /** 本地等待队列：一次通知按空位数唤醒队首若干个，避免惊群 */
     private final Queue<Waiter> waiters = new ConcurrentLinkedQueue<>();
     /** LISTEN 连接当前可用；不可用时 acquire 自动退回低频轮询 */
     private volatile boolean listening;
@@ -105,8 +131,8 @@ class QueryQuotaService {
     private final AtomicBoolean listenerRunning = new AtomicBoolean();
 
     QueryQuotaService(LakeProperties properties, Scheduler blocking, LakeMetrics metrics,
-                @Qualifier("stateJdbc") JdbcTemplate jdbc,
-                @Qualifier("stateTx") TransactionTemplate tx) {
+                 @Qualifier("stateJdbc") JdbcTemplate jdbc,
+                 @Qualifier("stateTx") TransactionTemplate tx) {
         this.properties = properties;
         this.blocking = blocking;
         this.metrics = metrics;
@@ -119,7 +145,9 @@ class QueryQuotaService {
         try {
             jdbc.execute(StateDbDdl.schemaBatch());
             jdbc.execute(StateDbDdl.queryLeases());
-            jdbc.execute(StateDbDdl.queryEvents());
+            jdbc.execute(StateDbDdl.queryEvents()); // 老数据保留，新逻辑不再写它
+            jdbc.execute(StateDbDdl.queryWindows());
+            jdbc.execute(StateDbDdl.queryCounters());
             try {
                 for (String index : StateDbDdl.queryIndexes()) {
                     jdbc.execute(index);
@@ -127,8 +155,10 @@ class QueryQuotaService {
             } catch (DataAccessException ignored) {
                 // 老版本 H2 可能不支持 IF NOT EXISTS；索引只是优化，缺了不影响正确性
             }
-            DbLocks.ensure(jdbc.getDataSource(), DbLocks.QUERY_QUOTA);
-            log.info("查询配额已落库: {} / {}", LEASES, EVENTS);
+            ensureShardColumn();
+            ensureCounters();
+            DbLocks.ensure(jdbc.getDataSource(), DbLocks.QUERY_QUOTA); // 兼容老库；当前配额已不用这把锁
+            log.info("查询配额已落库: {} / {} / {}", LEASES, WINDOWS, COUNTERS);
         } catch (DataAccessException e) {
             log.warn("查询配额表初始化失败（配额接口暂不可用）: {}", e.getMessage());
         }
@@ -154,6 +184,32 @@ class QueryQuotaService {
         listenThread.start();
     }
 
+    /** 老库升级：租约表补分片列，已有行归到 0 号分片 */
+    private void ensureShardColumn() {
+        List<Long> found = jdbc.query(FIND_SHARD_COLUMN, (rs, index) -> rs.getLong(1), new Object[]{"shard"});
+        if (found.isEmpty()) {
+            jdbc.execute("ALTER TABLE " + LEASES + " ADD COLUMN " + StateDbDdl.queryLeasesAddShard());
+        }
+    }
+
+    /** 固定分片行：重复初始化时靠 savepoint 吞掉主键冲突，其他数据不动 */
+    private void ensureCounters() {
+        tx.execute(status -> jdbc.execute((ConnectionCallback<Void>) conn -> {
+            for (int shard = 0; shard < SHARD_COUNT; shard++) {
+                Savepoint savepoint = conn.setSavepoint();
+                try (PreparedStatement statement = conn.prepareStatement(INSERT_COUNTER)) {
+                    statement.setInt(1, shard);
+                    statement.executeUpdate();
+                } catch (SQLException duplicate) {
+                    conn.rollback(savepoint);
+                } finally {
+                    conn.releaseSavepoint(savepoint);
+                }
+            }
+            return null;
+        }));
+    }
+
     @PreDestroy
     void destroy() {
         listenerRunning.set(false);
@@ -176,17 +232,17 @@ class QueryQuotaService {
         while (listenerRunning.get()) {
             try (Connection conn = DriverManager.getConnection(url, user, password)) {
                 PGConnection pg = conn.unwrap(PGConnection.class);
-                try (Statement st = conn.createStatement()) {
-                    st.execute("LISTEN " + NOTIFY_CHANNEL);
+                try (Statement stmt = conn.createStatement()) {
+                    stmt.execute("LISTEN " + NOTIFY_CHANNEL);
                     listenConn = conn;
                     listening = true;
                     log.info("查询名额通知已连接: LISTEN {}", NOTIFY_CHANNEL);
                     while (listenerRunning.get()) {
                         // pgjdbc 没有监听器 API，靠一次查询让驱动读取 socket 上的通知
-                        st.execute("SELECT 1");
+                        stmt.execute("SELECT 1");
                         for (PGNotification notification : pg.getNotifications()) {
                             if (NOTIFY_CHANNEL.equals(notification.getName())) {
-                                wakeOne();
+                                wakeUpTo(freeSlots());
                             }
                         }
                         Thread.sleep(LISTEN_POLL_MS);
@@ -202,7 +258,6 @@ class QueryQuotaService {
             } finally {
                 listening = false;
                 listenConn = null;
-                // 连接已断，忽略
                 // 断线期间的通知可能丢失：让现有等待者重查一次，并改用轮询兜底
                 wakeAll();
             }
@@ -217,12 +272,32 @@ class QueryQuotaService {
         }
     }
 
+    /** 当前空出的名额数；读失败时至少放一个等待者去重试，避免通知丢失造成假死 */
+    private int freeSlots() {
+        try {
+            int maxConcurrent = Math.max(1, properties.getQuery().getMaxConcurrentQueries());
+            Long used = jdbc.queryForObject(SUM_USED, Long.class);
+            return Math.max(1, maxConcurrent - (used == null ? 0 : used.intValue()));
+        } catch (DataAccessException e) {
+            return 1;
+        }
+    }
+
     /** 一次通知只放一个等待者，空队列时才丢弃；避免 N 个等待者同时重查打满状态库 */
     void wakeOne() {
-        Waiter waiter;
-        while ((waiter = waiters.poll()) != null) {
-            if (waiter.wake()) {
+        wakeUpTo(1);
+    }
+
+    /** 按当前空位数唤醒队首若干个等待者；每个被唤醒者仍会各自走一次原子占位 */
+    void wakeUpTo(int count) {
+        int remaining = Math.max(1, count);
+        while (remaining > 0) {
+            Waiter waiter = waiters.poll();
+            if (waiter == null) {
                 return;
+            }
+            if (waiter.wake()) {
+                remaining--;
             }
         }
     }
@@ -315,43 +390,147 @@ class QueryQuotaService {
                            long leaseMs, long lockTimeoutMs) {
         return tx.execute(status -> jdbc.execute((ConnectionCallback<String>) conn -> {
             try {
-                DbLocks.lockWithTimeout(conn, DbLocks.QUERY_QUOTA, lockTimeoutMs);
+                DbLocks.setLockTimeout(conn, lockTimeoutMs);
+                long now = dbNow(conn);
+                cleanup(conn, now);
+                long bucket = now / 1_000L * 1_000L;
+                bumpWindow(conn, client, bucket);
+                // 先累加再判定：第 maxRate 次仍放行，第 maxRate+1 次才拒绝
+                if (countWindow(conn, client, now - WINDOW_MS) > maxRate) {
+                    status.setRollbackOnly();
+                    return "rate-limit";
+                }
+                int activeShards = Math.min(SHARD_COUNT, maxConcurrent);
+                int startShard = Math.floorMod(permitId.hashCode(), activeShards);
+                int shard = takeSlot(conn, activeShards, maxConcurrent, startShard);
+                if (shard < 0) {
+                    status.setRollbackOnly();
+                    return "concurrency";
+                }
+                insertLease(conn, permitId, client, shard, now, now + leaseMs);
+                return null;
             } catch (SQLException e) {
-                // 等锁超时也走重试（最终 429），不要变成 500 或一直挂着
+                if (!LOCK_TIMEOUT_STATE.equals(e.getSQLState())) {
+                    throw e; // 表缺失等真实故障照常上抛，不要伪装成 429
+                }
                 status.setRollbackOnly();
                 return "concurrency";
             }
-            long now = System.currentTimeMillis();
-            jdbc.update(DELETE_OLD_EVENTS, now - WINDOW_MS);
-            // 崩溃实例没来得及 close 的租约，到期后在这里顺手回收
-            jdbc.update(DELETE_EXPIRED_LEASES, now);
-            int usedInWindow = jdbc.queryForObject(COUNT_EVENTS, Long.class, client).intValue();
-            if (usedInWindow >= maxRate) {
-                status.setRollbackOnly();
-                return "rate-limit";
-            }
-            int leased = jdbc.queryForObject(COUNT_LEASES, Long.class).intValue();
-            if (leased >= maxConcurrent) {
-                status.setRollbackOnly();
-                return "concurrency";
-            }
-            jdbc.update(INSERT_LEASE,
-                    new Object[]{permitId, client, now, now + leaseMs},
-                    new int[]{Types.VARCHAR, Types.VARCHAR, Types.BIGINT, Types.BIGINT});
-            jdbc.update(INSERT_EVENT,
-                    new Object[]{client, now}, new int[]{Types.VARCHAR, Types.BIGINT});
-            return null;
         }));
+    }
+
+    private void cleanup(Connection conn, long now) throws SQLException {
+        List<Expired> expired = new ArrayList<>();
+        try (PreparedStatement select = conn.prepareStatement(FIND_EXPIRED)) {
+            select.setLong(1, now);
+            try (ResultSet rs = select.executeQuery()) {
+                while (rs.next()) {
+                    expired.add(new Expired(rs.getInt(1), rs.getInt(2)));
+                }
+            }
+        }
+        for (Expired item : expired) {
+            int removed;
+            try (PreparedStatement delete = conn.prepareStatement(DELETE_EXPIRED)) {
+                delete.setInt(1, item.shard());
+                delete.setLong(2, now);
+                removed = delete.executeUpdate();
+            }
+            if (removed > 0) {
+                decrement(conn, item.shard(), removed);
+            }
+        }
+        try (PreparedStatement delete = conn.prepareStatement(DELETE_OLD_WINDOWS)) {
+            delete.setLong(1, now - WINDOW_MS - 1_000L);
+            delete.executeUpdate();
+        }
+    }
+
+    private void bumpWindow(Connection conn, String client, long bucket) throws SQLException {
+        if (updateWindow(conn, client, bucket) > 0) {
+            return;
+        }
+        // 同秒并发首次写入：抢占插入，失败就回退到更新（savepoint 避免 Postgres 事务被标记 aborted）
+        Savepoint savepoint = conn.setSavepoint();
+        try (PreparedStatement insert = conn.prepareStatement(INSERT_WINDOW)) {
+            insert.setString(1, client);
+            insert.setLong(2, bucket);
+            insert.executeUpdate();
+        } catch (SQLException duplicate) {
+            conn.rollback(savepoint);
+            updateWindow(conn, client, bucket);
+        } finally {
+            conn.releaseSavepoint(savepoint);
+        }
+    }
+
+    private int updateWindow(Connection conn, String client, long bucket) throws SQLException {
+        try (PreparedStatement update = conn.prepareStatement(BUMP_WINDOW)) {
+            update.setString(1, client);
+            update.setLong(2, bucket);
+            return update.executeUpdate();
+        }
+    }
+
+    private long countWindow(Connection conn, String client, long sinceMs) throws SQLException {
+        try (PreparedStatement select = conn.prepareStatement(COUNT_WINDOW)) {
+            select.setString(1, client);
+            select.setLong(2, sinceMs);
+            try (ResultSet rs = select.executeQuery()) {
+                rs.next();
+                return rs.getLong(1);
+            }
+        }
+    }
+
+    /** 从起始分片轮转尝试；返回抢到的分片号，-1 表示所有分片都满 */
+    private int takeSlot(Connection conn, int activeShards, int maxConcurrent, int startShard)
+            throws SQLException {
+        int base = maxConcurrent / activeShards;
+        int remainder = maxConcurrent % activeShards;
+        for (int offset = 0; offset < activeShards; offset++) {
+            int shard = (startShard + offset) % activeShards;
+            int capacity = base + (shard < remainder ? 1 : 0);
+            try (PreparedStatement update = conn.prepareStatement(TAKE_SLOT)) {
+                update.setInt(1, shard);
+                update.setInt(2, capacity);
+                if (update.executeUpdate() == 1) {
+                    return shard;
+                }
+            }
+        }
+        return -1;
+    }
+
+    private void insertLease(Connection conn, String permitId, String client, int shard,
+                             long acquiredMs, long expiresMs) throws SQLException {
+        try (PreparedStatement insert = conn.prepareStatement(INSERT_LEASE)) {
+            insert.setString(1, permitId);
+            insert.setString(2, client);
+            insert.setInt(3, shard);
+            insert.setLong(4, acquiredMs);
+            insert.setLong(5, expiresMs);
+            insert.executeUpdate();
+        }
     }
 
     private void releaseSlot(String permitId) {
         long lockTimeoutMs = Math.max(1, properties.getQuery().getAcquireTimeoutMs());
         try {
             tx.execute(status -> jdbc.execute((ConnectionCallback<Void>) conn -> {
-                DbLocks.lockWithTimeout(conn, DbLocks.QUERY_QUOTA, lockTimeoutMs);
-                jdbc.update(DELETE_LEASE, permitId);
+                DbLocks.setLockTimeout(conn, lockTimeoutMs);
+                int shard = findLeaseShard(conn, permitId);
+                int deleted;
+                try (PreparedStatement delete = conn.prepareStatement(DELETE_LEASE)) {
+                    delete.setString(1, permitId);
+                    deleted = delete.executeUpdate();
+                }
+                // 只有真正删掉行的那一方减计数：与过期回收并发时不会重复扣减
+                if (deleted == 1 && shard >= 0) {
+                    decrement(conn, shard, 1);
+                }
                 // pg_notify 是事务性的：随删除一起 commit 后才投递，等待者醒来一定能看见空出的名额。
-                // 放在同一事务里省掉一次连接借还；通知本身 best-effort，失败只回滚通知，不丢名额归还。
+                // 通知本身 best-effort，失败只回滚通知，不丢名额归还。
                 if (postgres) {
                     Savepoint beforeNotify = conn.setSavepoint();
                     try (Statement stmt = conn.createStatement()) {
@@ -368,6 +547,36 @@ class QueryQuotaService {
         } catch (DataAccessException e) {
             log.error("归还查询名额失败（租约到期后会被回收）: {}", e.getMessage());
         }
+    }
+
+    private int findLeaseShard(Connection conn, String permitId) throws SQLException {
+        try (PreparedStatement select = conn.prepareStatement(FIND_LEASE_SHARD)) {
+            select.setString(1, permitId);
+            try (ResultSet rs = select.executeQuery()) {
+                return rs.next() ? rs.getInt(1) : -1;
+            }
+        }
+    }
+
+    private void decrement(Connection conn, int shard, int amount) throws SQLException {
+        try (PreparedStatement update = conn.prepareStatement(DECREMENT)) {
+            update.setInt(1, amount);
+            update.setInt(2, shard);
+            update.setInt(3, amount);
+            update.executeUpdate();
+        }
+    }
+
+    /** 权威时钟：Postgres 用 clock_timestamp()，H2 用 CURRENT_TIMESTAMP，避免实例时钟漂移 */
+    private long dbNow(Connection conn) throws SQLException {
+        String sql = postgres ? DB_NOW_POSTGRES : DB_NOW;
+        try (Statement stmt = conn.createStatement(); ResultSet rs = stmt.executeQuery(sql)) {
+            rs.next();
+            return rs.getTimestamp(1).getTime();
+        }
+    }
+
+    private record Expired(int shard, int count) {
     }
 
     /** 一次查询的名额，close 多次只会归还一次 */
