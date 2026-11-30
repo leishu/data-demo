@@ -16,6 +16,7 @@ import com.demo.lake.server.observability.service.LakeMetrics;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.Test;
 import org.springframework.web.server.ResponseStatusException;
+import reactor.core.Disposable;
 import reactor.core.scheduler.Schedulers;
 
 import java.nio.file.Files;
@@ -28,6 +29,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -288,6 +290,30 @@ class BatchJobServiceTest {
     }
 
     /** 不连 Postgres 的测试替身：行为和 JdbcRunStateStore 一致，只是放在内存里 */
+    @Test
+    void 多个列表订阅共用一次轮询() throws Exception {
+        LakeProperties properties = props("bin/echo {job}");
+        newService(properties); // 初始化 store / logs / identity / liveRuns 等替身
+        AtomicInteger polls = new AtomicInteger();
+        BatchJobService service = new BatchJobService(properties, noHistory(), store, logs, identity,
+                liveRuns, audit(), texts(), metrics(), Schedulers.immediate()) {
+            @Override
+            public RunsView list(int limit) {
+                polls.incrementAndGet();
+                return super.list(limit);
+            }
+        };
+
+        Disposable first = service.streamList(20).subscribe();
+        Disposable second = service.streamList(5).subscribe();
+        Thread.sleep(4_500); // 首帧 + 2s + 4s 两次轮询
+        first.dispose();
+        second.dispose();
+
+        assertTrue(polls.get() >= 2 && polls.get() <= 4,
+                "两个订阅应共用一条轮询，而不是各查各的: polls=" + polls.get());
+    }
+
     @Test
     void 列表版本随终态与历史可用性变化() {
         Instant started = Instant.parse("2026-01-02T03:04:05Z");

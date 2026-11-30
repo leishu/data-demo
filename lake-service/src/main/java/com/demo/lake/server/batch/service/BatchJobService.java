@@ -52,6 +52,8 @@ public class BatchJobService {
 
     private static final int MAX_TAIL_LINES = 200;
     private static final int MAX_IDEMPOTENCY_KEY = 128;
+    /** SSE 源一次取的上限；各订阅者再按自己的 limit 截断 */
+    private static final int STREAM_LIMIT = 100;
     private static final Pattern IDEMPOTENCY_KEY = Pattern.compile("[A-Za-z0-9._:-]{1,128}");
     /** 开始时间倒序；历史记录时间解析失败时是 null，排到最后 */
     private static final Comparator<BatchRun> NEWEST_FIRST =
@@ -71,6 +73,15 @@ public class BatchJobService {
     private final LakeMetrics metrics;
     private final Scheduler blocking;
     private final Disposable.Composite maintenance = Disposables.composite();
+
+    /**
+     * 列表 SSE 的共享源：每个服务实例只有一条轮询流，扇出给所有订阅者。
+     *
+     * <p>一次性取 {@link #STREAM_LIMIT} 条，各订阅者再按自己的 limit 截断；
+     * {@code share()} 带 refCount，第一个订阅者到来时启动轮询，最后一个断开时取消。
+     * {@code concatMap} + 丢弃积压 tick 保证状态库慢时不会叠加多次 list()。</p>
+     */
+    private Flux<RunsView> sharedRuns;
 
     @PostConstruct
     void startMaintenance() {
@@ -198,15 +209,24 @@ public class BatchJobService {
     }
 
     /**
-     * 列表 SSE：首帧立即推当前列表，之后每 2 秒查一次，内容没变就不推。
-     * 后台轮询改长连接后，页面不必每 6 秒重发整份列表请求；查询仍走 blocking 调度器。
+     * 列表 SSE：首帧立即推当前列表，之后跟随共享轮询，内容没变就不推。
+     * 页面不必每 6 秒重发整份列表请求；查询仍走 blocking 调度器。
      */
-    public Flux<RunsView> streamList(int limit) {
-        int capped = Math.clamp(limit, 1, 100);
-        Mono<RunsView> first = Mono.fromCallable(() -> list(capped)).subscribeOn(blocking);
-        Flux<RunsView> polls = Flux.interval(Duration.ofSeconds(2))
-                .flatMap(tick -> Mono.fromCallable(() -> list(capped)).subscribeOn(blocking));
-        return Flux.concat(first, polls).distinctUntilChanged(BatchJobService::version);
+    public synchronized Flux<RunsView> streamList(int limit) {
+        if (sharedRuns == null) {
+            // 构造器完成后才能引用 blocking；share() 带 refCount，最后一个订阅者断开就停轮询
+            sharedRuns = Flux.defer(() -> {
+                Mono<RunsView> first = Mono.fromCallable(() -> list(STREAM_LIMIT)).subscribeOn(blocking);
+                Flux<RunsView> polls = Flux.interval(Duration.ofSeconds(2))
+                        .onBackpressureDrop()
+                        .concatMap(tick -> Mono.fromCallable(() -> list(STREAM_LIMIT)).subscribeOn(blocking));
+                return Flux.concat(first, polls).distinctUntilChanged(BatchJobService::version);
+            }).share();
+        }
+        int capped = Math.clamp(limit, 1, STREAM_LIMIT);
+        return sharedRuns
+                .map(view -> new RunsView(view.runs().stream().limit(capped).toList(), view.history()))
+                .distinctUntilChanged(BatchJobService::version);
     }
 
     /** 列表版本号：ETag 与 SSE 去重共用；覆盖终态/耗时/历史可用性这些页面关心的字段 */
