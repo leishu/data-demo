@@ -68,8 +68,8 @@ public class BatchJobService {
     private final LogStore logStore;
     private final BatchIdentity identity;
     private final RunningRunRegistry liveRuns;
-    private final AuditService audit;
-    private final AuditTextStore auditText;
+    private final AuditService auditService;
+    private final AuditTextStore auditTextStore;
     private final LakeMetrics metrics;
     private final Scheduler blocking;
     private final Disposable.Composite maintenance = Disposables.composite();
@@ -115,7 +115,7 @@ public class BatchJobService {
 
     /** 失联的 RUNNING：能从湖表拿到终态就采纳，否则落「实例失联」终态；顺带清理过期日志行 */
     private void reconcile() {
-        auditText.purge(Instant.now());
+        auditTextStore.purge(Instant.now());
         int removed = logStore.purge(Instant.now().minus(
                 Math.max(1, properties.getBatch().getState().getLogRetentionDays()), java.time.temporal.ChronoUnit.DAYS));
         if (removed > 0) {
@@ -202,7 +202,7 @@ public class BatchJobService {
             throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "运行状态库不可用，无法提交作业", e);
         }
         metrics.batchSubmitted(job);
-        audit.record("batch.submit", "batch-service", java.util.Map.of(
+        auditService.record("batch.submit", "batch-service", java.util.Map.of(
                 "run_id", id, "job", job, "idempotent", String.valueOf(key != null)));
         log.info("批作业已排队 {} -> {}", job, id);
         return run;

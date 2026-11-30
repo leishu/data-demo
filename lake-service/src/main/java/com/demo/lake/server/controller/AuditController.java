@@ -33,8 +33,8 @@ import java.util.Map;
 public class AuditController {
 
     private final AuditBuffer buffer;
-    private final AuditTextStore texts;
-    private final AuditService audit;
+    private final AuditTextStore auditTextStore;
+    private final AuditService auditService;
 
     @Operation(summary = "最近审计事件", description = "环形缓冲里的近期事件，按时间倒序（最新在前）；只含指纹等元数据，不含 SQL 原文")
     @GetMapping
@@ -53,9 +53,9 @@ public class AuditController {
             @Parameter(description = "审计事件 ID") @PathVariable String eventId,
             @Parameter(description = "调阅理由，记为审计事件的属性") @RequestParam(defaultValue = "compliance-review") String reason,
             @Parameter(hidden = true) Principal principal) {
-        AuditTextStore.TextRecord record = texts.find(eventId).orElseThrow(() ->
+        AuditTextStore.TextRecord record = auditTextStore.find(eventId).orElseThrow(() ->
                 new ResponseStatusException(HttpStatus.NOT_FOUND, "没有这条查询原文，或保险箱未开启"));
-        audit.record("audit.text_access", actor(principal),
+        auditService.record("audit.text_access", actor(principal),
                 Map.of("event_id", eventId, "reason", reason));
 
         return ResponseEntity.ok()
@@ -82,8 +82,8 @@ public class AuditController {
             @Parameter(description = "审计事件 ID") @PathVariable String eventId,
             @Parameter(description = "true=置位保全，false=解除") @RequestParam(defaultValue = "true") boolean hold,
             @Parameter(hidden = true) Principal principal) {
-        boolean ok = texts.setLegalHold(eventId, hold);
-        audit.record("audit.text_hold", actor(principal),
+        boolean ok = auditTextStore.setLegalHold(eventId, hold);
+        auditService.record("audit.text_hold", actor(principal),
                 Map.of("event_id", eventId, "hold", String.valueOf(hold)));
         if (!ok) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "没有这条查询原文");

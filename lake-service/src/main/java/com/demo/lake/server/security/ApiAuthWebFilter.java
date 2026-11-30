@@ -48,7 +48,7 @@ public class ApiAuthWebFilter implements WebFilter {
     public static final String HEADER_FORWARDED_ROLES = "X-Forwarded-Roles";
 
     private final LakeProperties properties;
-    private final AuditService audit;
+    private final AuditService auditService;
     private final LakeMetrics metrics;
 
     @Override
@@ -69,7 +69,7 @@ public class ApiAuthWebFilter implements WebFilter {
             if (conf.getSharedSecret() == null || conf.getSharedSecret().isBlank()
                     || !constantEquals(conf.getSharedSecret(), headers.getFirst(HEADER_SHARED_SECRET))) {
                 log.debug("网关共享密钥校验失败: path={}", path);
-                audit.record("auth.denied", "anonymous",
+                auditService.record("auth.denied", "anonymous",
                         java.util.Map.of("path", path, "reason", "bad-shared-secret"));
                 return deny(exchange, HttpStatus.UNAUTHORIZED, "网关凭据无效",
                         "本服务由网关保护，请经网关访问", "bad-shared-secret");
@@ -92,7 +92,7 @@ public class ApiAuthWebFilter implements WebFilter {
                     .findFirst().orElse(null);
             if (account == null) {
                 log.debug("认证失败: path={} user={}", path, credentials.username());
-                audit.record("auth.failed", credentials.username(),
+                auditService.record("auth.failed", credentials.username(),
                         java.util.Map.of("path", path, "reason", "bad-credentials"));
                 return deny(exchange, HttpStatus.UNAUTHORIZED, "用户名或密码错误", null, "bad-credentials");
             }
@@ -103,7 +103,7 @@ public class ApiAuthWebFilter implements WebFilter {
         if (!required.isEmpty() && required.stream().noneMatch(roles::contains)) {
             String need = String.join("/", required);
             log.debug("权限不足: path={} user={} need={}", path, user, need);
-            audit.record("auth.denied", user,
+            auditService.record("auth.denied", user,
                     java.util.Map.of("path", path, "required_role", need));
             return deny(exchange, HttpStatus.FORBIDDEN, "账号没有 " + String.join(" 或 ", required) + " 权限",
                     "请联系管理员分配角色", "insufficient-role");
@@ -241,7 +241,7 @@ public class ApiAuthWebFilter implements WebFilter {
     private Mono<Void> deny(ServerWebExchange exchange, HttpStatus status, String message, String hint, String reason) {
         metrics.authDenied(reason);
         if (status == HttpStatus.UNAUTHORIZED && "missing-credentials".equals(reason)) {
-            audit.record("auth.denied", "anonymous",
+            auditService.record("auth.denied", "anonymous",
                     java.util.Map.of("path", exchange.getRequest().getPath().value(), "reason", reason));
         }
         ServerHttpResponse response = exchange.getResponse();

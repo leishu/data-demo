@@ -16,10 +16,10 @@ class AuditServiceTest {
     @Test
     void 审计只留指纹不泄露SQL原文() {
         AuditBuffer buffer = new AuditBuffer();
-        AuditService audit = new AuditService(buffer);
+        AuditService auditService = new AuditService(buffer);
         String sql = "select * from gold_daily_revenue where dt = '2026-11-20'";
 
-        audit.record("query.execute", "operator", Map.of(
+        auditService.record("query.execute", "operator", Map.of(
                 "sql_fp", AuditService.fingerprint(sql), "rows", 42, "outcome", "success"));
 
         List<AuditEvent> events = buffer.recent(10);
@@ -37,9 +37,9 @@ class AuditServiceTest {
     @Test
     void 环形缓冲只保留最近N条() {
         AuditBuffer buffer = new AuditBuffer();
-        AuditService audit = new AuditService(buffer);
+        AuditService auditService = new AuditService(buffer);
         for (int i = 0; i < 205; i++) {
-            audit.record("event." + i, "tester", Map.of("i", i));
+            auditService.record("event." + i, "tester", Map.of("i", i));
         }
         List<AuditEvent> events = buffer.recent(500);
         assertEquals(200, events.size());

@@ -19,7 +19,7 @@ public class JobCompletionService implements JobOutcomeListener {
     private final RunStateStore state;
     private final RunningRunRegistry liveRuns;
     private final BatchHistoryService history;
-    private final AuditService audit;
+    private final AuditService auditService;
     private final LakeMetrics metrics;
 
     @Override
@@ -35,7 +35,7 @@ public class JobCompletionService implements JobOutcomeListener {
         }
         history.invalidate();
         metrics.batchCompleted(status, elapsedMs);
-        audit.record("batch.completed", "batch-service", java.util.Map.of(
+        auditService.record("batch.completed", "batch-service", java.util.Map.of(
                 "run_id", run.id(), "job", run.job(), "status", status.name(),
                 "duration_ms", String.valueOf(elapsedMs)));
         log.info("批作业 {} {} -> {}（{}）({}ms)", run.job(), run.id(), status, status.description(), elapsedMs);

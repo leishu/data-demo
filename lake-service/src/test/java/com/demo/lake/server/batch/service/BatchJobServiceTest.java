@@ -78,9 +78,9 @@ class BatchJobServiceTest {
         liveRuns = new RunningRunRegistry();
         BatchHistoryService history = noHistory();
         dispatcher = new JobDispatcher(store, Map.of("local", new LocalProcessJobExecutor(properties, logs)),
-                new JobCompletionService(store, liveRuns, history, audit(), metrics()),
+                new JobCompletionService(store, liveRuns, history, auditService(), metrics()),
                 identity, liveRuns, metrics(), properties, Schedulers.immediate());
-        return new BatchJobService(properties, history, store, logs, identity, liveRuns, audit(), texts(), metrics(), Schedulers.immediate());
+        return new BatchJobService(properties, history, store, logs, identity, liveRuns, auditService(), auditTextStore(), metrics(), Schedulers.immediate());
     }
 
     /** 测试里手动触发一次调度扫描（生产由 @PostConstruct 的定时器驱动） */
@@ -193,9 +193,9 @@ class BatchJobServiceTest {
         identity = new BatchIdentity();
         liveRuns = new RunningRunRegistry();
         dispatcher = new JobDispatcher(store, Map.of("local", new LocalProcessJobExecutor(properties, logs)),
-                new JobCompletionService(store, liveRuns, history, audit(), metrics()),
+                new JobCompletionService(store, liveRuns, history, auditService(), metrics()),
                 identity, liveRuns, metrics(), properties, Schedulers.immediate());
-        BatchJobService service = new BatchJobService(properties, history, store, logs, identity, liveRuns, audit(), texts(), metrics(), Schedulers.immediate());
+        BatchJobService service = new BatchJobService(properties, history, store, logs, identity, liveRuns, auditService(), auditTextStore(), metrics(), Schedulers.immediate());
         BatchRun submitted = service.submit(LakeJobs.INIT, null);
         dispatch();
         BatchRun done = await(service, submitted.id());
@@ -233,7 +233,7 @@ class BatchJobServiceTest {
                 BatchJobService.tokenize("/bin/sh -c \"echo hello world\""));
     }
 
-    private static AuditService audit() {
+    private static AuditService auditService() {
         return new AuditService(new AuditBuffer());
     }
 
@@ -242,7 +242,7 @@ class BatchJobServiceTest {
     }
 
     /** 测试里保险箱默认关闭，不需要数据库也不需要密钥 */
-    private static AuditTextStore texts() {
+    private static AuditTextStore auditTextStore() {
         return new AuditTextStore(new LakeProperties(), null, new SimpleMeterRegistry());
     }
 
@@ -296,7 +296,7 @@ class BatchJobServiceTest {
         newService(properties); // 初始化 store / logs / identity / liveRuns 等替身
         AtomicInteger polls = new AtomicInteger();
         BatchJobService service = new BatchJobService(properties, noHistory(), store, logs, identity,
-                liveRuns, audit(), texts(), metrics(), Schedulers.immediate()) {
+                liveRuns, auditService(), auditTextStore(), metrics(), Schedulers.immediate()) {
             @Override
             public RunsView list(int limit) {
                 polls.incrementAndGet();

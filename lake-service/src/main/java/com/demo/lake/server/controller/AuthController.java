@@ -33,7 +33,7 @@ import java.util.Map;
 public class AuthController {
 
     private final LakeProperties properties;
-    private final AuditService audit;
+    private final AuditService auditService;
 
     /** mode 回显给前端，便于提示 external 模式不需要在本页登录 */
     public record SessionView(String mode, boolean enabled, boolean authenticated,
@@ -103,7 +103,7 @@ public class AuthController {
         LakeProperties.Security.Account account = findAccount(
                 new ApiAuthWebFilter.Credentials(username == null ? "" : username, password == null ? "" : password));
         if (account == null) {
-            audit.record("auth.failed", username == null ? "anonymous" : username,
+            auditService.record("auth.failed", username == null ? "anonymous" : username,
                     Map.of("path", "/api/auth/login", "reason", "bad-credentials"));
             // 不带 WWW-Authenticate：这里失败不该弹浏览器原生登录框
             throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "用户名或密码错误");

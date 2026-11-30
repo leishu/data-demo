@@ -47,8 +47,8 @@ import java.util.Map;
 public class QueryController {
 
     private final QueryService queryService;
-    private final AuditService audit;
-    private final AuditTextStore auditText;
+    private final AuditService auditService;
+    private final AuditTextStore auditTextStore;
     private final LakeMetrics metrics;
     private final PlatformConfig platformConfig;
     private final LakeProperties properties;
@@ -86,12 +86,12 @@ public class QueryController {
 
     /** 审计日志只留指纹；原文（脱敏+加密）按需写进独立保险箱 */
     private void auditQuery(String actor, String ip, String sql, String outcome, int rows) {
-        String eventId = audit.record("query.execute", actor, Map.of(
+        String eventId = auditService.record("query.execute", actor, Map.of(
                 "sql_fp", AuditService.fingerprint(sql),
                 "sql_len", String.valueOf(sql == null ? 0 : sql.length()),
                 "outcome", outcome,
                 "rows", String.valueOf(rows)));
-        auditText.save(eventId, actor, ip, sql);
+        auditTextStore.save(eventId, actor, ip, sql);
     }
 
     private static String clientIp(ServerHttpRequest http) {
