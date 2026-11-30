@@ -70,7 +70,7 @@ class DqResultServiceTest {
         private String lastSql;
 
         FakeQueries(QueryResult result, boolean fail) {
-            super(null, new LakeProperties(), PlatformConfig.load(), Schedulers.immediate(), null);
+            super(null, null, new LakeProperties(), PlatformConfig.load(), Schedulers.immediate(), null);
             this.result = result;
             this.fail = fail;
         }

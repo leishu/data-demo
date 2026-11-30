@@ -48,6 +48,8 @@ lake:
     max-rows: 1000
     timeout-seconds: 60
     pool-size: 8
+    # 运行历史/治理目录等后台轮询专用，和用户查询池隔离，避免互相抢连接
+    internal-pool-size: 2
     allow-writes: false
     # 查询配额：并发名额 + 单账号每分钟次数，超了返回 429
     max-concurrent-queries: 4

@@ -6,9 +6,12 @@ import com.demo.lake.server.query.service.TrinoUnavailableException;
 import com.demo.lake.server.query.model.QueryResult;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
+import org.h2.jdbcx.JdbcDataSource;
 import org.junit.jupiter.api.Test;
 import org.springframework.jdbc.core.JdbcTemplate;
 import reactor.core.scheduler.Schedulers;
+
+import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -24,7 +27,7 @@ class QueryServiceTest {
 
     /** 本测试只验证执行路径，配额不参与；QueryQuotaService 传 null 即可。 */
     private static QueryService service(JdbcTemplate jdbc) {
-        return new QueryService(jdbc, new LakeProperties(), PlatformConfig.load(),
+        return new QueryService(jdbc, jdbc, new LakeProperties(), PlatformConfig.load(),
                 Schedulers.immediate(), null);
     }
 
@@ -38,6 +41,29 @@ class QueryServiceTest {
         hc.setInitializationFailTimeout(-1);
         HikariDataSource ds = new HikariDataSource(hc);
         return service(new JdbcTemplate(ds));
+    }
+
+    @Test
+    void 内部轮询走独立连接池不受用户池故障影响() {
+        JdbcDataSource internal = new JdbcDataSource();
+        internal.setURL("jdbc:h2:mem:internal-" + UUID.randomUUID() + ";DB_CLOSE_DELAY=-1");
+        QueryService service = new QueryService(serviceAgainstDeadPortInternal(), new JdbcTemplate(internal),
+                new LakeProperties(), PlatformConfig.load(), Schedulers.immediate(), null);
+
+        assertEquals(1, service.executeQuiet("select 1", null).rowCount());
+        assertThrows(TrinoUnavailableException.class, () -> service.execute("select 1", null));
+    }
+
+    /** 用户池指向必然拒绝的端口，与内部池的 H2 形成对照 */
+    private static JdbcTemplate serviceAgainstDeadPortInternal() {
+        HikariConfig hc = new HikariConfig();
+        hc.setPoolName("dead-trino-user");
+        hc.setJdbcUrl("jdbc:trino://127.0.0.1:1/iceberg/lake");
+        hc.setUsername("tester");
+        hc.setDriverClassName("io.trino.jdbc.TrinoDriver");
+        hc.setConnectionTimeout(800);
+        hc.setInitializationFailTimeout(-1);
+        return new JdbcTemplate(new HikariDataSource(hc));
     }
 
     @Test

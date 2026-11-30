@@ -27,6 +27,7 @@ import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 import reactor.core.scheduler.Scheduler;
 
+import java.time.Duration;
 import java.util.List;
 
 /** 批作业编排接口 */
@@ -66,11 +67,33 @@ public class BatchController {
                 .map(run -> ResponseEntity.status(HttpStatus.ACCEPTED).body(run));
     }
 
-    @Operation(summary = "运行记录列表", description = "状态库 lake_batch.batch_runs ∪ ops.batch_runs 历史（按 id 合并，库内记录优先）")
+    @Operation(summary = "运行记录列表", description = "状态库 lake_batch.batch_runs ∪ ops.batch_runs 历史（按 id 合并，库内记录优先）。带 If-None-Match 时未变化返回 304")
     @GetMapping("/runs")
-    public Mono<RunsView> runs(
+    public Mono<ResponseEntity<RunsView>> runs(
+            @Parameter(description = "最多返回多少条，默认 20") @RequestParam(defaultValue = "20") int limit,
+            @Parameter(description = "上次响应的 ETag；内容未变则返回 304")
+            @RequestHeader(value = "If-None-Match", required = false) String ifNoneMatch) {
+        return Mono.fromCallable(() -> jobService.list(limit)).subscribeOn(blocking).map(view -> {
+            String etag = "\"" + BatchJobService.version(view) + "\"";
+            if (ifNoneMatch != null && ifNoneMatch.contains(etag)) {
+                return ResponseEntity.status(HttpStatus.NOT_MODIFIED).eTag(etag).build();
+            }
+            return ResponseEntity.ok().eTag(etag).body(view);
+        });
+    }
+
+    @Operation(summary = "运行列表流（SSE）", description = """
+            event:runs 推完整列表（内容不变不重复推），每 10s 一条注释心跳；
+            配合 fetch 流携带 Authorization 头，页面不必每 6s 轮询。
+            """)
+    @GetMapping(value = "/runs/events", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
+    public Flux<ServerSentEvent<RunsView>> runEvents(
             @Parameter(description = "最多返回多少条，默认 20") @RequestParam(defaultValue = "20") int limit) {
-        return Mono.fromCallable(() -> jobService.list(limit)).subscribeOn(blocking);
+        return jobService.streamList(limit)
+                .map(view -> ServerSentEvent.builder(view)
+                        .event("runs").id(BatchJobService.version(view)).build())
+                .mergeWith(Flux.interval(Duration.ofSeconds(10))
+                        .map(tick -> ServerSentEvent.<RunsView>builder().comment("ping").build()));
     }
 
     @Operation(summary = "运行详情", description = "运行状态 + 日志尾部若干行")

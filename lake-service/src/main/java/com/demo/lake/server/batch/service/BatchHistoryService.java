@@ -16,6 +16,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.regex.Pattern;
 
@@ -33,7 +34,13 @@ import java.util.regex.Pattern;
  * <p>读列表的结果本身也缓存 {@value #CACHE_TTL_SECONDS}s 并单飞：多开几个页面时，
  * 6s 的轮询会被放大成 N 倍，缓存把同一时间窗内的重复读合并成一次 Trino 查询。</p>
  *
- * <p>方法都是阻塞 JDBC，调用方保证跑在 blocking 调度器上（{@link BatchJobService} 负责）。</p>
+ * <p>缓存过期后采用 stale-while-revalidate：先返回旧快照，后台虚拟线程再回源刷新，
+ * 慢 Trino 不会把所有轮询请求挂在 ReentrantLock 上。只有完全没有缓存（或旧到超过
+ * {@value #STALE_MAX_SECONDS}s）才同步回源；本实例的作业结束会 {@link #invalidate()}，
+ * 所以刚跑完的记录不需要等 TTL。</p>
+ *
+ * <p>同步读方法都是阻塞 JDBC，调用方保证跑在 blocking 调度器上（{@link BatchJobService} 负责）；
+ * 后台刷新自己起虚拟线程，不占请求线程。</p>
  */
 @Service
 @Slf4j
@@ -48,6 +55,9 @@ public class BatchHistoryService {
      */
     private static final long CACHE_TTL_SECONDS = 10;
     private static final long CACHE_TTL_NANOS = TimeUnit.SECONDS.toNanos(CACHE_TTL_SECONDS);
+    /** 陈旧超过这个年龄就同步回源，避免刷新一直失败时页面永远拿旧数据 */
+    private static final long STALE_MAX_SECONDS = 300;
+    private static final long STALE_MAX_NANOS = TimeUnit.SECONDS.toNanos(STALE_MAX_SECONDS);
     /** run id 来自路径变量，虽已走 {@code ?} 绑定，仍卡死字符集作为输入校验 */
     private static final Pattern RUN_ID = Pattern.compile("[A-Za-z0-9][A-Za-z0-9._:-]{0,79}");
     private static final Pattern IDENTIFIER = Pattern.compile("[A-Za-z_][A-Za-z0-9_]*");
@@ -69,7 +79,10 @@ public class BatchHistoryService {
 
     /** 虚拟线程上用 ReentrantLock 而不是 synchronized：锁内是阻塞 JDBC，synchronized 会 pin 住 carrier */
     private final ReentrantLock cacheLock = new ReentrantLock();
+    private final AtomicBoolean refreshing = new AtomicBoolean();
     private volatile Snapshot cached;
+    /** 后台刷新期间若作业结束触发 invalidate，丢弃这次过期结果，别把刚结束的记录盖掉 */
+    private volatile long invalidatedAtNanos;
 
     private volatile long probedAtNanos;
     private volatile boolean present;
@@ -88,7 +101,27 @@ public class BatchHistoryService {
         if (hit != null) {
             return hit;
         }
-        // 多页面同时到：只让第一个回源，其余等它填完缓存直接复用
+        // 有旧快照就先返回，后台单飞刷新；慢 Trino 不挡页面
+        Snapshot stale = cached;
+        if (stale != null && stale.limit() == cappedLimit
+                && System.nanoTime() - stale.atNanos() < STALE_MAX_NANOS) {
+            if (refreshing.compareAndSet(false, true)) {
+                long requestedAt = System.nanoTime();
+                Thread.ofVirtual().name("batch-history-refresh").start(() -> {
+                    try {
+                        Result loaded = load(cappedLimit);
+                        if (invalidatedAtNanos <= requestedAt) {
+                            cached = new Snapshot(System.nanoTime(), cappedLimit, loaded);
+                        }
+                    } finally {
+                        refreshing.set(false);
+                    }
+                });
+            }
+            return stale.result();
+        }
+
+        // 没有可用快照：同步单飞回源，避免 N 个页面同时打 Trino
         cacheLock.lock();
         try {
             hit = fresh(cappedLimit);
@@ -135,6 +168,7 @@ public class BatchHistoryService {
 
     /** 作业状态变化后调用：下次读列表立刻回源，也重新探测表在不在 */
     public void invalidate() {
+        invalidatedAtNanos = System.nanoTime();
         cached = null;
         invalidateProbe();
     }

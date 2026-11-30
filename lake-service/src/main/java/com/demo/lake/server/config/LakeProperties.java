@@ -42,10 +42,15 @@ public class LakeProperties {
         private int timeoutSeconds = 60;
         /** Hikari 连接池大小 */
         private int poolSize = 8;
+        /** 内部轮询（运行历史/治理目录）专用 Trino 连接数：与用户查询池隔离，避免互相挤占 */
+        private int internalPoolSize = 2;
         private int connectionTimeoutMs = 5000;
         /** 是否允许执行 DDL/DML —— 即席查询场景默认只读 */
         private boolean allowWrites = false;
-        /** 全局并发查询上限：Hikari 池只是连接数，这里限制「排队等连接」的请求数 */
+        /**
+         * 全局并发查询上限：应按 Trino coordinator 能同时跑的查询数配置，而不是按服务实例数放大。
+         * 多开实例不会翻倍额度；配得超过下游容量只会把排队从服务挪到 Trino。
+         */
         private int maxConcurrentQueries = 4;
         /** 单账号每分钟最多提交多少次查询（含 SSE 与表采样），滑动窗口 */
         private int maxQueriesPerMinute = 60;

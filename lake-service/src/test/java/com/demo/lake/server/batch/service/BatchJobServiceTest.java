@@ -288,6 +288,21 @@ class BatchJobServiceTest {
     }
 
     /** 不连 Postgres 的测试替身：行为和 JdbcRunStateStore 一致，只是放在内存里 */
+    @Test
+    void 列表版本随终态与历史可用性变化() {
+        Instant started = Instant.parse("2026-01-02T03:04:05Z");
+        RunsView.History ok = new RunsView.History(RunsView.History.Status.OK, null, "iceberg.lake.ops.batch_runs");
+        BatchRun queued = new BatchRun("r1", "init", "--job init", BatchRunStatus.QUEUED, null,
+                started, null, null, null, "已排队");
+        String version = BatchJobService.version(new RunsView(List.of(queued), ok));
+        assertEquals(version, BatchJobService.version(new RunsView(List.of(queued), ok)));
+
+        BatchRun done = queued.finished(BatchRunStatus.SUCCEEDED, 0, "完成", 1000);
+        assertNotEquals(version, BatchJobService.version(new RunsView(List.of(done), ok)));
+        RunsView.History broken = new RunsView.History(RunsView.History.Status.UNAVAILABLE, "连不上 Trino", null);
+        assertNotEquals(version, BatchJobService.version(new RunsView(List.of(queued), broken)));
+    }
+
     static class InMemoryRunStateStore implements RunStateStore {
         private final Map<String, BatchRun> runs = new ConcurrentHashMap<>();
         private final Map<String, String> idempotency = new ConcurrentHashMap<>();

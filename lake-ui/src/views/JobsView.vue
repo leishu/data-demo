@@ -3,7 +3,7 @@ import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { ElMessage } from 'element-plus/es/components/message/index.mjs'
 import { Loading } from '@element-plus/icons-vue'
-import { api, watchRun } from '@/api'
+import { api, watchRun, watchRuns } from '@/api'
 import { loadConfig, store } from '@/store'
 import { fmtDuration, fmtJobStatus, fmtTime, statusTone, tagType } from '@/utils'
 import ErrorNotice from '@/components/ErrorNotice.vue'
@@ -23,8 +23,12 @@ const logWrap = ref(null)
 /** SSE 链路是否在跟着：断线退避期间为 false，模板上显示「重连中」 */
 const watching = ref(false)
 
-let listTimer = null
-/** 列表请求是否在飞：轮询与手动刷新共用，刷新按钮的 loading 也绑它 */
+/** 列表 SSE 连接与断线重连状态（不参与渲染） */
+let listWatch = null
+let listSeq = 0
+let listRetryTimer = null
+let listRetryDelay = 1000
+/** 列表请求是否在飞：首帧/手动刷新共用，刷新按钮的 loading 也绑它 */
 const runsLoading = ref(false)
 
 /** SSE 监控流与断线重连状态（不放到 ref：它们不参与渲染） */
@@ -43,6 +47,11 @@ const otherJobs = computed(() => jobCards.value.filter((j) => j.group === 'other
 const batchEnabled = computed(() => store.config?.batch?.enabled !== false)
 const commandTemplate = computed(() => store.config?.batch?.commandTemplate || '—')
 const logText = computed(() => (logTail.value.length ? logTail.value.join('\n') : '暂无日志'))
+/** 未选中时也渲染同样的详情骨架，避免点击时卡片高度突变导致页面闪一下 */
+const detailRun = computed(() => activeRun.value || {
+  id: null, job: null, command: null, status: null, exitCode: null,
+  startedAt: null, finishedAt: null, durationMs: null, logFile: null, message: null
+})
 const isRunning = computed(() => activeRun.value && activeRun.value.status === 'RUNNING')
 const historyNotice = computed(() => {
   const info = historyInfo.value
@@ -65,9 +74,7 @@ async function loadRuns() {
   runsLoading.value = true
   try {
     const res = await api.runs(20)
-    runs.value = res?.runs || []
-    historyInfo.value = res?.history || null
-    runsError.value = null
+    applyList(res)
   } catch (e) {
     runsError.value = e
   } finally {
@@ -204,19 +211,64 @@ async function showDetail(id) {
   }
 }
 
-/** 一个轮询节拍：后台标签页跳过；详情由 SSE 推，这里只刷列表 */
-function tick() {
+/** 列表 SSE 的统一落库口：首帧 REST 与后续 runs 事件共用 */
+function applyList(view) {
+  runs.value = view?.runs || []
+  historyInfo.value = view?.history || null
+  runsError.value = null
+}
+
+/** 停掉列表流与待执行的重连；序号让迟到事件失效 */
+function stopListWatch() {
+  listSeq++
+  if (listRetryTimer) {
+    clearTimeout(listRetryTimer)
+    listRetryTimer = null
+  }
+  if (listWatch) {
+    listWatch.close()
+    listWatch = null
+  }
+}
+
+/** 列表流：服务端的 ETag 式去重保证只在真的变化时推帧，断线按 1s/2s/4s/5s 重连 */
+function startListWatch() {
+  stopListWatch()
   if (document.hidden) return
-  loadRuns()
+  const seq = ++listSeq
+  listRetryDelay = 1000
+  listWatch = watchRuns(20, {
+    onList(view) {
+      if (seq !== listSeq) return
+      applyList(view)
+      listRetryDelay = 1000
+    },
+    onError() {
+      if (seq !== listSeq) return
+      listWatch = null
+      scheduleListReconnect(seq)
+    }
+  })
+}
+
+function scheduleListReconnect(seq) {
+  if (document.hidden || listRetryTimer) return
+  listRetryTimer = setTimeout(() => {
+    listRetryTimer = null
+    if (document.hidden || seq !== listSeq) return
+    startListWatch()
+  }, listRetryDelay)
+  listRetryDelay = Math.min(listRetryDelay * 2, 5000)
 }
 
 function onVisibility() {
   if (document.hidden) {
-    // 后台不占用 SSE 连接，也不重连
+    // 后台两条流都停掉，不白占连接
+    stopListWatch()
     stopFollow()
     return
   }
-  tick()
+  loadRuns().then(startListWatch)
   if (!activeRun.value) return
   if (isRunning.value) {
     follow(activeRun.value.id)
@@ -235,12 +287,12 @@ onMounted(async () => {
     if (hit) await inspect(hit)
     else await showDetail(String(target))
   }
-  listTimer = setInterval(tick, 6000)
+  startListWatch()
   document.addEventListener('visibilitychange', onVisibility)
 })
 
 onUnmounted(() => {
-  clearInterval(listTimer)
+  stopListWatch()
   stopFollow()
   document.removeEventListener('visibilitychange', onVisibility)
 })
@@ -367,64 +419,56 @@ onUnmounted(() => {
         <div class="card-head">
           <div class="head-left">
             <span class="card-title">运行详情</span>
-            <el-tag
-              v-if="activeRun"
-              size="small"
-              effect="light"
-              :type="tagType(statusTone(activeRun.status))"
-            >
-              {{ fmtJobStatus(activeRun.status) }}
+            <el-tag size="small" effect="light" :type="tagType(statusTone(detailRun.status))">
+              {{ fmtJobStatus(detailRun.status) }}
             </el-tag>
-            <span v-if="activeRun" class="faint note mono">{{ activeRun.job }}</span>
+            <span class="faint note mono">{{ detailRun.job || '—' }}</span>
           </div>
           <el-icon v-if="isRunning" class="is-loading loading-icon"><Loading /></el-icon>
         </div>
       </template>
 
-      <el-empty v-if="!activeRun" description="选一条运行记录，这里显示退出码、耗时与日志尾部" />
+      <!-- 骨架常驻：选中前后高度一致，页面在底部时不会因为详情展开而跳动 -->
+      <el-descriptions :column="2" size="small" class="detail">
+        <el-descriptions-item label="运行 ID" :span="2">
+          <span class="mono wrap">{{ detailRun.id || '—' }}</span>
+        </el-descriptions-item>
+        <el-descriptions-item label="命令" :span="2">
+          <span class="mono wrap">{{ detailRun.command || '—' }}</span>
+        </el-descriptions-item>
+        <el-descriptions-item label="开始">{{ fmtTime(detailRun.startedAt) }}</el-descriptions-item>
+        <el-descriptions-item label="结束">{{ fmtTime(detailRun.finishedAt) }}</el-descriptions-item>
+        <el-descriptions-item label="耗时">{{ fmtDuration(detailRun.durationMs) }}</el-descriptions-item>
+        <el-descriptions-item label="退出码">
+          <span
+            :class="
+              detailRun.exitCode === 0
+                ? 'ok-text mono'
+                : detailRun.exitCode
+                  ? 'err-text mono'
+                  : 'faint mono'
+            "
+          >
+            {{ detailRun.exitCode === null || detailRun.exitCode === undefined ? '—' : detailRun.exitCode }}
+          </span>
+        </el-descriptions-item>
+        <el-descriptions-item label="日志文件" :span="2">
+          <span class="mono wrap">{{ detailRun.logFile || '—' }}</span>
+        </el-descriptions-item>
+        <el-descriptions-item label="说明" :span="2">
+          {{ detailRun.message || '选一条运行记录，这里显示退出码、耗时与日志尾部' }}
+        </el-descriptions-item>
+      </el-descriptions>
 
-      <template v-else>
-        <el-descriptions :column="2" size="small" class="detail">
-          <el-descriptions-item label="运行 ID" :span="2">
-            <span class="mono wrap">{{ activeRun.id }}</span>
-          </el-descriptions-item>
-          <el-descriptions-item label="命令" :span="2">
-            <span class="mono wrap">{{ activeRun.command }}</span>
-          </el-descriptions-item>
-          <el-descriptions-item label="开始">{{ fmtTime(activeRun.startedAt) }}</el-descriptions-item>
-          <el-descriptions-item label="结束">{{ fmtTime(activeRun.finishedAt) }}</el-descriptions-item>
-          <el-descriptions-item label="耗时">{{ fmtDuration(activeRun.durationMs) }}</el-descriptions-item>
-          <el-descriptions-item label="退出码">
-            <span
-              :class="
-                activeRun.exitCode === 0
-                  ? 'ok-text mono'
-                  : activeRun.exitCode
-                    ? 'err-text mono'
-                    : 'faint mono'
-              "
-            >
-              {{ activeRun.exitCode === null || activeRun.exitCode === undefined ? '—' : activeRun.exitCode }}
-            </span>
-          </el-descriptions-item>
-          <el-descriptions-item label="日志文件" :span="2">
-            <span class="mono wrap">{{ activeRun.logFile || '—' }}</span>
-          </el-descriptions-item>
-          <el-descriptions-item v-if="activeRun.message" label="说明" :span="2">
-            {{ activeRun.message }}
-          </el-descriptions-item>
-        </el-descriptions>
-
-        <div class="log-head">
-          <span class="faint note">日志尾部（{{ logTail.length }} 行）</span>
-          <el-tag v-if="isRunning" size="small" type="warning" effect="light">
-            {{ watching ? '实时跟踪' : '连接中断，重连中…' }}
-          </el-tag>
-        </div>
-        <div ref="logWrap">
-          <pre class="log">{{ logText }}</pre>
-        </div>
-      </template>
+      <div class="log-head">
+        <span class="faint note">日志尾部（{{ logTail.length }} 行）</span>
+        <el-tag v-if="isRunning" size="small" type="warning" effect="light">
+          {{ watching ? '实时跟踪' : '连接中断，重连中…' }}
+        </el-tag>
+      </div>
+      <div ref="logWrap">
+        <pre class="log">{{ logText }}</pre>
+      </div>
     </el-card>
   </div>
 </template>
@@ -488,6 +532,11 @@ onUnmounted(() => {
   white-space: nowrap;
 }
 
+/* 运行 ID / 命令有长有短，预留两行高度，选中时描述区不再长高把页面顶走 */
+.detail {
+  min-height: 220px;
+}
+
 .loading-icon {
   font-size: 16px;
   color: var(--accent);
@@ -504,7 +553,8 @@ onUnmounted(() => {
 .log {
   margin: 0;
   padding: 10px 12px;
-  max-height: 232px;
+  /* 固定高度：日志从一行变成几百行时卡片不会长高，页面滚动位置不跳 */
+  height: 232px;
   overflow: auto;
   border: 1px solid var(--border-soft);
   border-radius: 8px;

@@ -21,10 +21,16 @@ export class ApiError extends Error {
   }
 }
 
+/** GET 的 ETag 缓存：命中 304 时直接复用上次响应，列表轮询不再反复传整份 JSON */
+const etagCache = new Map()
+
 async function request(path, { method = 'GET', body, headers } = {}) {
   let res
   try {
     const finalHeaders = authHeaders(headers || {})
+    if (method === 'GET' && etagCache.has(path)) {
+      finalHeaders['If-None-Match'] = etagCache.get(path).tag
+    }
     if (body !== undefined) finalHeaders['Content-Type'] = 'application/json'
     res = await fetch(BASE + path, {
       method,
@@ -36,6 +42,11 @@ async function request(path, { method = 'GET', body, headers } = {}) {
       status: 0,
       hint: '确认 lake-service 还在运行，以及页面和接口同源'
     })
+  }
+
+  // 304 没有响应体：直接返回上次缓存的同一份对象，页面数据不变
+  if (res.status === 304 && etagCache.has(path)) {
+    return etagCache.get(path).body
   }
 
   const text = await res.text()
@@ -57,7 +68,13 @@ async function request(path, { method = 'GET', body, headers } = {}) {
       body: data
     })
   }
-  return data === null ? text : data
+  const result = data === null ? text : data
+  if (method === 'GET') {
+    const tag = res.headers.get('ETag')
+    if (tag) etagCache.set(path, { tag, body: result })
+    else etagCache.delete(path)
+  }
+  return result
 }
 
 /**
@@ -250,6 +267,42 @@ export function watchRun(id, { tail = 80, onStatus, onLog, onEnd, onError } = {}
     })
     .then(() => {
       // 服务端没发 end 就关流：按断线处理，交给调用方决定是否重连
+      if (!closed) {
+        close()
+        onError?.()
+      }
+    })
+
+  return { close }
+}
+
+/**
+ * 运行列表流：event:runs 推完整 RunsView，内容不变时服务端不推。
+ * 和 watchRun 一样用 fetch 流携带 Authorization 头；断线由调用方退避重连。
+ */
+export function watchRuns(limit = 20, { onList, onError } = {}) {
+  const controller = new AbortController()
+  let closed = false
+  const close = () => {
+    if (!closed) {
+      closed = true
+      controller.abort()
+    }
+  }
+
+  openSse(`/api/batch/runs/events?limit=${limit}`, {
+    signal: controller.signal,
+    onEvent({ event, data }) {
+      if (closed) return
+      if (event === 'runs') onList?.(data)
+    }
+  })
+    .catch((e) => {
+      if (closed) return
+      close()
+      onError?.(e)
+    })
+    .then(() => {
       if (!closed) {
         close()
         onError?.()

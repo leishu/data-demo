@@ -43,7 +43,8 @@ lake-service 用 Micrometer 埋点，同时暴露 `GET /actuator/metrics`（人�
 阈值交给 Prometheus 规则比较。
 
 Spring Boot 自带 `http.server.requests`、`jvm.*`、`hikari.*` 等基础指标，不再重复定义。状态库连接池在
-`hikari.*` 里按 `pool=batch-state` 区分（Trino 池是 `pool=trino`）；并发压测重点看
+`hikari.*` 里按 `pool=batch-state` 区分（用户查询池是 `trino`，内部轮询池是 `trino-internal`）；
+并发压测重点看
 `hikaricp_connections_pending` 是否持续非零——它说明配额/调度在等连接，而不是额度本身不够。
 
 **配额压测实测**（本机 Postgres 16，64 线程反复 acquire/release，各 200 次）：

@@ -88,6 +88,28 @@ public class LakeConfiguration {
     }
 
     /**
+     * 内部轮询专用 Trino 池：运行历史 / 治理目录每几秒刷一次，不占用户查询的连接。
+     * 连接池小是有意的——后台轮询不该把 coordinator 的并发也吃掉。
+     */
+    @Bean(name = "internalTrinoDataSource", destroyMethod = "close")
+    public HikariDataSource internalTrinoDataSource(PlatformConfig platformConfig, LakeProperties properties) {
+        HikariConfig hikari = new HikariConfig();
+        hikari.setPoolName("trino-internal");
+        hikari.setJdbcUrl(platformConfig.trinoJdbcUrl());
+        hikari.setUsername(platformConfig.trinoUser());
+        hikari.setDriverClassName("io.trino.jdbc.TrinoDriver");
+        hikari.setReadOnly(true);
+        hikari.setMaximumPoolSize(Math.max(1, properties.getQuery().getInternalPoolSize()));
+        hikari.setConnectionTimeout(properties.getQuery().getConnectionTimeoutMs());
+        hikari.setInitializationFailTimeout(-1);
+        hikari.addDataSourceProperty("source", platformConfig.trinoSource() + "-internal");
+        hikari.addDataSourceProperty("timezone", "UTC");
+        log.info("内部 Trino 连接池 -> {} (pool={})", platformConfig.trinoJdbcUrl(),
+                properties.getQuery().getInternalPoolSize());
+        return new HikariDataSource(hikari);
+    }
+
+    /**
      * 运行状态库（Postgres）：批作业的运行态与心跳都放这里，服务本身无状态。
      * 初始化失败不阻止启动：没起 infra 时服务仍能提供只读查询，批作业接口返回明确的 503。
      */
@@ -128,6 +150,12 @@ public class LakeConfiguration {
     /** Trino 连接池的 JdbcTemplate；流式查询路径（SSE）仍从 getDataSource 原生取 */
     @Bean
     public JdbcTemplate trinoJdbc(@Qualifier("trinoDataSource") DataSource ds) {
+        return new JdbcTemplate(ds);
+    }
+
+    /** 内部轮询专用的 JdbcTemplate，只给 executeQuiet / listTablesQuiet 用 */
+    @Bean
+    public JdbcTemplate internalTrinoJdbc(@Qualifier("internalTrinoDataSource") DataSource ds) {
         return new JdbcTemplate(ds);
     }
 }

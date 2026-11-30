@@ -12,7 +12,7 @@ lake-service/src/main/java/com/demo/lake/server/
 ├── controller/                          # 全部 HTTP 入口（除公开接口外走 HTTP Basic）
 │   ├── AuthController.java              # /api/auth/session|login：控制台登录态（公开，不弹原生 Basic 框）
 │   ├── AuditController.java             # /api/audit*：最近事件 + 原文保险箱（原文需 AUDITOR）
-│   ├── BatchController.java             # /api/batch/{job}（202 + runId）、/api/batch/runs（含 SSE 事件流）
+│   ├── BatchController.java             # /api/batch/{job}（202 + runId）、/api/batch/runs（ETag + SSE 列表流）
 │   ├── GovernanceController.java        # /api/governance/{assets,dq,lineage,retention}
 │   ├── QueryController.java             # /api/query、/api/query/stream（SSE）、/api/tables、/api/config
 │   └── SemanticController.java          # /api/semantics/**（指标查询与 SQL 渲染）

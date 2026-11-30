@@ -66,6 +66,9 @@ public class QueryService {
 
     @Qualifier("trinoJdbc")
     private final JdbcTemplate jdbc;
+    /** 内部轮询（运行历史/治理目录）走独立小连接池，不占用户查询名额与连接 */
+    @Qualifier("internalTrinoJdbc")
+    private final JdbcTemplate internalJdbc;
     private final LakeProperties properties;
     private final PlatformConfig platformConfig;
     private final Scheduler blocking;
@@ -92,6 +95,7 @@ public class QueryService {
 
     /**
      * 周期性轮询（如运行历史列表）走这条：SQL 固定、几秒一次，INFO 会刷满日志，降到 debug 保留可查性。
+     * 用的是内部 Trino 池，和用户查询的 {@link #queryWithQuota} 隔开。
      */
     public QueryResult executeQuiet(String sql, Integer maxRows) {
         return executeInternal(sql, maxRows, true, new Object[0]);
@@ -122,9 +126,10 @@ public class QueryService {
         int cap = properties.getQuery().getMaxRows();
         int limit = (maxRows == null || maxRows <= 0) ? cap : Math.min(maxRows, cap);
 
+        JdbcTemplate template = quiet ? internalJdbc : jdbc;
         long start = System.nanoTime();
         try {
-            return jdbc.execute((ConnectionCallback<QueryResult>) conn -> {
+            return template.execute((ConnectionCallback<QueryResult>) conn -> {
                 // 无参时保留 Statement：即席查询可能是 SHOW/DESCRIBE/EXPLAIN，
                 // 这类语句塞不进 Trino 的 PREPARE / EXECUTE IMMEDIATE。
                 if (params.length == 0) {
@@ -269,9 +274,20 @@ public class QueryService {
      * {@code information_schema.columns.comment}，页面直接拿它当字段中文名。</p>
      */
     public Mono<List<TableInfo>> listTables() {
+        return listTables(false);
+    }
+
+    /** 内部资产目录装配走这条：用独立 Trino 池，不占用户查询名额与连接 */
+    public Mono<List<TableInfo>> listTablesQuiet() {
+        return listTables(true);
+    }
+
+    private Mono<List<TableInfo>> listTables(boolean quiet) {
         return Mono.fromCallable(() -> {
             String sql = String.format(LIST_TABLES_SQL, catalog(), catalog());
-            QueryResult rs = execute(sql, null, database());
+            QueryResult rs = quiet
+                    ? executeQuiet(sql, null, database())
+                    : execute(sql, null, database());
             // 表名 → 表信息；left join 下没有列的表只出现一行，column_name 为 null
             Map<String, TableInfo> byTable = new LinkedHashMap<>();
             for (List<String> row : rs.rows()) {

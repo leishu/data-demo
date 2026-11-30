@@ -27,7 +27,7 @@ public class LakeViewDdl {
     private final JdbcTemplate jdbc;
     private final PlatformConfig platformConfig;
 
-    // 容器里有两个 JdbcTemplate（stateJdbc / trinoJdbc）：视图 DDL 必须走 Trino 那个，
+    // 容器里有三个 JdbcTemplate（stateJdbc / trinoJdbc / internalTrinoJdbc）：视图 DDL 必须走用户 Trino 那个，
     // 所以不能用 Lombok 生成的构造器，这里显式标 @Qualifier。
     public LakeViewDdl(@Qualifier("trinoJdbc") JdbcTemplate jdbc, PlatformConfig platformConfig) {
         this.jdbc = jdbc;

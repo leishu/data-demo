@@ -212,10 +212,16 @@ open http://localhost:8088/swagger-ui.html # 接口文档（OpenAPI 3 / Swagger 
   等名额走 Postgres `LISTEN query_slot_free` 推送（专用长连接，一次通知按空位唤醒多个本地等待者），
   LISTEN 不可用时退化为低频轮询（`quota-fallback-poll-ms`，默认 300ms）；
   `acquire-timeout-ms` 是最后兜底，防止通知丢失导致请求永久挂起。
+  并发上限要按 Trino 能同时跑的查询数配，不是按服务实例数放大。运行历史/治理目录这类内部轮询
+  走独立的 `trino-internal` 小连接池（`internal-pool-size`，默认 2），不跟用户查询抢连接。
 - **Trino 挂了服务照常启动**（连接池 `initializationFailTimeout=-1`），查询返回 **503** 并给出
   「先起 Trino」的提示，而不是 500 或起不来。健康检查则如实报 `DOWN`。
 - **批作业用子进程**，不在 Web 容器里养 SparkSession：内存、线程、崩溃隔离都更省心，
   换成 `spark-submit --master yarn ...` 也只改 `lake.batch.command-template`。
+- **运行列表用 ETag + SSE，不再每 6 秒轮询**：`GET /api/batch/runs` 返回 ETag，内容没变带
+  `If-None-Match` 请求会拿到 304；控制台改订阅 `GET /api/batch/runs/events`（`event:runs` 推完整列表，
+  内容不变不推，10s 注释心跳），断线由前端退避重连。单条作业详情仍走原有的
+  `/api/batch/runs/{id}/events`（status/log/end）。
 - **作业走调度器，不再由请求线程直接 fork**。提交只落一条 `QUEUED` 记录；`JobDispatcher`
   按提交顺序认领（Postgres 用 `FOR UPDATE SKIP LOCKED`），名额是 `lake_batch.batch_counters`
   的条件加一、终态时减一，多实例共享同一个并发上限（`lake.batch.max-concurrent-jobs`）。

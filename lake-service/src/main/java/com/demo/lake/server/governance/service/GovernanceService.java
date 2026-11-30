@@ -36,7 +36,7 @@ public class GovernanceService {
 
     /** nowMs 由调用方传入，便于单测固定时钟；返回 Mono 是因为表清单要走 Trino 的阻塞 IO */
     public Mono<List<GovernanceAsset>> assets(long nowMs) {
-        return queryService.listTables().map(tables -> {
+        return queryService.listTablesQuiet().map(tables -> {
             Map<String, TableInfo> byName = tables.stream().collect(Collectors.toMap(
                     TableInfo::table, Function.identity(), (a, b) -> a, LinkedHashMap::new));
             Map<String, TableSnapshot> stats = iceberg.snapshot();

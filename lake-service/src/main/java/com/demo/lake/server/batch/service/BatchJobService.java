@@ -197,6 +197,35 @@ public class BatchJobService {
         return run;
     }
 
+    /**
+     * 列表 SSE：首帧立即推当前列表，之后每 2 秒查一次，内容没变就不推。
+     * 后台轮询改长连接后，页面不必每 6 秒重发整份列表请求；查询仍走 blocking 调度器。
+     */
+    public Flux<RunsView> streamList(int limit) {
+        int capped = Math.clamp(limit, 1, 100);
+        Mono<RunsView> first = Mono.fromCallable(() -> list(capped)).subscribeOn(blocking);
+        Flux<RunsView> polls = Flux.interval(Duration.ofSeconds(2))
+                .flatMap(tick -> Mono.fromCallable(() -> list(capped)).subscribeOn(blocking));
+        return Flux.concat(first, polls).distinctUntilChanged(BatchJobService::version);
+    }
+
+    /** 列表版本号：ETag 与 SSE 去重共用；覆盖终态/耗时/历史可用性这些页面关心的字段 */
+    public static String version(RunsView view) {
+        StringBuilder builder = new StringBuilder();
+        RunsView.History history = view.history();
+        builder.append(history == null ? "?" : history.status()).append('|');
+        if (history != null) {
+            builder.append(history.hint()).append('|');
+        }
+        for (BatchRun run : view.runs()) {
+            builder.append(run.id()).append(':').append(run.status()).append(':')
+                    .append(run.exitCode()).append(':')
+                    .append(run.finishedAt() == null ? 0 : run.finishedAt().toEpochMilli()).append(':')
+                    .append(run.durationMs()).append(';');
+        }
+        return Integer.toHexString(builder.toString().hashCode());
+    }
+
     /** 运行状态库 ∪ 湖表历史，按 id 去重（终态优先），再按开始时间倒序截断 */
     public RunsView list(int limit) {
         int cappedLimit = Math.clamp(limit, 1, 100);
