@@ -21,7 +21,7 @@ class QueryControllerConfigTest {
     private Map<String, Object> config(List<String> allowedJobs, ApiPrincipal principal) {
         LakeProperties properties = new LakeProperties();
         properties.getBatch().setAllowedJobs(allowedJobs);
-        return new QueryController(null, null, null, null, PlatformConfig.load(), properties).config(principal);
+        return new QueryController(null, null, null, null, PlatformConfig.load(), properties).config(principal).block();
     }
 
     private Map<String, Object> config(List<String> allowedJobs) {
@@ -66,7 +66,7 @@ class QueryControllerConfigTest {
         LakeProperties properties = new LakeProperties();
         properties.getSecurity().setEnabled(false);
         Map<String, Object> config =
-                new QueryController(null, null, null, null, PlatformConfig.load(), properties).config(null);
+                new QueryController(null, null, null, null, PlatformConfig.load(), properties).config(null).block();
         assertTrue(config.containsKey("trinoUrl"));
         assertTrue(config.containsKey("platform"));
     }

@@ -21,6 +21,8 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.server.ResponseStatusException;
+import reactor.core.publisher.Mono;
+import reactor.core.scheduler.Scheduler;
 
 import java.security.Principal;
 import java.util.List;
@@ -36,12 +38,14 @@ public class AuditController {
     private final AuditBuffer buffer;
     private final AuditTextStore auditTextStore;
     private final AuditService auditService;
+    private final Scheduler blocking;
 
     @Operation(summary = "最近审计事件", description = "环形缓冲里的近期事件，按时间倒序（最新在前）；只含指纹等元数据，不含 SQL 原文")
     @GetMapping
-    public List<AuditEvent> recent(
+    public Mono<List<AuditEvent>> recent(
             @Parameter(description = "最多返回多少条，默认 100") @RequestParam(defaultValue = "100") int limit) {
-        return buffer.recent(limit);
+        // 环形缓冲在内存里，取快照就够了，不必切到 blocking 线程
+        return Mono.fromSupplier(() -> buffer.recent(limit));
     }
 
     @Operation(summary = "按事件取回查询原文", description = "合规调查用；redacted 字段标明是否已脱敏。需要 AUDITOR 角色，每次读取都会再记一条审计")
@@ -50,27 +54,30 @@ public class AuditController {
             @ApiResponse(responseCode = "404", description = "没有这条记录，或保险箱未开启")
     })
     @GetMapping("/sql/{eventId}")
-    public ResponseEntity<Map<String, Object>> text(
+    public Mono<ResponseEntity<Map<String, Object>>> text(
             @Parameter(description = "审计事件 ID") @PathVariable String eventId,
             @Parameter(description = "调阅理由，记为审计事件的属性") @RequestParam(defaultValue = "compliance-review") String reason,
             @Parameter(hidden = true) Principal principal) {
-        AuditTextStore.TextRecord record = auditTextStore.find(eventId).orElseThrow(() ->
-                new ResponseStatusException(HttpStatus.NOT_FOUND, "没有这条查询原文，或保险箱未开启"));
-        auditService.record("audit.text_access", ClientIdentity.actor(principal),
-                Map.of("event_id", eventId, "reason", reason));
+        // 保险箱是 JDBC 读取 + AES 解密，属于阻塞动作，扔到 blocking 调度器上
+        return Mono.fromCallable(() -> {
+            AuditTextStore.TextRecord record = auditTextStore.find(eventId).orElseThrow(() ->
+                    new ResponseStatusException(HttpStatus.NOT_FOUND, "没有这条查询原文，或保险箱未开启"));
+            auditService.record("audit.text_access", ClientIdentity.actor(principal),
+                    Map.of("event_id", eventId, "reason", reason));
 
-        return ResponseEntity.ok()
-                .cacheControl(CacheControl.noStore())
-                .body(Map.of(
-                        "event_id", record.eventId(),
-                        "actor", record.actor(),
-                        "client_ip", record.clientIp() == null ? "" : record.clientIp(),
-                        "at_ms", record.atMs(),
-                        "expires_at", record.expiresAt(),
-                        "legal_hold", record.legalHold(),
-                        "key_id", record.keyId(),
-                        "redacted", record.redacted(),
-                        "sql", record.sql()));
+            return ResponseEntity.ok()
+                    .cacheControl(CacheControl.noStore())
+                    .body(Map.<String, Object>of(
+                            "event_id", record.eventId(),
+                            "actor", record.actor(),
+                            "client_ip", record.clientIp() == null ? "" : record.clientIp(),
+                            "at_ms", record.atMs(),
+                            "expires_at", record.expiresAt(),
+                            "legal_hold", record.legalHold(),
+                            "key_id", record.keyId(),
+                            "redacted", record.redacted(),
+                            "sql", record.sql()));
+        }).subscribeOn(blocking);
     }
 
     @Operation(summary = "法律保全开关", description = "置位后原文不按 TTL 清理。需要 AUDITOR 角色")
@@ -79,16 +86,19 @@ public class AuditController {
             @ApiResponse(responseCode = "404", description = "没有这条查询原文")
     })
     @PostMapping("/sql/{eventId}/hold")
-    public Map<String, Object> hold(
+    public Mono<Map<String, Object>> hold(
             @Parameter(description = "审计事件 ID") @PathVariable String eventId,
             @Parameter(description = "true=置位保全，false=解除") @RequestParam(defaultValue = "true") boolean hold,
             @Parameter(hidden = true) Principal principal) {
-        boolean ok = auditTextStore.setLegalHold(eventId, hold);
-        auditService.record("audit.text_hold", ClientIdentity.actor(principal),
-                Map.of("event_id", eventId, "hold", String.valueOf(hold)));
-        if (!ok) {
-            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "没有这条查询原文");
-        }
-        return Map.of("event_id", eventId, "legal_hold", hold);
+        // 同样是 JDBC 写，别在事件循环上做
+        return Mono.fromCallable(() -> {
+            boolean ok = auditTextStore.setLegalHold(eventId, hold);
+            auditService.record("audit.text_hold", ClientIdentity.actor(principal),
+                    Map.of("event_id", eventId, "hold", String.valueOf(hold)));
+            if (!ok) {
+                throw new ResponseStatusException(HttpStatus.NOT_FOUND, "没有这条查询原文");
+            }
+            return Map.<String, Object>of("event_id", eventId, "legal_hold", hold);
+        }).subscribeOn(blocking);
     }
 }

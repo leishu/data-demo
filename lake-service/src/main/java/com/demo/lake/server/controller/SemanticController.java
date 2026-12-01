@@ -69,8 +69,9 @@ public class SemanticController {
 
     @Operation(summary = "指标目录", description = "口径表达式、来源表与允许的维度")
     @GetMapping
-    public List<MetricDefinition> definitions() {
-        return SemanticCatalog.METRICS;
+    public Mono<List<MetricDefinition>> definitions() {
+        // 指标目录是编译期常量（不可变列表），包一层即可，不必再切线程
+        return Mono.just(SemanticCatalog.METRICS);
     }
 
     @Operation(summary = "单个指标定义", description = "口径表达式、来源表与允许的维度")
@@ -79,20 +80,26 @@ public class SemanticController {
             @ApiResponse(responseCode = "400", description = "没有这个指标")
     })
     @GetMapping("/{metric}")
-    public MetricDefinition definition(
+    public Mono<MetricDefinition> definition(
             @Parameter(description = "指标名", example = "gmv") @PathVariable String metric) {
-        MetricDefinition found = SemanticCatalog.get(metric);
-        if (found == null) {
-            throw new InvalidSemanticQueryException("没有这个指标: " + metric);
-        }
-        return found;
+        return Mono.fromSupplier(() -> {
+            MetricDefinition found = SemanticCatalog.get(metric);
+            if (found == null) {
+                throw new InvalidSemanticQueryException("没有这个指标: " + metric);
+            }
+            return found;
+        });
     }
 
     @Operation(summary = "生成 SQL（不执行）", description = "engine=trino（默认）或 spark，可对比两种方言；返回 {engine, sql}")
     @PostMapping("/render")
-    public Map<String, Object> render(@RequestBody SemanticRequest request) {
-        SemanticSqlRenderer.Dialect dialect = dialect(request.engine());
-        return Map.of("engine", dialect.name().toLowerCase(Locale.ROOT), "sql", sql(request, dialect));
+    public Mono<Map<String, Object>> render(@RequestBody SemanticRequest request) {
+        // 纯字符串渲染 + 白名单校验，没有 I/O，留在调用线程上算完
+        return Mono.fromSupplier(() -> {
+            SemanticSqlRenderer.Dialect dialect = dialect(request.engine());
+            return Map.<String, Object>of("engine", dialect.name().toLowerCase(Locale.ROOT),
+                    "sql", sql(request, dialect));
+        });
     }
 
     @Operation(summary = "执行语义查询", description = "固定用 Trino 方言；同样走配额与审计，返回结构与 /api/query 相同")

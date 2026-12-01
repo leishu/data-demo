@@ -21,16 +21,16 @@ class SemanticControllerTest {
     void 非法维度映射成语义请求异常() {
         SemanticController.SemanticRequest request = new SemanticController.SemanticRequest(
                 "gmv", List.of("secret_col"), List.of(), 10, "trino");
-        assertThrows(InvalidSemanticQueryException.class, () -> controller().render(request));
+        assertThrows(InvalidSemanticQueryException.class, () -> controller().render(request).block());
     }
 
     @Test
     void 同一口径渲染成两种方言() {
         SemanticController.SemanticRequest base = new SemanticController.SemanticRequest(
                 "gmv", List.of("dt"), List.of(), 10, "trino");
-        String trino = (String) controller().render(base).get("sql");
+        String trino = (String) controller().render(base).block().get("sql");
         String spark = (String) controller().render(new SemanticController.SemanticRequest(
-                "gmv", List.of("dt"), List.of(), 10, "spark")).get("sql");
+                "gmv", List.of("dt"), List.of(), 10, "spark")).block().get("sql");
 
         assertTrue(trino.contains("\"dt\""), trino);
         assertTrue(spark.contains("`dt`"), spark);
@@ -40,7 +40,7 @@ class SemanticControllerTest {
 
     @Test
     void 指标目录非空() {
-        assertTrue(controller().definitions().stream()
+        assertTrue(controller().definitions().block().stream()
                 .anyMatch(m -> "refund_rate".equals(m.getName())));
     }
 }

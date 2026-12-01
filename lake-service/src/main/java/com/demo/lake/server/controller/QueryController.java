@@ -187,7 +187,12 @@ public class QueryController {
     @Operation(summary = "生效配置回显",
             description = "QUERY 只回显目录名与查询上限；BATCH/OPS 额外回显连接与作业执行拓扑")
     @GetMapping("/config")
-    public Map<String, Object> config(@Parameter(hidden = true) Principal principal) {
+    public Mono<Map<String, Object>> config(@Parameter(hidden = true) Principal principal) {
+        return Mono.fromSupplier(() -> configMap(principal));
+    }
+
+    /** 纯读内存配置、不碰任何外部依赖，不需要调度到 blocking 线程池 */
+    private Map<String, Object> configMap(Principal principal) {
         boolean internal = !properties.getSecurity().isEnabled() || hasRole(principal, "BATCH");
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("catalog", platformConfig.catalogName());

@@ -19,6 +19,7 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.server.ResponseStatusException;
+import reactor.core.publisher.Mono;
 
 import java.util.List;
 import java.util.Map;
@@ -53,8 +54,13 @@ public class AuthController {
 
     @Operation(summary = "当前登录态", description = "公开端点：带 Basic 头就返回对应身份；没带或口令失效返回 authenticated=false，不返回 401")
     @GetMapping("/session")
-    public SessionView session(@RequestHeader Map<String, String> requestHeaders,
-                               @Parameter(hidden = true) ServerHttpRequest http) {
+    public Mono<SessionView> session(@RequestHeader Map<String, String> requestHeaders,
+                                     @Parameter(hidden = true) ServerHttpRequest http) {
+        // 只读内存里的账号配置与限速计数，没有 I/O，不需要切 blocking 线程
+        return Mono.fromSupplier(() -> sessionOf(requestHeaders, http));
+    }
+
+    private SessionView sessionOf(Map<String, String> requestHeaders, ServerHttpRequest http) {
         LakeProperties.Security conf = properties.getSecurity();
         String mode = mode(conf);
         if (!conf.isEnabled()) {
@@ -103,8 +109,12 @@ public class AuthController {
 
     @Operation(summary = "登录", description = "校验演示账号；成功后前端把凭据放进后续请求的 Basic 头")
     @PostMapping("/login")
-    public LoginView login(@RequestBody LoginRequest request,
-                           @Parameter(hidden = true) ServerHttpRequest http) {
+    public Mono<LoginView> login(@RequestBody LoginRequest request,
+                                 @Parameter(hidden = true) ServerHttpRequest http) {
+        return Mono.fromSupplier(() -> loginOf(request, http));
+    }
+
+    private LoginView loginOf(LoginRequest request, ServerHttpRequest http) {
         LakeProperties.Security conf = properties.getSecurity();
         String mode = mode(conf);
         if (!conf.isEnabled()) {
