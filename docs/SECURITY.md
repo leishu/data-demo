@@ -153,8 +153,9 @@ docker compose -f infra/docker-compose.yml -f infra/docker-compose.security.yml 
   需要在服务里演示 AUDITOR 明文采样时，须显式给 `lake_service` 基础表 SELECT——
   这也意味着 `/api/query` 能用该账号读到明文，属于策略取舍，生产默认不开。
 - `masked_reader` 是演示列掩码的角色：它能直连基础表，但四个敏感列全部返回掩码值。
-- 视图由 lake-service 启动时创建，也可手动 `bin/init-views.sh --user etl`；安全 profile 下
-  服务账号没有 OWNERSHIP，需由 etl / admin 先把视图建好。
+- 视图由 lake-service 启动时创建，失败会按 `lake.views.*` 退避后台补建（Trino / 基础表晚就绪可自愈）；
+  也可手动 `bin/init-views.sh --user etl`。安全 profile 下服务账号没有 OWNERSHIP，
+  权限错误会一直重试但不成功，需由 etl / admin 先把视图建好。
 - AUDITOR 看明文走单独授权（对应查询原文保险箱的 legal_hold 流程），不给 analyst 开后门。
 
 验证（启用 security profile 后）：

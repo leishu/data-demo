@@ -17,6 +17,8 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentMap;
 
 /**
  * 把一次作业运行「盯」成一条 SSE 流：状态变了发 status，日志有新行发 log，跑完发 end 并关连接。
@@ -27,6 +29,9 @@ import java.util.Objects;
  * <p>实现是「非阻塞节拍 + 阻塞 IO 卸载」：轮询间隔由 Reactor 的 timer 驱动，等待期间不占线程；
  * 状态查询、tail / since / 文件读取这类阻塞 IO 用 {@code subscribeOn(blocking)} 卸到虚拟线程，单次调用用完即还。
  * 取消会直接 dispose timer，异常走 onError，无需手动检查取消状态。</p>
+ *
+ * <p>同一 runId（且同一回放行数）的多个订阅共用一条源流：详情页开五个标签也只查一次库/拍，
+ * 事件扇出给所有订阅者；最后一个订阅断开或流终态时自动清掉缓存。</p>
  */
 @Component
 @Slf4j
@@ -42,11 +47,25 @@ public class BatchWatcher {
     private final BatchJobService jobs;
     private final LogStore logStore;
     private final Scheduler blocking;
+    /** 同一 (runId, tail) 的 SSE 订阅共用一条轮询源，避免多标签页把状态库打爆 */
+    private final ConcurrentMap<WatchKey, Flux<BatchEvent>> shared = new ConcurrentHashMap<>();
+
+    private record WatchKey(String id, int tail) {
+    }
 
     public Flux<BatchEvent> watch(String id, int tailLines) {
         int tail = Math.clamp(tailLines, 1, MAX_TAIL_LINES);
+        WatchKey key = new WatchKey(id, tail);
+        // doFinally 挂在 share() 之前：最后一个订阅取消/源终态时只回调一次，正好清掉缓存；
+        // 若挂在 share() 之后，任意一个订阅离开就会误删还在用的共享流。
+        return shared.computeIfAbsent(key, ignored -> watchOnce(id, tail)
+                .doFinally(signal -> shared.remove(key))
+                .share());
+    }
+
+    private Flux<BatchEvent> watchOnce(String id, int tail) {
         // 校验与建状态都延迟到订阅时并卸到虚拟线程：id 不存在时抛 404（自动走 onError），
-        // 阻塞的状态查询也不占 Netty 事件循环；每条订阅独立持有一份 TailState。
+        // 阻塞的状态查询也不占 Netty 事件循环；共享源只建一份 TailState，游标由所有订阅共用。
         return Mono.fromCallable(() -> {
                     BatchRun run = jobs.get(id);
                     return new TailState(jobs, logStore, id, tail, BatchJobService.logFile(run));

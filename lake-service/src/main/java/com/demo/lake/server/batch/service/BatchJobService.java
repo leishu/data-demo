@@ -26,13 +26,17 @@ import reactor.core.publisher.Mono;
 import reactor.core.scheduler.Scheduler;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -180,26 +184,32 @@ public class BatchJobService {
             throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "无法创建日志目录: " + logFile.getParent(), e);
         }
 
+        int maxQueued = Math.max(1, conf.getMaxQueuedJobs());
         BatchRun run = new BatchRun(id, job, command, BatchRunStatus.QUEUED, null,
                 Instant.now(), null, null, logFile.toString(), "已排队，等待调度");
+        // 幂等查键 + 队列深度检查 + 插入在存储层的一次提交锁里完成，多实例并发刷接口也不会越过上限
+        String winner;
         try {
-            if (key == null) {
-                state.insert(run, identity.id());
-            } else {
-                // 抢占幂等键 + 插入 run 在同一事务里；并发重复提交只有一个能赢
-                String winner = state.insertWithIdempotency(run, identity.id(), key);
-                if (!run.id().equals(winner)) {
-                    log.info("幂等命中 {} -> {}", key, winner);
-                    BatchRun existing = state.find(winner).orElse(null);
-                    if (existing == null) {
-                        throw new IllegalStateException("幂等键指向的运行记录不存在: " + winner);
-                    }
-                    return existing;
-                }
-            }
+            winner = state.submitQueued(run, identity.id(), key, maxQueued);
         } catch (RuntimeException e) {
             log.error("运行态写入失败，拒绝提交作业 {}", job, e);
             throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "运行状态库不可用，无法提交作业", e);
+        }
+        if (winner == null) {
+            metrics.batchQueueRejected(job);
+            auditService.record("batch.queue.rejected", "batch-service",
+                    java.util.Map.of("job", job, "limit", maxQueued));
+            log.warn("排队作业已达上限 {}，拒绝提交 {}", maxQueued, job);
+            throw new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS,
+                    "排队中的作业已达上限 " + maxQueued + "，请等队列消化后再提交");
+        }
+        if (!run.id().equals(winner)) {
+            log.info("幂等命中 {} -> {}", key, winner);
+            BatchRun existing = state.find(winner).orElse(null);
+            if (existing == null) {
+                throw new IllegalStateException("幂等键指向的运行记录不存在: " + winner);
+            }
+            return existing;
         }
         metrics.batchSubmitted(job);
         auditService.record("batch.submit", "batch-service", java.util.Map.of(
@@ -243,7 +253,14 @@ public class BatchJobService {
                     .append(run.finishedAt() == null ? 0 : run.finishedAt().toEpochMilli()).append(':')
                     .append(run.durationMs()).append(';');
         }
-        return Integer.toHexString(builder.toString().hashCode());
+        // 32 位 hashCode 的碰撞会让两份不同列表拿到同一个 ETag，回 304 后前端永远看不到更新。
+        try {
+            byte[] digest = MessageDigest.getInstance("SHA-256")
+                    .digest(builder.toString().getBytes(StandardCharsets.UTF_8));
+            return HexFormat.of().formatHex(digest);
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 不可用，无法计算运行列表版本号", e);
+        }
     }
 
     /** 运行状态库 ∪ 湖表历史，按 id 去重（终态优先），再按开始时间倒序截断 */

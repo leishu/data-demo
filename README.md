@@ -219,13 +219,16 @@ open http://localhost:8088/swagger-ui.html # 接口文档（OpenAPI 3 / Swagger 
   「先起 Trino」的提示，而不是 500 或起不来。健康检查则如实报 `DOWN`。
 - **批作业用子进程**，不在 Web 容器里养 SparkSession：内存、线程、崩溃隔离都更省心，
   换成 `spark-submit --master yarn ...` 也只改 `lake.batch.command-template`。
-- **运行列表用 ETag + SSE，不再每 6 秒轮询**：`GET /api/batch/runs` 返回 ETag，内容没变带
-  `If-None-Match` 请求会拿到 304；控制台改订阅 `GET /api/batch/runs/events`（`event:runs` 推完整列表，
-  内容不变不推，10s 注释心跳），断线由前端退避重连。单条作业详情仍走原有的
+- **运行列表用 ETag + SSE，不再每 6 秒轮询**：`GET /api/batch/runs` 返回 ETag（列表内容的 SHA-256），
+  带 `If-None-Match` 时按 RFC 9110 精确匹配实体标签（支持列表、`*`；弱标签不算命中），内容没变才回 304，
+  避免多标签页/代理缓存下误判导致前端一直拿旧列表。控制台改订阅 `GET /api/batch/runs/events`
+  （`event:runs` 推完整列表，内容不变不推，10s 注释心跳），断线由前端退避重连。单条作业详情仍走原有的
   `/api/batch/runs/{id}/events`（status/log/end）。
 - **作业走调度器，不再由请求线程直接 fork**。提交只落一条 `QUEUED` 记录；`JobDispatcher`
   按提交顺序认领（Postgres 用 `FOR UPDATE SKIP LOCKED`），名额是 `lake_batch.batch_counters`
   的条件加一、终态时减一，多实例共享同一个并发上限（`lake.batch.max-concurrent-jobs`）。
+  `QUEUED` 另有独立深度上限 `lake.batch.max-queued-jobs`（默认 10），在提交锁里原子检查，
+  满了直接 429，防止刷接口堆满状态库或同一作业排一长串互踩 warehouse。
   执行方式可切：
   `local` 是本机子进程（默认），`kubernetes` 通过 K8s Job API 提交、轮询终态并把 Pod 日志搬进状态库，
   且可带 `Idempotency-Key` 去重——抢占幂等键和写入 `QUEUED` 在同一事务里，同一 key 并发重复 POST
@@ -235,10 +238,15 @@ open http://localhost:8088/swagger-ui.html # 接口文档（OpenAPI 3 / Swagger 
   服务重启或开多个实例都能看到同一份列表。终态写库失败时心跳也会停，对账会按时把僵死作业
   先尝试从湖表终态归档恢复，否则落「实例失联」终态（对账周期默认 60s）。
   湖表 `ops.batch_runs` 仍由 BatchApp 写终态，作为跨引擎的长期归档。
+  停机时本地执行器先把 RUNNING 作业落成 `ABORTED`（原因「服务停机，作业被强制中止」）再杀子进程，
+  等待线程随后看到的退出不会重复落终态；不再留 RUNNING 孤儿等心跳对账。
   本地和 K8s 执行器都会把日志行实时搬进状态库的 `lake_batch.batch_log_lines`（每 run 只留尾部 2000 行，
-  默认保留 7 天）。本地执行器读 `logs/batch/{id}.log`；K8s 执行器按 `lake-job` 标签找到 Pod，
+  默认保留 7 天）。本地执行器读 `logs/batch/{id}.log`，每拍把当前新增日志按 64KB 块全部搬完（不再限 500 行/拍、
+  也不在 2000 行 backlog 处丢最旧行），Spark 启动和 shuffle 的突发日志不会缺；K8s 执行器按 `lake-job` 标签找到 Pod，
   用 follow 流读 stdout/stderr，作业结束/超时/取消时关流。SSE 首帧共享日志为空时会惰性重探，
   所以请求落到非执行实例也能看到后续日志；老记录仍可退回本机日志文件。
+  同一 runId 的多个详情订阅共用一条轮询源（按 `runId + tail` 复用，末尾订阅断开时自动回收），
+  开多个标签页不会把状态库查询翻好几倍。
 - **服务层不侵入 Spark 代码**。Spring 只在 driver/服务侧；批处理 jar 要进 `spark-submit`、
   要能序列化到 executor，塞一个 `ApplicationContext` 只会让集群问题更难查。
 - **阻塞 IO 一律 offload**。WebFlux 的请求线程就是 Netty 事件循环，Hikari 取连接、`rs.next()`、
@@ -443,9 +451,11 @@ bin/stack.sh down        # 停服务与 infra，保留数据卷
 ### 脱敏视图（`platform-common/src/main/resources/sql/view/`）
 
 明细表另有按角色授权的 Trino 视图：`*_masked`（analyst，merchant_id 明文）与
-`*_restricted`（viewer，merchant_id 也哈希）。服务启动时自动创建；纯 Trino 环境用
-`bin/init-views.sh --user etl` 手动建（`--print-only` 先看渲染后的 SQL）。
-列口径与验证命令见 [SECURITY.md](docs/SECURITY.md#4-敏感列分级视图--列掩码)。
+`*_restricted`（viewer，merchant_id 也哈希）。服务启动后在后台线程异步创建，不占启动线程（避免
+Trino 慢时拖住 readiness）；若 Trino 或基础表还没就绪，会按指数退避补建
+（`lake.views.retry-initial-delay-ms` / `retry-max-delay-ms`，默认 5s→60s），
+就绪后采样自行恢复，不必重启服务。纯 Trino 环境用 `bin/init-views.sh --user etl` 手动建
+（`--print-only` 先看渲染后的 SQL）。列口径与验证命令见 [SECURITY.md](docs/SECURITY.md#4-敏感列分级视图--列掩码)。
 
 ## 几个关键设计决定
 

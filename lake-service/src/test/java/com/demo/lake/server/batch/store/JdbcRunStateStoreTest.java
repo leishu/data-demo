@@ -13,6 +13,7 @@ import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.Statement;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
@@ -155,6 +156,46 @@ class JdbcRunStateStoreTest {
             assertEquals(winnerA, winnerB);
             assertEquals(1, store.recent(10).size(), "幂等命中不应插入第二条 run");
             assertEquals(winnerA, store.findByIdempotencyKey("same-key").orElseThrow().id());
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    @Test
+    void 存储层按队列深度上限拒收且幂等不受影响() {
+        Instant now = Instant.now();
+        assertEquals("cap-1", store.submitQueued(queued("cap-1", now), "svc-a", null, 2));
+        assertEquals("cap-2", store.submitQueued(queued("cap-2", now), "svc-a", "cap-key", 2));
+        assertNull(store.submitQueued(queued("cap-3", now), "svc-a", null, 2));
+        assertEquals("cap-2", store.submitQueued(queued("cap-4", now), "svc-a", "cap-key", 2),
+                "幂等命中必须在队列已满时仍能返回原记录");
+        assertEquals(2, store.queuedCount());
+    }
+
+    @Test
+    void 并发提交不会越过队列深度上限() throws Exception {
+        Instant now = Instant.now();
+        ExecutorService pool = Executors.newFixedThreadPool(5);
+        CountDownLatch start = new CountDownLatch(1);
+        List<Future<String>> futures = new ArrayList<>();
+        try {
+            for (int i = 0; i < 5; i++) {
+                int index = i;
+                futures.add(pool.submit(() -> {
+                    start.await();
+                    return store.submitQueued(queued("burst-" + index, now.plusMillis(index)),
+                            "svc-a", null, 2);
+                }));
+            }
+            start.countDown();
+            int accepted = 0;
+            for (Future<String> future : futures) {
+                if (future.get(10, TimeUnit.SECONDS) != null) {
+                    accepted++;
+                }
+            }
+            assertEquals(2, accepted, "并发提交只能有上限内的记录落库");
+            assertEquals(2, store.queuedCount());
         } finally {
             pool.shutdownNow();
         }

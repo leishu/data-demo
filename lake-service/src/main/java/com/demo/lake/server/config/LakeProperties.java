@@ -32,6 +32,7 @@ public class LakeProperties {
     private final Security security = new Security();
     private final Audit audit = new Audit();
     private final Metrics metrics = new Metrics();
+    private final Views views = new Views();
 
     @Getter
     @Setter
@@ -81,6 +82,11 @@ public class LakeProperties {
 
         /** 全局同时在跑的作业数；超出的进入 QUEUED，由调度器按提交顺序放行 */
         private int maxConcurrentJobs = 2;
+        /**
+         * QUEUED 的深度上限（至少 1）：并发闸门只管并行数，不挡刷接口堆积。
+         * 达到上限的提交直接 429，避免状态库被 QUEUED 记录塞满、同一作业排一长串互踩 warehouse。
+         */
+        private int maxQueuedJobs = 10;
         /** 调度器扫描 QUEUED 的间隔 */
         private int dispatchIntervalMs = 1000;
         /** 提交方式：local（本机子进程，默认）| kubernetes（K8s Job） */
@@ -178,6 +184,16 @@ public class LakeProperties {
                     com.demo.lake.common.catalog.LakeTables.SILVER_ORDERS,
                     com.demo.lake.common.catalog.LakeTables.GOLD_DAILY_REVENUE);
         }
+    }
+
+    /** 脱敏视图 DDL：Trino / 基础表晚就绪时后台补建的退避参数 */
+    @Getter
+    @Setter
+    public static class Views {
+        /** 首次重试延迟（毫秒） */
+        private int retryInitialDelayMs = 5_000;
+        /** 退避上限（毫秒）；达到后按固定间隔继续试，直到视图建成功或服务停机 */
+        private int retryMaxDelayMs = 60_000;
     }
 
     /**

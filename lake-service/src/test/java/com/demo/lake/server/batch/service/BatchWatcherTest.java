@@ -21,6 +21,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -64,6 +65,46 @@ class BatchWatcherTest {
                     && log.lines().contains("late-line")), "应该切换到共享日志并推出晚到的行");
         } finally {
             subscription.dispose();
+        }
+    }
+
+    @Test
+    void 同一作业多个订阅共用一条轮询源() throws Exception {
+        LakeProperties properties = new LakeProperties();
+        BatchJobServiceTest.InMemoryRunStateStore store = new BatchJobServiceTest.InMemoryRunStateStore();
+        BatchJobServiceTest.InMemoryLogStore logStore = new BatchJobServiceTest.InMemoryLogStore();
+        logStore.append("watch-shared", List.of("shared-line"));
+        BatchRun run = new BatchRun("watch-shared", "init", "--job init", BatchRunStatus.RUNNING, null,
+                Instant.now(), null, null, null, "执行中");
+        store.insert(run, "svc-a");
+
+        // 卡住 get()：共享源只会被订阅一次；若每条订阅独立轮询则会有两次 get 同时进来
+        AtomicInteger gets = new AtomicInteger();
+        CountDownLatch release = new CountDownLatch(1);
+        BatchJobService jobs = new BatchJobService(properties, null, store, logStore, new BatchIdentity(),
+                new RunningRunRegistry(), null, null, null, Schedulers.boundedElastic()) {
+            @Override
+            public BatchRun get(String id) {
+                gets.incrementAndGet();
+                try {
+                    release.await(5, TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+                return super.get(id);
+            }
+        };
+        BatchWatcher watcher = new BatchWatcher(jobs, logStore, Schedulers.boundedElastic());
+
+        Disposable first = watcher.watch("watch-shared", 40).subscribe();
+        Disposable second = watcher.watch("watch-shared", 40).subscribe();
+        try {
+            Thread.sleep(200);
+            assertEquals(1, gets.get(), "同一 runId 的两个订阅应共用源流，只查一次库");
+        } finally {
+            release.countDown();
+            first.dispose();
+            second.dispose();
         }
     }
 

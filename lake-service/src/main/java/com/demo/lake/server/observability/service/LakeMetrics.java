@@ -28,6 +28,11 @@ public class LakeMetrics {
         registry.counter("lake.batch.submitted", "job", job == null ? "unknown" : job).increment();
     }
 
+    /** 队列深度打满而被拒的提交：配合 depth gauge 判断是不是有人在刷接口 */
+    public void batchQueueRejected(String job) {
+        registry.counter("lake.batch.queue.rejected", "job", job == null ? "unknown" : job).increment();
+    }
+
     public void batchCompleted(BatchRunStatus status, long durationMs) {
         String label = status == null ? "unknown" : status.name();
         registry.counter("lake.batch.completed", "status", label).increment();

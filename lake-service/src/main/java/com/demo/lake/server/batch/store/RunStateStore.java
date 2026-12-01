@@ -61,6 +61,31 @@ public interface RunStateStore {
     /** 当前 QUEUED 数量，作为队列深度指标 */
     int queuedCount();
 
+    /**
+     * 原子提交：在全局提交锁内做「幂等查键 → 队列深度检查 → 插入」，避免并发提交一起挤进队列。
+     *
+     * @param idempotencyKey 可为空；非空时先查重，命中直接返回原 runId（即使队列已满）
+     * @param maxQueued      QUEUED 深度上限；已满时返回 null
+     * @return 新插入或幂等命中的 runId；队列已满返回 null
+     */
+    default String submitQueued(BatchRun run, String owner, String idempotencyKey, int maxQueued) {
+        // 默认实现只给内存态测试替身用；JDBC 实现必须覆盖以保证跨实例原子性。
+        if (idempotencyKey != null) {
+            BatchRun existing = findByIdempotencyKey(idempotencyKey).orElse(null);
+            if (existing != null) {
+                return existing.id();
+            }
+        }
+        if (queuedCount() >= maxQueued) {
+            return null;
+        }
+        if (idempotencyKey == null) {
+            insert(run, owner);
+            return run.id();
+        }
+        return insertWithIdempotency(run, owner, idempotencyKey);
+    }
+
     /** 原子地把最早的一条 QUEUED 改成 RUNNING，并归本实例所有；没有可认领的返回 null */
     BatchRun claimNext(String owner);
 

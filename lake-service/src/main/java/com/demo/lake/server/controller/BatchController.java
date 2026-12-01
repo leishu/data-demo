@@ -75,11 +75,49 @@ public class BatchController {
             @RequestHeader(value = "If-None-Match", required = false) String ifNoneMatch) {
         return Mono.fromCallable(() -> jobService.list(limit)).subscribeOn(blocking).map(view -> {
             String etag = "\"" + BatchJobService.version(view) + "\"";
-            if (ifNoneMatch != null && ifNoneMatch.contains(etag)) {
+            if (isNotModified(ifNoneMatch, etag)) {
                 return ResponseEntity.status(HttpStatus.NOT_MODIFIED).eTag(etag).build();
             }
             return ResponseEntity.ok().eTag(etag).body(view);
         });
+    }
+
+    /**
+     * If-None-Match 的匹配（RFC 9110）：逗号分隔的实体标签列表，强比较——弱标签 {@code W/} 不算命中，
+     * {@code *} 表示当前任意表示。不能用 {@code contains} 子串匹配：标签列表或较短的标签会被误判成
+     * 304，多标签页 / 代理缓存下的前端就会一直拿旧的运行列表。
+     */
+    static boolean isNotModified(String ifNoneMatch, String etag) {
+        if (ifNoneMatch == null || ifNoneMatch.isBlank()) {
+            return false;
+        }
+        int i = 0;
+        while (i < ifNoneMatch.length()) {
+            char ch = ifNoneMatch.charAt(i);
+            if (ch == ' ' || ch == '\t' || ch == ',') {
+                i++;
+                continue;
+            }
+            if (ch == '*') {
+                return true;
+            }
+            boolean weak = ifNoneMatch.startsWith("W/", i);
+            if (weak) {
+                i += 2;
+            }
+            if (i >= ifNoneMatch.length() || ifNoneMatch.charAt(i) != '"') {
+                return false; // 请求头不合法时宁可回 200，绝不误判 304
+            }
+            int end = ifNoneMatch.indexOf('"', i + 1);
+            if (end < 0) {
+                return false;
+            }
+            if (!weak && ifNoneMatch.substring(i, end + 1).equals(etag)) {
+                return true;
+            }
+            i = end + 1;
+        }
+        return false;
     }
 
     @Operation(summary = "运行列表流（SSE）", description = """

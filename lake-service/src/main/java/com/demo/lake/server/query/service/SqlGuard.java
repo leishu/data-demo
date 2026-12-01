@@ -45,7 +45,7 @@ public final class SqlGuard {
         if (sql.isEmpty()) {
             throw new InvalidQueryException("sql 不能为空");
         }
-        if (sql.indexOf(';') >= 0) {
+        if (hasStatementSeparator(sql)) {
             throw new InvalidQueryException("只允许单条语句，检测到多个分号");
         }
         String keyword = firstKeyword(sql);
@@ -158,31 +158,53 @@ public final class SqlGuard {
         return sql.substring(start, i).toLowerCase(Locale.ROOT);
     }
 
-    /** 去掉行注释与块注释，但保留字符串字面量/带引号标识符里长得像注释标记的文本。 */
-    static String stripComments(String sql) {
-        StringBuilder out = new StringBuilder(sql.length());
-        char quote = 0;
+    /**
+     * 是否存在引号外的分号（语句分隔符）。
+     *
+     * <p>stripComments 会保留字符串字面量/带引号标识符里的文本，这里必须用同一套引号规则扫描，
+     * 否则 {@code select 'a;b'} 这类正常查询会被误判成多语句。</p>
+     */
+    static boolean hasStatementSeparator(String sql) {
         int i = 0;
         while (i < sql.length()) {
             char ch = sql.charAt(i);
-            if (quote != 0) {
-                out.append(ch);
-                if (ch == quote) {
-                    // SQL 里用两个连续引号转义（'a''b' / "a""b" / `a``b`）
-                    if (i + 1 < sql.length() && sql.charAt(i + 1) == quote) {
-                        out.append(quote);
-                        i += 2;
-                        continue;
-                    }
-                    quote = 0;
-                }
-                i++;
-                continue;
-            }
             if (ch == '\'' || ch == '"' || ch == '`') {
-                quote = ch;
-                out.append(ch);
+                i = skipQuoted(sql, i);
+            } else if (ch == ';') {
+                return true;
+            } else {
                 i++;
+            }
+        }
+        return false;
+    }
+
+    /** 跳过从 start 开始的整段引号内容；未闭合时返回末尾下标。引号转义与 SQL 一致（两个连续引号）。 */
+    private static int skipQuoted(String sql, int start) {
+        char quote = sql.charAt(start);
+        int i = start + 1;
+        while (i < sql.length()) {
+            if (sql.charAt(i) != quote) {
+                i++;
+            } else if (i + 1 < sql.length() && sql.charAt(i + 1) == quote) {
+                i += 2;
+            } else {
+                return i + 1;
+            }
+        }
+        return sql.length();
+    }
+
+    /** 去掉行注释与块注释，但保留字符串字面量/带引号标识符里长得像注释标记的文本。 */
+    static String stripComments(String sql) {
+        StringBuilder out = new StringBuilder(sql.length());
+        int i = 0;
+        while (i < sql.length()) {
+            char ch = sql.charAt(i);
+            if (ch == '\'' || ch == '"' || ch == '`') {
+                int end = skipQuoted(sql, i);
+                out.append(sql, i, end);
+                i = end;
                 continue;
             }
             if (ch == '-' && i + 1 < sql.length() && sql.charAt(i + 1) == '-') {

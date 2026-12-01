@@ -4,12 +4,14 @@ import com.demo.lake.server.config.LakeProperties;
 import com.demo.lake.server.observability.service.LakeMetrics;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.Test;
+import org.springframework.context.annotation.AnnotationConfigApplicationContext;
 
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -18,6 +20,20 @@ class AuthAttemptGuardTest {
 
     private static AuthAttemptGuard guard(LakeProperties properties, SimpleMeterRegistry registry, AtomicLong clock) {
         return new AuthAttemptGuard(properties, new LakeMetrics(registry), clock::get);
+    }
+
+    @Test
+    void Spring容器能按构造器注入创建() {
+        // 单测都是手工 new，不会走 Spring 的构造器选择；这里用最小容器守住启动路径。
+        try (AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext()) {
+            context.registerBean(LakeProperties.class);
+            context.registerBean(SimpleMeterRegistry.class);
+            context.registerBean(LakeMetrics.class);
+            context.registerBean(AuthAttemptGuard.class);
+            context.refresh();
+
+            assertNotNull(context.getBean(AuthAttemptGuard.class));
+        }
     }
 
     @Test

@@ -15,6 +15,7 @@ import com.demo.lake.server.observability.store.AuditTextStore;
 import com.demo.lake.server.observability.service.LakeMetrics;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.Test;
+import org.springframework.http.HttpStatus;
 import org.springframework.web.server.ResponseStatusException;
 import reactor.core.Disposable;
 import reactor.core.scheduler.Schedulers;
@@ -226,6 +227,32 @@ class BatchJobServiceTest {
     }
 
     @Test
+    void 排队深度到顶后拒绝新提交() {
+        LakeProperties properties = props("/bin/sh -c \"exit 0\"");
+        properties.getBatch().setMaxQueuedJobs(2);
+        BatchJobService service = newService(properties);
+        service.submit(LakeJobs.INIT, null);
+        service.submit(LakeJobs.INGEST, null);
+
+        ResponseStatusException rejected = assertThrows(ResponseStatusException.class,
+                () -> service.submit(LakeJobs.SHOW, null));
+        assertEquals(HttpStatus.TOO_MANY_REQUESTS, rejected.getStatusCode());
+        assertEquals(2, store.queuedCount(), "被拒的提交不应落库");
+    }
+
+    @Test
+    void 队列满时幂等重提仍返回原记录() {
+        LakeProperties properties = props("/bin/sh -c \"exit 0\"");
+        properties.getBatch().setMaxQueuedJobs(1);
+        BatchJobService service = newService(properties);
+        BatchRun first = service.submit(LakeJobs.INIT, "queue-key");
+        BatchRun again = service.submit(LakeJobs.INIT, "queue-key");
+        assertEquals(first.id(), again.id());
+        assertEquals(1, store.queuedCount());
+        assertThrows(ResponseStatusException.class, () -> service.submit(LakeJobs.SHOW, null));
+    }
+
+    @Test
     void 命令分词支持引号包裹的参数() {
         assertEquals(List.of("spark-submit", "--conf", "spark.driver.memory=2g", "--class", "a.B"),
                 BatchJobService.tokenize("spark-submit --conf spark.driver.memory=2g --class a.B"));
@@ -321,6 +348,8 @@ class BatchJobServiceTest {
         BatchRun queued = new BatchRun("r1", "init", "--job init", BatchRunStatus.QUEUED, null,
                 started, null, null, null, "已排队");
         String version = BatchJobService.version(new RunsView(List.of(queued), ok));
+        // 32 位 hashCode 会碰撞：版本号必须是 SHA-256 十六进制，避免假 304
+        assertTrue(version.matches("[0-9a-f]{64}"), version);
         assertEquals(version, BatchJobService.version(new RunsView(List.of(queued), ok)));
 
         BatchRun done = queued.finished(BatchRunStatus.SUCCEEDED, 0, "完成", 1000);

@@ -49,4 +49,6 @@ spark-batch/
 
 - `target/classpath.txt` 缺失 → 先跑 `bin/build.sh`（dev-batch 应直接报错，不偷偷再打包）。
 - s3 profile 依赖解析失败 → `mvn -Ps3 -pl spark-batch dependency:go-offline` 预下载。
+- Surefire 报 `not compatible with JUnit 4.11 or older` → `hive-metastore → hbase-client` 传递的 junit 4.11
+  已在父 pom 的 dependencyManagement 里排除；本项目测试只用 JUnit 5，别把 junit4 依赖项加回来。
 - 只想验证行为改动 → `bin/dev-batch.sh --job transform`；想看三层表状态 → `bin/dev-batch.sh --job show`。

@@ -12,10 +12,11 @@ lake-service 用 Micrometer 埋点，同时暴露 `GET /actuator/metrics`（人�
 | 指标名 | 类型 | 标签 | 含义 |
 |---|---|---|---|
 | `lake.batch.submitted` | counter | `job` | 提交的作业数 |
-| `lake.batch.completed` | counter | `status` | 各终态作业数（SUCCEEDED/FAILED/TIMEOUT） |
+| `lake.batch.completed` | counter | `status` | 各终态作业数（SUCCEEDED/FAILED/TIMEOUT/ABORTED） |
 | `lake.batch.duration` | timer | `status` | 作业从认领到终态的耗时 |
 | `lake.batch.queue.wait` | timer | `job` | 在 QUEUED 停留的时间 |
 | `lake.batch.queue.depth` | gauge | — | 当前排队数（每次调度扫描刷新） |
+| `lake.batch.queue.rejected` | counter | `job` | 队列打满（`lake.batch.max-queued-jobs`）被拒的提交数 |
 | `lake.query.executed` | counter | `outcome` | 用户查询次数（success/error） |
 | `lake.query.duration` | timer | — | 查询耗时（JSON 与 SSE 都计） |
 | `lake.query.rows` | counter | — | 累计返回行数 |
@@ -125,6 +126,7 @@ bin/infra.sh up monitoring                              # Prometheus :9090 + Gra
 口令失败按 IP 做滑动窗口（`lake.security.max-auth-failures-per-window` / `auth-failure-window-seconds`，默认 5 次 / 60 秒）：
 计数器只进指标和内存，不把 IP 写进指标标签；成功校验会清空该 IP 的失败记录。
 | `batch.submit` | run_id, job, idempotent | 作业入队 |
+| `batch.queue.rejected` | job, limit | 队列打满被拒的提交（429） |
 | `batch.completed` | run_id, job, status, duration_ms | 作业终态 |
 | `query.execute` | sql_fp, sql_len, outcome, rows | 查询完成/失败 |
 | `table.sample` | table, access, limit, outcome, rows | 表采样完成/失败（AUDITOR 档读基础表明文也留痕） |

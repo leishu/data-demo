@@ -35,6 +35,26 @@ class SqlGuardTest {
     }
 
     @Test
+    void 引号内的分号不能被当成多语句() {
+        assertEquals("select 'a;b'", SqlGuard.requireReadOnly("select 'a;b'", false));
+        assertEquals("select url from t where url = 'x?p=1;q=2'",
+                SqlGuard.requireReadOnly("select url from t where url = 'x?p=1;q=2'", false));
+        assertEquals("select '{\"k\":\"v;w\"}'", SqlGuard.requireReadOnly("select '{\"k\":\"v;w\"}'", false));
+        assertEquals("select \"odd;name\" from t", SqlGuard.requireReadOnly("select \"odd;name\" from t", false));
+        assertEquals("select 'it''s; fine'", SqlGuard.requireReadOnly("select 'it''s; fine'", false));
+        assertEquals("delete from t where note = 'a;b'",
+                SqlGuard.requireReadOnly("delete from t where note = 'a;b'", true));
+
+        // 引号外的结尾分号照旧去掉，真正分隔语句的分号照旧拒绝
+        assertEquals("select 'a;b'", SqlGuard.requireReadOnly("select 'a;b';", false));
+        assertThrows(InvalidQueryException.class,
+                () -> SqlGuard.requireReadOnly("select 'a;b'; select 2", false));
+        // 注释里的分号先被剥掉
+        assertEquals("select 1", SqlGuard.requireReadOnly("-- a;b\nselect 1", false));
+        assertEquals("select 1", SqlGuard.requireReadOnly("select 1 /* a;b */", false));
+    }
+
+    @Test
     void 写入语句默认拒绝() {
         InvalidQueryException e = assertThrows(InvalidQueryException.class,
                 () -> SqlGuard.requireReadOnly("insert into t values (1)", false));

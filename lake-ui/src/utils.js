@@ -20,7 +20,7 @@ export function isNumericType(type) {
   return NUMERIC.test(type || '')
 }
 
-/** 后端状态（RUNNING/SUCCEEDED/FAILED/TIMEOUT）映射到页面色调 */
+/** 后端状态（RUNNING/SUCCEEDED/FAILED/TIMEOUT/ABORTED）映射到页面色调 */
 export function statusTone(status) {
   switch (status) {
     case 'SUCCEEDED':
@@ -32,6 +32,7 @@ export function statusTone(status) {
       return 'warn'
     case 'FAILED':
     case 'TIMEOUT':
+    case 'ABORTED':
     case 'DOWN':
       return 'err'
     default:
@@ -45,7 +46,8 @@ export function fmtJobStatus(status) {
     RUNNING: '运行中',
     SUCCEEDED: '成功',
     FAILED: '失败',
-    TIMEOUT: '超时'
+    TIMEOUT: '超时',
+    ABORTED: '已中止'
   }
   return map[status] || status || '—'
 }

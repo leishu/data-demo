@@ -1,0 +1,63 @@
+package com.demo.lake.server.controller;
+
+import com.demo.lake.server.batch.model.RunsView;
+import com.demo.lake.server.batch.service.BatchJobService;
+import org.junit.jupiter.api.Test;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
+import reactor.core.scheduler.Schedulers;
+
+import java.util.List;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+class BatchControllerTest {
+
+    private static final RunsView VIEW = new RunsView(List.of(),
+            new RunsView.History(RunsView.History.Status.OK, null, "ops.batch_runs"));
+
+    @Test
+    void IfNoneMatch按标准比较实体标签() {
+        String etag = "\"" + BatchJobService.version(VIEW) + "\"";
+        assertTrue(BatchController.isNotModified(etag, etag));
+        assertTrue(BatchController.isNotModified("\"other\", " + etag, etag));
+        assertTrue(BatchController.isNotModified(" \t" + etag + " , \"other\"", etag));
+        assertTrue(BatchController.isNotModified("*", etag));
+        assertTrue(BatchController.isNotModified("W/\"other\", " + etag, etag));
+
+        // 弱标签必须强比较不命中；子串、空值和畸形头都不能误判成 304
+        assertFalse(BatchController.isNotModified("W/" + etag, etag));
+        assertFalse(BatchController.isNotModified("\"abcdef\"", "\"abc\""));
+        assertFalse(BatchController.isNotModified("\"other\"", etag));
+        assertFalse(BatchController.isNotModified("garbage " + etag, etag));
+        assertFalse(BatchController.isNotModified("\"unclosed", etag));
+        assertFalse(BatchController.isNotModified("", etag));
+        assertFalse(BatchController.isNotModified(null, etag));
+    }
+
+    @Test
+    void 运行列表命中才返回304且带上当前ETag() {
+        String etag = "\"" + BatchJobService.version(VIEW) + "\"";
+        // 只覆盖 list()：其余依赖与本用例无关，传 null 即可
+        BatchJobService service = new BatchJobService(null, null, null, null, null, null, null, null, null,
+                Schedulers.immediate()) {
+            @Override
+            public RunsView list(int limit) {
+                return VIEW;
+            }
+        };
+        BatchController controller = new BatchController(service, null, Schedulers.immediate());
+
+        ResponseEntity<RunsView> notModified = controller.runs(20, etag).block();
+        assertEquals(HttpStatus.NOT_MODIFIED, notModified.getStatusCode());
+        assertEquals(etag, notModified.getHeaders().getETag());
+        assertNull(notModified.getBody(), "304 不能带旧列表，否则缓存会拿到过期数据");
+
+        ResponseEntity<RunsView> ok = controller.runs(20, "W/" + etag).block();
+        assertEquals(HttpStatus.OK, ok.getStatusCode());
+        assertEquals(VIEW, ok.getBody());
+    }
+}

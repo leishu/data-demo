@@ -2,6 +2,7 @@ package com.demo.lake.server.security;
 
 import com.demo.lake.server.config.LakeProperties;
 import com.demo.lake.server.observability.service.LakeMetrics;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
@@ -30,6 +31,9 @@ public class AuthAttemptGuard {
     private final LongSupplier clockNanos;
     private final ConcurrentHashMap<String, List<Long>> failuresByIp = new ConcurrentHashMap<>();
 
+    // 有两个构造器（另一个是测试注入时钟用的），必须显式告诉 Spring 用哪个；
+    // 否则容器找不到默认构造器，启动时报 No default constructor found。
+    @Autowired
     public AuthAttemptGuard(LakeProperties properties, LakeMetrics metrics) {
         this(properties, metrics, System::nanoTime);
     }

@@ -24,7 +24,8 @@ lake-service/src/main/java/com/demo/lake/server/
 ├── batch/                               # 领域包：根下不放类，只分 model / service / store
 │   ├── model/                           # BatchRun / JobView / RunsView / BatchEvent / BatchIdentity
 │   ├── service/                         # JobDispatcher / JobExecutor（Local / Kubernetes）/ JobCompletionService
-│   │                                    # + BatchJobService / BatchHistoryService / BatchWatcher / LogTailCursor
+│   │                                    # + BatchJobService（提交端查队列深度上限，满则 429）/ BatchHistoryService / BatchWatcher / LogTailCursor
+# 停机：LocalProcessJobExecutor @PreDestroy 先把 RUNNING 落 ABORTED 再杀子进程（一次回调闸门防重复终态）
 │   └── store/                           # RunStateStore / JdbcRunStateStore / LogStore / JdbcLogStore（状态库访问）
 │                                        # + RunningRunRegistry（本实例活跃 run 的内存态存储）
 ├── governance/
@@ -35,7 +36,7 @@ lake-service/src/main/java/com/demo/lake/server/
 │   ├── store/                           # AuditBuffer（内存环形缓冲）/ AuditTextStore（加密原文保险箱）
 │   │                                    # + SqlRedactor（写保险箱前的 SQL 字面量脱敏）
 │   └── service/                         # AuditService / LakeMetrics / IcebergTableMetrics / GovernanceMetrics
-│                                        # + LakeViewDdl（启动时建脱敏视图）
+│                                        # + LakeViewDdl（启动线程只起虚拟线程；异步建/补建脱敏视图，配置见 lake.views.*）
 ├── security/                            # ApiAuthWebFilter（HTTP Basic）/ ApiPrincipal
 ├── exception/                           # ApiExceptionHandler / ErrorMapper / ApiError
 ├── filter/                              # WebAccessLogFilter

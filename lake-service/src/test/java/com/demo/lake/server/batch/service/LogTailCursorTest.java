@@ -41,6 +41,23 @@ class LogTailCursorTest {
     }
 
     @Test
+    void 突发短行在全吐模式下不会撞上backlog上限() throws Exception {
+        Path file = Files.createTempFile("lake-log-burst", ".log");
+        StringBuilder builder = new StringBuilder();
+        for (int i = 0; i < 5_000; i++) {
+            builder.append("line-").append(i).append('\n');
+        }
+        Files.writeString(file, builder);
+
+        LogTailCursor cursor = new LogTailCursor();
+        List<String> lines = cursor.poll(file, Integer.MAX_VALUE);
+        assertEquals(5_000, lines.size(), "一个块里的短行不能被 2000 行 backlog 上限裁掉");
+        assertEquals("line-0", lines.getFirst());
+        assertEquals("line-4999", lines.getLast());
+        assertTrue(cursor.poll(file, Integer.MAX_VALUE).isEmpty(), "吐完不该重复");
+    }
+
+    @Test
     void 中文与CRLF都正常() throws Exception {
         Path file = Files.createTempFile("lake-log", ".log");
         Files.write(file, "作业完成\r\n行数 14000\r\n".getBytes(StandardCharsets.UTF_8));

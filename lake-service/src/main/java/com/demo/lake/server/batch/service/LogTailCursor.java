@@ -32,6 +32,7 @@ final class LogTailCursor {
     /** 首帧预热只读文件末尾这么多字节：凑不够行数就算了，再往前读会拖慢首屏 */
     private static final int TAIL_CHUNK_BYTES = 256 * 1024;
     private static final int MAX_LINE_CHARS = 2000;
+    /** SSE 追不上时的兜底上限；后台搬运用 poll(...MAX_VALUE) 明确绕过，避免突发日志丢行 */
     private static final int MAX_BACKLOG = 2000;
 
     private final Deque<String> backlog = new ArrayDeque<>();
@@ -132,7 +133,9 @@ final class LogTailCursor {
     /**
      * 增量读取：只吐上次之后新增的行（按字节找换行，避免多字节字符被切坏）。
      *
-     * @param maxLines 本次最多返回多少行；一次读进来的行更多时，余下的留在 backlog，下次接着吐
+     * @param maxLines 本次最多返回多少行；一次读进来的行更多时，余下的留在 backlog，下次接着吐。
+     *                 传 {@code Integer.MAX_VALUE} 表示「全吐」，同时跳过 2000 行 backlog 裁剪
+     *                 （后台搬运日志用，突发短行不能被丢）。
      */
     List<String> poll(Path file, int maxLines) throws IOException {
         if (!Files.isReadable(file)) {
@@ -155,13 +158,13 @@ final class LogTailCursor {
                 }
                 byte[] chunk = Arrays.copyOf(buffer.array(), buffer.position());
                 offset += chunk.length;
-                split(chunk);
+                split(chunk, maxLines == Integer.MAX_VALUE);
             }
         }
         return drain(maxLines);
     }
 
-    private void split(byte[] chunk) {
+    private void split(byte[] chunk, boolean keepAll) {
         byte[] all = new byte[carry.length + chunk.length];
         System.arraycopy(carry, 0, all, 0, carry.length);
         System.arraycopy(chunk, 0, all, carry.length, chunk.length);
@@ -184,8 +187,10 @@ final class LogTailCursor {
             backlog.addLast(truncate(new String(carry, StandardCharsets.UTF_8)));
             carry = new byte[0];
         }
-        while (backlog.size() > MAX_BACKLOG) {
-            backlog.pollFirst();
+        if (!keepAll) {
+            while (backlog.size() > MAX_BACKLOG) {
+                backlog.pollFirst();
+            }
         }
     }
 

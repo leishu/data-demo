@@ -32,5 +32,5 @@ AI 助手改代码后需要重跑的命令见 [AGENTS.md「修改前的校验思
 | 想看三层表/数据 | `bin/dev-batch.sh --job show`（同时打印四张 `ops` 元数据表行数）；`bin/trino-query.sh --list` 查表清单 |
 | 语义层/审计异常 | `curl -u operator:operator http://localhost:8088/api/config` |
 | 怀疑查询被拒 | `curl -u viewer:viewer -H 'Content-Type: application/json' -d '{"sql":"update t set x=1"}' http://localhost:8088/api/query` 应报只读拦截；注意 `bin/trino-query.sh` 直连 Trino，不经过 SqlGuard |
-| 脱敏视图没建出来 | 先看服务启动日志的「创建脱敏视图失败」，再 `bin/init-views.sh --print-only` 查渲染 SQL；安全 profile 下用 `--user etl` |
+| 脱敏视图没建出来 | 先看服务日志的「脱敏视图仍未就绪」：Trino / 基础表晚就绪会后台退避补建，起来后采样自愈；一直失败再用 `bin/init-views.sh --print-only` 查渲染 SQL，安全 profile 下用 `--user etl` |
 | 怀疑并发/配额瓶颈 | `bin/load-test.sh quota 64 200 64 16`（第 4 个参数换 4/32 对比池大小）；`bin/load-test.sh http 96 5` 看 429 是否卡在 `acquire-timeout-ms`。**quota 模式默认清空配额表，别在共享状态库上跑** |

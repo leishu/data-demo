@@ -94,6 +94,10 @@ lake:
     governance:
       enabled: true
       interval-seconds: 60
+  # 脱敏视图：Trino / 基础表晚就绪时后台补建，指数退避到上限后按固定间隔继续
+  views:
+    retry-initial-delay-ms: 5000
+    retry-max-delay-ms: 60000
   # 合规用的查询原文保险箱：默认关；开启必须同时提供 LAKE_AUDIT_KEY（base64 32 字节）
   audit:
     sql-capture-enabled: false
@@ -113,6 +117,8 @@ lake:
     timeout-seconds: 1800
     # 调度：超过并发上限的作业进 QUEUED，由调度器按提交顺序放行
     max-concurrent-jobs: 2
+    # 排队深度上限：满了直接 429，防止刷接口把状态库塞满（至少 1）
+    max-queued-jobs: 10
     dispatch-interval-ms: 1000
     # local=本机子进程；kubernetes=走 K8s Job API（需要 RBAC 与 ServiceAccount）
     executor: local

@@ -46,6 +46,8 @@ public class JdbcRunStateStore implements RunStateStore {
     private static final String RUNNING_NAME = "running";
     /** 调度在后台线程跑：等锁也要有上限，否则一条卡住的事务会长期占着状态库连接 */
     private static final long DISPATCH_LOCK_TIMEOUT_MS = 3_000;
+    /** 提交也要等锁：脚本猛刷接口时不许把状态库连接全堵在提交锁上 */
+    private static final long SUBMIT_LOCK_TIMEOUT_MS = 3_000;
     /** SQL 里的状态字面量统一取自枚举，避免与 Java 侧定义漂移 */
     private static final String S_RUNNING = BatchRunStatus.RUNNING.name();
     private static final String S_QUEUED = BatchRunStatus.QUEUED.name();
@@ -184,6 +186,32 @@ public class JdbcRunStateStore implements RunStateStore {
             }
             jdbc.update(INSERT_RUN, bindRun(run, owner), INSERT_RUN_TYPES);
             jdbc.update(INSERT_IDEMPOTENCY, key, run.id());
+            return run.id();
+        }));
+    }
+
+    @Override
+    public String submitQueued(BatchRun run, String owner, String key, int maxQueued) {
+        return tx.execute(status -> jdbc.execute((ConnectionCallback<String>) conn -> {
+            // 全局提交锁：幂等键、队列深度、插入必须在同一临界区，否则并发提交会一起穿过深度检查
+            DbLocks.lockWithTimeout(conn, DbLocks.SUBMIT, SUBMIT_LOCK_TIMEOUT_MS);
+            if (key != null) {
+                List<String> existing = jdbc.query(
+                        FIND_IDEMPOTENCY,
+                        (rs, n) -> rs.getString(1),
+                        new Object[]{key});
+                if (!existing.isEmpty()) {
+                    return existing.getFirst();
+                }
+            }
+            int queued = jdbc.queryForObject(COUNT_BY_STATUS, Long.class, S_QUEUED).intValue();
+            if (queued >= Math.max(0, maxQueued)) {
+                return null;
+            }
+            jdbc.update(INSERT_RUN, bindRun(run, owner), INSERT_RUN_TYPES);
+            if (key != null) {
+                jdbc.update(INSERT_IDEMPOTENCY, key, run.id());
+            }
             return run.id();
         }));
     }

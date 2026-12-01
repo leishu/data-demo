@@ -153,6 +153,13 @@
             <groupId>log4j</groupId>
             <artifactId>log4j</artifactId>
           </exclusion>
+          <!-- hbase-client 传递进来的 junit 4.11（provided）会留在测试类路径上：
+               Surefire 3.6+ 检测到旧 JUnit 4 就拒绝启动（"not compatible with JUnit 4.11 or older"）。
+               本项目测试全部用 JUnit 5，这个传递依赖没有用，统一排除。 -->
+          <exclusion>
+            <groupId>junit</groupId>
+            <artifactId>junit</artifactId>
+          </exclusion>
         </exclusions>
       </dependency>
 
