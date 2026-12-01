@@ -44,8 +44,12 @@ lakehouse-demo/
 │       ├── batch/service/                 作业调度（JobDispatcher / JobExecutor / 完成回调）
 │       ├── batch/store/                   运行态/日志的 JDBC 存储（JdbcRunStateStore / JdbcLogStore）
 │       ├── governance/{model,service}     资产目录 / 质量 / 血缘 / 保留审计
-│       ├── observability/{model,store,service}  审计 / 指标（同 governance 分层）
-│       ├── support/{StateDbDdl, StateDbTables}  状态库 DDL 装载 + 表名常量
+│       ├── observability/{model,store,service}  审计 / 指标（同 governance 分层；service 里还有 LakeViewDdl 脱敏视图后台建/补建）
+│       ├── support/{StateDbDdl, StateDbTables, DbLocks, ClientIdentity}  状态库 DDL / 表名 / 跨实例锁 / 调用方身份
+│       ├── security/ApiAuthWebFilter.java  HTTP Basic 与路径 → 角色映射
+│       ├── filter/{WebAccessLogFilter, SecurityHeadersFilter}  访问日志 + CSP 等安全响应头
+│       ├── exception/{ApiExceptionHandler, ErrorMapper, ApiError}  统一错误响应
+│       ├── health/TrinoHealthIndicator.java  /actuator/health（trino 组件）
 │       ├── config/LakeConfiguration.java  运行时配置（conf/platform.properties 回显）
 │   └── src/main/resources/sql/state/     H2/Postgres 状态库 DDL（schema/表/索引/迁移）
 ├── lake-ui/                  Vue 3 控制台（独立工程，登录页 + 六个页面，构建产物进 lake-service/.../static/ui/）

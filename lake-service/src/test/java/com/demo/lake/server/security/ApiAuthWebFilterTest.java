@@ -82,6 +82,8 @@ class ApiAuthWebFilterTest {
     void 静态页面和探针公开其它接口私有() {
         assertTrue(ApiAuthWebFilter.isPublic("/"));
         assertTrue(ApiAuthWebFilter.isPublic("/ui/assets/index.js"));
+        // 落地页的跳转脚本：CSP 不允许内联脚本，它必须能被匿名取到，否则 / 永远停在加载态
+        assertTrue(ApiAuthWebFilter.isPublic("/entry.js"));
         assertTrue(ApiAuthWebFilter.isPublic("/actuator/health"));
         assertTrue(ApiAuthWebFilter.isPublic("/actuator/health/liveness"));
         assertFalse(ApiAuthWebFilter.isPublic("/actuator/metrics"));

@@ -44,20 +44,7 @@
       </p>
     </div>
   </main>
-  <script>
-    fetch('./ui/index.html', { method: 'HEAD' })
-      .then(function (r) {
-        if (r.ok) {
-          location.replace('./ui/')
-        } else {
-          document.getElementById('loading').style.display = 'none'
-          document.getElementById('hint').style.display = 'block'
-        }
-      })
-      .catch(function () {
-        document.getElementById('loading').style.display = 'none'
-        document.getElementById('hint').style.display = 'block'
-      })
-  </script>
+  <!-- 探测脚本必须是外部文件：CSP 的 script-src 只放行同源脚本 -->
+  <script src="./entry.js"></script>
 </body>
 </html>

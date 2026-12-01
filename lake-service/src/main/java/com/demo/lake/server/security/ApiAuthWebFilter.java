@@ -142,6 +142,8 @@ public class ApiAuthWebFilter implements WebFilter {
     static boolean isPublic(String path) {
         return path.equals("/api/auth/session") || path.equals("/api/auth/login")
                 || path.equals("/") || path.equals("/index.html") || path.equals("/favicon.ico")
+                // 落地页的探测脚本：CSP 禁止内联脚本，跳转逻辑只能放在这个同源文件里
+                || path.equals("/entry.js")
                 || path.equals("/error")
                 || path.equals("/ui") || path.startsWith("/ui/")
                 || path.equals("/actuator/health") || path.startsWith("/actuator/health/")

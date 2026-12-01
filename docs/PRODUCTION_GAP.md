@@ -114,6 +114,8 @@
 | G04.7 | 审计防篡改 | `logs/audit.log` + 内存环形缓冲是 demo 级；生产写不可篡改/只追加存储，保留期符合合规 | 审计记录无法被应用账号修改；抽查能还原「谁在何时做了什么」 | G04.4, G04.8 | 3–5 |
 | G04.8 | 集中审计库与长期可查 | **缺口清单遗漏项**：审计事件只进本机文件 + 每实例 200 条内存缓冲，重启丢失、多实例割裂，`GET /api/audit` 只能看最近 200 条。改为写共享 Postgres `lake_audit.events`（复用现有 `event_id` / `actor` / 字段模型 / `sql_fp`，与 `lake_audit.query_text` 同库），`GET /api/audit` 分页查库；本机文件降级为兜底，不再作为唯一留存 | 重启或扩容实例后旧事件仍可按 `event_id` / 时间范围查到；单次查询不再受 200 条上限；某实例磁盘/日志不可用时审计仍可查；`table.sample` / `actuator.write` 等新事件同样入库 | G04.1 | 4–6 |
 
+**已从 gap 移除的边界**：脱敏视图原先只在启动时建一次，失败要等重启或手动 `bin/init-views.sh`；现在 `LakeViewDdl` 在后台线程异步建视图，失败按 `lake.views.*` 退避补建，Trino / 基础表晚就绪可自愈（见 [SECURITY.md](SECURITY.md) §4）。这条不再是生产 gap，清单只保留尚未解决的审计持久化问题。
+
 **可直接复用**：`external` 模式的 fail-closed 设计、`SqlGuard` 只读白名单、脱敏视图 + 列掩码双层兜底、审计 SQL 指纹 + legal_hold。**这些方向都是对的，缺的是从「演示」收紧到「默认拒绝」。**
 
 ---

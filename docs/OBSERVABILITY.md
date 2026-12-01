@@ -204,6 +204,6 @@ curl -u operator:operator http://localhost:8088/actuator/metrics/lake.governance
 curl -u operator:operator http://localhost:8088/actuator/metrics/lake.governance.dq.failed
 curl -u operator:operator http://localhost:8088/actuator/prometheus | grep lake_governance_
 
-# 一条命令把上面这些（含 401/查询/SSE/语义层/审计/只读守卫/指标抓取）全验一遍
-bin/smoke.sh                       # 宿主机模式 22 项；容器模式 19 项
+# 一条命令把上面这些（含 401/安全响应头/查询/SSE/语义层/审计/只读守卫/指标抓取）全验一遍
+bin/smoke.sh                       # 宿主机全量；容器模式加 SMOKE_BATCH=0，项数以脚本输出为准
 ```

@@ -39,19 +39,21 @@ lake-service/src/main/java/com/demo/lake/server/
 │                                        # + LakeViewDdl（启动线程只起虚拟线程；异步建/补建脱敏视图，配置见 lake.views.*）
 ├── security/                            # ApiAuthWebFilter（HTTP Basic）/ ApiPrincipal
 ├── exception/                           # ApiExceptionHandler / ErrorMapper / ApiError
-├── filter/                              # WebAccessLogFilter
+├── filter/                              # WebAccessLogFilter / SecurityHeadersFilter（CSP / nosniff / Referrer-Policy）
 ├── health/TrinoHealthIndicator.java     # /actuator/health（trino 组件）
 └── support/                             # StateDbDdl（DDL 模板装载）/ StateDbTables（表名单一事实源）/ DbLocks
                                          # + ClientIdentity（actor / clientIp / clientAddress，控制器与访问日志共用）
 
 lake-service/src/main/resources/sql/state/   # H2/Postgres 双兼容 DDL：schema / 各表 / 索引 / 迁移列定义
+lake-service/src/main/resources/static/index.html   # 落地页：探测 ui/ 后可跳，跳转逻辑在同目录 entry.js
+lake-service/src/main/resources/static/entry.js     # 落地页跳转脚本：CSP 禁止内联脚本，它必须匿名可访问
 ```
 
 ## 2. 工作流
 
-- 改接口/配额/审计/批作业编排 → `mvn -pl lake-service package`（JDK 21）+ `bin/smoke.sh`
-- 只动 `platform-common` → `mvn -pl platform-common test`，然后 `mvn -pl lake-service package`
-- 服务行为验收用 `bin/smoke.sh`（健康/鉴权/配置回显/查询/SSE/语义层/审计/配额/指标等 22 项）
+- 改接口/配额/审计/批作业编排 → `mvn -pl lake-service -am package`（JDK 21）+ `bin/smoke.sh`；**带 `-am`**，否则用的是 `~/.m2` 里的旧 `platform-common` 快照
+- 只动 `platform-common` → `mvn -pl platform-common test`，然后 `mvn -pl lake-service -am package`
+- 服务行为验收用 `bin/smoke.sh`（健康/鉴权/安全响应头/配置回显/查询/SSE/语义层/审计/配额/指标，项数以脚本输出为准）
 
 ## 3. 本模块约定（重点项）
 
@@ -59,7 +61,7 @@ lake-service/src/main/resources/sql/state/   # H2/Postgres 双兼容 DDL：schem
 - **阻塞 IO offload**：WebFlux 请求线程就是 Netty 事件循环；Hikari 取连接、`rs.next()`、等子进程都要 `subscribeOn(blocking)` 到虚拟线程。改路径时别破坏这一点。
 - **SSE 流式**：查询结果与作业跟踪都是 `Flux` 推送（`meta` → `rows` → `done`）；客户端断开时服务端 `stmt.cancel()` / 停日志游标，别“白算”。
 - **批作业经子进程**：`JobExecutor`（`LocalProcessJobExecutor` / `KubernetesJobExecutor`）默认 `command-template = bin/dev-batch.sh --job {job}`（`java -cp` 跑 spark-batch）；**本模块不养 SparkSession**。
-- **权限**：`/api/**` 走 HTTP Basic（`viewer/viewer` 只读，`operator/operator` + 批作业，`auditor/auditor` 审计原文，`admin/admin` 持 `OPS` 可写 actuator 改日志级别）；静态页面、`/actuator/health`、`/actuator/info`、`/api/auth/session|login` 公开。服务无会话，控制台登录页把凭据放进每个请求头（SSE 走 fetch 流，EventSource 带不了头）；过滤器只在「没带凭据」时发挑战头，别让原生弹框盖掉登录页。
+- **权限**：`/api/**` 走 HTTP Basic（`viewer/viewer` 只读，`operator/operator` + 批作业，`auditor/auditor` 审计原文，`admin/admin` 持 `OPS` 可写 actuator 改日志级别）；静态页面（`/`、`/index.html`、`/entry.js`、`/ui/**`）、`/actuator/health`、`/actuator/info`、`/api/auth/session|login` 公开。服务无会话，控制台登录页把凭据放进每个请求头（SSE 走 fetch 流，EventSource 带不了头）；过滤器只在「没带凭据」时发挑战头，别让原生弹框盖掉登录页。
 - **状态库语义**：`lake_batch.batch_runs`（共享）+ `ops.batch_runs`（归档）合并读；`history.status` 是兜底，不要编造状态。
 - **OpenAPI/Swagger**：`/v3/api-docs` 公开；网关接管文档时设 `springdoc.api-docs.enabled=false`。
 - **审计与原文保险箱**：`AuditService` 只记身份/动作/结果 + SQL 指纹（`logs/audit.log` + 内存环形缓冲）；原文保险箱 `AuditTextStore` 可选开启，写 Postgres `lake_audit.query_text`（AES-256），`SqlRedactor` 在写入前对 SQL 字面量脱敏。

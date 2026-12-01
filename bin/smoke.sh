@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# lake-service 端到端冒烟：健康检查 / 鉴权 / 查询 / SSE / 语义层 / 资产目录 / 质量结果 / 血缘 / 保留审计 / 批作业 / 审计 / 只读守卫 / 指标抓取
+# lake-service 端到端冒烟：健康检查 / 鉴权 / 安全响应头 / 查询 / SSE / 语义层 / 资产目录 / 质量结果 / 血缘 / 保留审计 / 批作业 / 审计 / 只读守卫 / 指标抓取
 #
 #   bin/smoke.sh                         # 默认 http://localhost:8088，operator/operator
 #   BASE_URL=http://host:8088 bin/smoke.sh
@@ -52,6 +52,18 @@ check_code() { # 描述 期望 实际
   fi
 }
 
+check_header() { # 描述 头名 期望片段（空=只要求存在） 头文件
+  local name="$2" expect="${3:-}" headers="$4" value=""
+  value="$(grep -i "^${name}:" "${headers}" 2>/dev/null | tail -1 | sed "s/^[^:]*:[[:space:]]*//" | tr -d '\r' || true)"
+  if [[ -z "${value}" ]]; then
+    bad "$1（缺 ${name}）"
+  elif [[ -n "${expect}" && "${value}" != *"${expect}"* ]]; then
+    bad "$1（${name}=${value} 不含 ${expect}）"
+  else
+    ok "$1（${name}=${value}）"
+  fi
+}
+
 json_field() { # 表达式（如 id / run.status），从 stdin 读 JSON
   python3 -c '
 import json, sys
@@ -65,7 +77,7 @@ print(value if isinstance(value, (str, int, float)) else "")
 step "0. 等待服务（${BASE_URL}）"
 code=""
 for ((i = 1; i <= WAIT_SECONDS; i++)); do
-  code="$(curl -sS -o "${TMP}/health" -w '%{http_code}' "${BASE_URL}/actuator/health" 2>/dev/null || true)"
+  code="$(curl -sS -D "${TMP}/health.headers" -o "${TMP}/health" -w '%{http_code}' "${BASE_URL}/actuator/health" 2>/dev/null || true)"
   [[ "${code}" == "200" ]] && break
   sleep 1
 done
@@ -77,8 +89,15 @@ else
 fi
 
 step "1. 鉴权"
-code="$(curl -sS -o "${TMP}/unauth" -w '%{http_code}' "${BASE_URL}/api/config" 2>/dev/null || true)"
+code="$(curl -sS -D "${TMP}/unauth.headers" -o "${TMP}/unauth" -w '%{http_code}' "${BASE_URL}/api/config" 2>/dev/null || true)"
 check_code "未认证访问 /api/config 被拒" 401 "${code}"
+
+step "1.1 安全响应头（CSP / nosniff / Referrer-Policy）"
+check_header "200 响应带 CSP" Content-Security-Policy "default-src 'self'" "${TMP}/health.headers"
+check_header "200 响应带 X-Content-Type-Options" X-Content-Type-Options nosniff "${TMP}/health.headers"
+check_header "200 响应带 Referrer-Policy" Referrer-Policy no-referrer "${TMP}/health.headers"
+check_header "200 响应带 X-Frame-Options" X-Frame-Options DENY "${TMP}/health.headers"
+check_header "401 响应同样带 CSP（鉴权失败不漏头）" Content-Security-Policy "frame-ancestors 'none'" "${TMP}/unauth.headers"
 
 step "2. 配置与表清单"
 code="$(req GET /api/config "")"

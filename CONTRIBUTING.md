@@ -9,7 +9,7 @@
 | platform-common 代码/DDL/SQL | `mvn -pl platform-common test`，并重跑 `bin/dev-batch.sh --job all` 确认三层表仍可建 |
 | lake-service 状态库 DDL | `bin/build.sh -pl lake-service -am`（JDK 21，含 `StateDbDdlTest`）+ `bin/smoke.sh` |
 | spark-batch 作业/SQL 逻辑 | `mvn -pl spark-batch -am test`；`bin/dev-batch.sh --job <job>` 验实际行为 |
-| lake-service 接口/配额/审计 | `mvn -pl lake-service package`（JDK 21）+ `bin/smoke.sh`（22 项宿主机 / 19 项容器模式） |
+| lake-service 接口/配额/审计 | `mvn -pl lake-service package`（JDK 21）+ `bin/smoke.sh`（宿主机全量；容器模式 `SMOKE_BATCH=0`，项数以脚本输出为准） |
 | 语义层（口径/维度/渲染） | `mvn -pl platform-common test` + 重跑 `bin/dev-batch.sh --job all --evolve` |
 | lake-ui 控制台页面 | `npm --prefix lake-ui run build`（前端编译基线） |
 | bin/ 脚本本身 | 跑一遍对应脚本，见 [bin/README.md](bin/README.md) 的 AI 排查表 |
@@ -27,6 +27,7 @@
 | 新词条/术语 | [docs/GLOSSARY.md](docs/GLOSSARY.md) |
 | bin 脚本新增/改用法 | [bin/README.md](bin/README.md) |
 | 项目事实更新 | [AGENTS.md](AGENTS.md) |
+| 设计文档里的事实锚点 | 写 `文件名` 或 `文件名#方法名`，**不要写 `文件:行号`**——重构后行号必然漂移。同名文件必须带相对路径（`bin/build.sh`、`platform-common/pom.xml`），同名 SQL 用 `sql/{ddl,transform,dq,migrate,state,adhoc}/` 前缀，且方法名必须是真实存在的方法 |
 
 ## 3. 提交信息规范
 
@@ -34,7 +35,7 @@
 - 附**校验摘要**：运行了哪条命令、结果如何、没跑的部分为什么没跑（如：已跑单测；集群模式验证在运维审核后跑）。
 - 若有兜底/降级改动，说明它退化时的行为。
 
-AI 助手参与时，**校验记录应在提交信息/PR body 里原样可见**——比如“`bin/smoke.sh` 宿主机 22/22 通过；容器模式未跑（需 Docker）”。
+AI 助手参与时，**校验记录应在提交信息/PR body 里原样可见**——比如“`bin/smoke.sh` 宿主机全绿（项数以脚本末尾输出为准）；容器模式未跑（需 Docker）”。
 
 ## 4. 常见误区
 

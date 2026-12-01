@@ -48,6 +48,13 @@ Trino JDBC URL、warehouse / HMS 摘要、连接池大小与 `batch.command-temp
 不会让服务端失效。鉴权过滤器只在「根本没带凭据」时发挑战头，口令错或过期时返回 401 但不弹框。
 前端口令只保存在内存（`auth.js`），不写 `sessionStorage` / `localStorage`——那里的值对页面脚本可读，
 XSS 会持久窃取；代价是刷新要重新登录。生产用 `external` 模式让网关发 HttpOnly Cookie，前端不接触口令。
+`SecurityHeadersFilter` 对所有响应（含 401 / SSE / 静态页面）统一加 CSP（`default-src 'self'`、
+`script-src 'self'`、`frame-ancestors 'none'`，仅 `style-src` 因 Element Plus 内联样式保留
+`unsafe-inline`）、`X-Content-Type-Options: nosniff`、`Referrer-Policy: no-referrer` 与
+`X-Frame-Options: DENY`，把 XSS 读到内存凭据的口子收窄。脚本一律走同源外部文件：
+落地页的跳转逻辑放在 `static/entry.js`（`ApiAuthWebFilter#isPublic` 里匿名放行），
+**新增页面不要写内联 `<script>`**，否则会被 `script-src 'self'` 直接拦掉——落地页曾因此卡在加载态。
+`bin/smoke.sh` 会同时校验 200 与 401 两类响应都带上这套头。
 
 **口令失败限速**：过滤器、`/api/auth/login`、`/api/auth/session` 共用一份按 IP 的滑动窗口计数
 （默认 60 秒内 5 次），超限返回 429；成功校验会清零。公开登录页也计入，否则会被直接绕过。
@@ -157,6 +164,9 @@ docker compose -f infra/docker-compose.yml -f infra/docker-compose.security.yml 
   也可手动 `bin/init-views.sh --user etl`。安全 profile 下服务账号没有 OWNERSHIP，
   权限错误会一直重试但不成功，需由 etl / admin 先把视图建好。
 - AUDITOR 看明文走单独授权（对应查询原文保险箱的 legal_hold 流程），不给 analyst 开后门。
+- 已知 demo 边界与 gap 对齐：审计事件目前只写本机 `logs/audit.log` + 每实例 200 条内存环形缓冲，
+  **不落共享库**，重启即丢、多实例割裂，对应 [PRODUCTION_GAP.md](PRODUCTION_GAP.md) 的 G04.8；
+  脱敏视图失败由后台退避补建自愈，不再依赖重启或手动脚本（已从 gap 中移除）。
 
 验证（启用 security profile 后）：
 
