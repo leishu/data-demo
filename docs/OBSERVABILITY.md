@@ -5,7 +5,7 @@ lake-service 用 Micrometer 埋点，同时暴露 `GET /actuator/metrics`（人�
 仓库自带可选的 Prometheus + Grafana 栈（`bin/infra.sh up monitoring`），凭据、告警规则和面板都已预置；
 不想起容器时直接用 curl 抓端点也一样。
 
-审计事件写 `logs/audit.log`（按 90 天滚动），最近 200 条可通过 `GET /api/audit` 查看（QUERY 或 AUDITOR 角色都可以，三个演示账号都能看），按时间倒序返回。
+审计事件写 `logs/audit.log`（按 90 天滚动），最近 200 条可通过 `GET /api/audit` 查看（QUERY 或 AUDITOR 角色都可以，viewer / analyst / operator / auditor 四个演示账号能看，`admin` 不行），按时间倒序返回。
 
 ## 指标清单
 
@@ -101,13 +101,13 @@ bin/infra.sh up monitoring                              # Prometheus :9090 + Gra
 
 ### 建议告警
 
-下面这些都已落成 Prometheus 规则（`infra/prometheus/rules/lake-slo.yml`），告警名带 `Lake` 前缀：
+下面除最后一条候选外都已落成 Prometheus 规则（`infra/prometheus/rules/lake-slo.yml`），告警名带 `Lake` 前缀：
 
 - **查询错误率 > 5% 持续 5 分钟**：先看 `/actuator/health` 的 trino 组件与 `lake.query.quota.rejected`；
   配额拒绝多说明是容量问题而不是依赖挂了。
 - **队列深度 > 20 持续 10 分钟**：调大 `lake.batch.max-concurrent-jobs`，或检查是否有作业卡在 RUNNING。
 - **作业失败率 > 10% 持续 15 分钟**：看 `logs/batch/*.log` 与审计里 `batch.completed` 的 status 分布。
-- **鉴权失败突增**：`lake.auth.denied` 计数异常通常意味着有人在扫接口或凭据配置错了。
+- **候选（尚无规则）· 鉴权失败突增**：`lake.auth.denied` 计数异常通常意味着有人在扫接口或凭据配置错了；`lake-slo.yml` 目前没有对应告警规则。
 - **新鲜度 SLA 超时**：`lake_governance_freshness_hours > on(table) lake_governance_freshness_sla_hours`
   持续 10 分钟；`>= 0` 条件会跳过没有快照的 UNKNOWN 表，不会在没跑 init 时误报。
   先查 ingest / transform 是否还在跑，再看 `/api/governance/assets` 的徽标。

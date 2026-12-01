@@ -6,7 +6,7 @@
 <!--
   豁免清单。原则：只豁免具体检查项，不整文件豁免；改到被豁免的文件要顺手删掉对应条目。
 
-  当前仅两条测试专用豁免：
+  当前仅一条测试专用 suppress 规则，覆盖三类检查：
   1) 测试方法名用中文描述场景（项目惯例），不能套 MethodName 的 ASCII 规则；
   2) ArchUnit 的 @ArchTest 字段用小驼峰常量名，不能套 ConstantName 的大写规则；
   3) 中文测试方法名含 SQL 等领域缩写时会撞上 AbbreviationAsWordInName。

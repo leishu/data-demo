@@ -21,7 +21,7 @@
 | **语义层** | 指标口径单一源 `platform-common` 的 `SemanticCatalog`；调用方选指标 + 白名单维度，服务端生成 SQL（双方言） |
 | **SSE / 流式推送** | 查询结果、作业跟踪长连接推送（`meta` → `rows` → `done`），不轮询 |
 | **状态库** | Postgres（默认）承担运行状态、配额、审计原文保险箱；`BatchHistoryService` 兜底湖表归档 |
-| **SqlGuard** | 只读守卫：默认放行 select/with/show/describe/explain，看穿 EXPLAIN ANALYZE 内层，单语句白名单 |
+| **SqlGuard** | 只读守卫：默认放行 select/with/show/describe/desc/explain，看穿 EXPLAIN ANALYZE 内层，单语句白名单 |
 | **小文件治理** | `rewrite_data_files` / `rewrite_manifests` / `expire_snapshots`（`maintain` job 用） |
 | **资产目录** | `platform-common` 的 `GovernanceCatalog`：每张湖表的 owner / 业务域 / 分层 / 敏感级别 / 保留天数 / 新鲜度 SLA，Java 常量单一事实源，单测守卫 |
 | **敏感级别** | L1 公开 → L4 受限（`Sensitivity` 枚举）；页面按级别给徽标着色 |

@@ -19,7 +19,7 @@ lake-service/src/main/java/com/demo/lake/server/
 ├── query/                               # 领域包：根下不放类，只分 model / service / store
 │   ├── model/                           # Column / QueryResult / TableInfo / QueryEvent
 │   └── service/                         # QueryService（执行 + 配额编排）/ QueryQuotaService（包内可见，配额并发实现）
-│                                        # + SqlGuard（只读守卫：白名单 select/with/show/describe/explain，看穿 EXPLAIN ANALYZE）
+│                                        # + SqlGuard（只读守卫：白名单 select/with/show/describe/desc/explain，看穿 EXPLAIN ANALYZE）
 │                                        # + InvalidQueryException / QueryFailedException / TrinoUnavailableException 等 5 个领域异常
 ├── batch/                               # 领域包：根下不放类，只分 model / service / store
 │   ├── model/                           # BatchRun / JobView / RunsView / BatchEvent / BatchIdentity
@@ -61,7 +61,7 @@ lake-service/src/main/resources/static/entry.js     # 落地页跳转脚本：CS
 - **阻塞 IO offload**：WebFlux 请求线程就是 Netty 事件循环；Hikari 取连接、`rs.next()`、等子进程都要 `subscribeOn(blocking)` 到虚拟线程。改路径时别破坏这一点。
 - **SSE 流式**：查询结果与作业跟踪都是 `Flux` 推送（`meta` → `rows` → `done`）；客户端断开时服务端 `stmt.cancel()` / 停日志游标，别“白算”。
 - **批作业经子进程**：`JobExecutor`（`LocalProcessJobExecutor` / `KubernetesJobExecutor`）默认 `command-template = bin/dev-batch.sh --job {job}`（`java -cp` 跑 spark-batch）；**本模块不养 SparkSession**。
-- **权限**：`/api/**` 走 HTTP Basic（`viewer/viewer` 只读，`operator/operator` + 批作业，`auditor/auditor` 审计原文，`admin/admin` 持 `OPS` 可写 actuator 改日志级别）；静态页面（`/`、`/index.html`、`/entry.js`、`/ui/**`）、`/actuator/health`、`/actuator/info`、`/api/auth/session|login` 公开。服务无会话，控制台登录页把凭据放进每个请求头（SSE 走 fetch 流，EventSource 带不了头）；过滤器只在「没带凭据」时发挑战头，别让原生弹框盖掉登录页。
+- **权限**：`/api/**` 走 HTTP Basic（`viewer/viewer` 只读，`analyst/analyst` 带 `ANALYST` 角色采样时保留 merchant_id 明文，`operator/operator` + 批作业，`auditor/auditor` 审计原文，`admin/admin` 持 `OPS` 可写 actuator 改日志级别）；静态页面（`/`、`/index.html`、`/entry.js`、`/ui/**`）、`/actuator/health`、`/actuator/info`、`/api/auth/session|login` 公开。服务无会话，控制台登录页把凭据放进每个请求头（SSE 走 fetch 流，EventSource 带不了头）；过滤器只在「没带凭据」时发挑战头，别让原生弹框盖掉登录页。
 - **状态库语义**：`lake_batch.batch_runs`（共享）+ `ops.batch_runs`（归档）合并读；`history.status` 是兜底，不要编造状态。
 - **OpenAPI/Swagger**：`/v3/api-docs` 公开；网关接管文档时设 `springdoc.api-docs.enabled=false`。
 - **审计与原文保险箱**：`AuditService` 只记身份/动作/结果 + SQL 指纹（`logs/audit.log` + 内存环形缓冲）；原文保险箱 `AuditTextStore` 可选开启，写 Postgres `lake_audit.query_text`（AES-256），`SqlRedactor` 在写入前对 SQL 字面量脱敏。
@@ -76,5 +76,5 @@ lake-service/src/main/resources/static/entry.js     # 落地页跳转脚本：CS
 
 - Trino 没起：查询返回 503 并给出“先起 Trino”提示，健康检查如实报 DOWN。
 - `SqlGuard` 改语义：`EXPLAIN ANALYZE` 真执行内层语句；`setReadOnly` 只是驱动标记。
-- 配额/状态改动看 Postgres：`QueryQuotaService`、`JobDispatcher`、`BatchHistoryService` 的并发/超时规则放在 `lake_batch.*` 表里。
+- 配额/状态改动看 Postgres：`QueryQuotaService`、`JobDispatcher` 的并发/超时规则放在 `lake_batch.*` 表里；`BatchHistoryService` 读的是湖表 `ops.batch_runs`（状态库查不到时兜底）。
 - `bin/smoke.sh` 失败最常见的是 401/429/公开接口不公开（security 关开状态不一致）。

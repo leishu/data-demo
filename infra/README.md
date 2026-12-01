@@ -167,7 +167,7 @@ bin/infra.sh up monitoring                              # Prometheus :9090 + Gra
   用 `operator/operator` 做 Basic 认证；改了 demo 账号要同步改这里。
 - 两个容器都用 `network_mode: host`，端口直接落在宿主机，**不映射也不接 lakehouse-net**。
   这样「宿主机服务」和「全栈模式下的容器服务」用同一个 target 就能抓到。
-- 告警规则：`infra/prometheus/rules/lake-slo.yml`（5 条，对应 `docs/OBSERVABILITY.md`）；
+- 告警规则：`infra/prometheus/rules/lake-slo.yml`（8 条，对应 `docs/OBSERVABILITY.md`）；
   改完 `curl -X POST http://localhost:9090/-/reload` 热加载。
 - Grafana（`http://localhost:3000`，`admin/admin`）自动装载 `Lakehouse` 文件夹里的 SLO 面板；
   数据源和面板都来自 `infra/grafana/provisioning/` 与 `infra/grafana/dashboards/`。

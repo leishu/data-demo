@@ -34,7 +34,7 @@ REPO_ARGS=()
 [[ -d "${HOME}/.m2/repository" ]] && REPO_ARGS+=("-Dmaven.repo.local=${HOME}/.m2/repository")
 
 # 只传 -DskipTests / -pl / -am 这类参数时，mvn 会报 "No goals have been specified"。
-# 没显式给生命周期/插件目标就补一个 package（参数以 - 开头的都视为选项）。
+# 没显式给生命周期/插件目标就补一个 install（参数以 - 开头的都视为选项）。
 MVN_ARGS=("$@")
 if [[ ${#MVN_ARGS[@]} -eq 0 ]]; then
   MVN_ARGS=(install)

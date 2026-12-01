@@ -29,18 +29,20 @@ lakehouse-demo/
 │   └── src/main/resources/sql/
 │       ├── ddl/                           建库/建表 + 表属性片段（_ 前缀为片段）
 │       ├── transform/                     bronze→silver / silver→gold
-│       └── migrate/                       V1/V2 迁移 + 列定义片段
-├── spark-batch/              批处理：init / ingest / transform / evolve / maintain / show / verify-sql
+│       ├── migrate/                       V1/V2/V3 迁移 + 列定义片段
+│       ├── quality/                       六项数据质量检查 SQL
+│       └── view/                          Trino 脱敏视图模板
+├── spark-batch/              批处理：init / ingest / transform / evolve / maintain / show / verify-sql / quality / retention
 │   └── src/main/java/com/demo/lake/batch/
 │       ├── BatchApp.java                  作业入口
 │       ├── SparkSessionFactory.java       SparkSession 组装
 │       ├── RunRecordWriter.java           写终态到 ops.batch_runs
-│       └── job/{InitJob, IngestJob, TransformJob, EvolveJob, MaintainJob, ShowJob, VerifySqlJob}.java
+│       └── job/{InitJob, IngestJob, TransformJob, EvolveJob, MaintainJob, ShowJob, VerifySqlJob, QualityJob, RetentionJob}.java
 ├── lake-adhoc/               即席查询：官方 trino-jdbc 薄封装 + ${var} 预处理 + 表格输出
 ├── lake-service/             Spring Boot 4 服务（查询/作业 REST + SSE + 控制台）
 │   └── src/main/java/com/demo/lake/server/
 │       ├── controller/                    HTTP 入口（Auth / Audit / Batch / Governance / Query / Semantic）
-│       ├── query/{SqlGuard, service/QueryService, service/QueryQuotaService, ...}  查询 + 只读守卫
+│       ├── query/service/{SqlGuard, QueryService, QueryQuotaService, ...}  查询 + 只读守卫（模型在 query/model/）
 │       ├── batch/service/                 作业调度（JobDispatcher / JobExecutor / 完成回调）
 │       ├── batch/store/                   运行态/日志的 JDBC 存储（JdbcRunStateStore / JdbcLogStore）
 │       ├── governance/{model,service}     资产目录 / 质量 / 血缘 / 保留审计
@@ -52,7 +54,7 @@ lakehouse-demo/
 │       ├── health/TrinoHealthIndicator.java  /actuator/health（trino 组件）
 │       ├── config/LakeConfiguration.java  运行时配置（conf/platform.properties 回显）
 │   └── src/main/resources/sql/state/     H2/Postgres 状态库 DDL（schema/表/索引/迁移）
-├── lake-ui/                  Vue 3 控制台（独立工程，登录页 + 六个页面，构建产物进 lake-service/.../static/ui/）
+├── lake-ui/                  Vue 3 控制台（独立工程，登录页 + 七个页面，构建产物进 lake-service/.../static/ui/）
 ├── scheduler/                外部调度示例（Airflow / DolphinScheduler / crontab，非 Maven 模块）
 ├── sql/adhoc/                可丢给 Trino 的即席脚本（01_daily_revenue … 07_channel_mix）
 ├── .github/                  dependabot.yml + workflows/（ci / codeql / dependency-review）
@@ -94,9 +96,9 @@ mvn -pl lake-service package            # 必须 JDK 21（模块内已挂 enforc
 - **包结构**：按模块 + 领域分层，根包 `com.demo.lake`，子包 `common.*` / `batch.*` / `server.*`。
 - **注释/文档主语言是中文**（javadoc、SQL 注释、日志消息）。
 - **Lombok**：注解处理器在父 pom 的 `pluginManagement` 里显式声明（不依赖类路径隐式扫描）；`lombok.config` 里 `config.stopBubbling=true`（只作用于本项目）。
-- **异常风格**：`PlatformConfig` 的约定——参数非法抛 `IllegalArgumentException`（"缺少必填配置: ..."），运行期状态错误抛 `IllegalStateException`；中文消息。
+- **异常风格**：`PlatformConfig` 的约定——配置文件不存在或不可读抛 `IllegalArgumentException`（"配置文件不存在或不可读: ..."），必填配置缺失抛 `IllegalStateException`（"缺少必填配置: ..."）；中文消息。
 - **日志**：CLI 批作业用 `System.out.println` / `System.out.printf("%n")` 打印步骤日志（如 `[transform] silver: 14000 -> 13987 行（新增 0）`）；服务层用 slf4j（logback）。批作业里不要引入服务层依赖（Spring 只在服务侧）。
-- **SQL**：SQL 文本全部外置——湖表侧在 `platform-common/src/main/resources/sql/{ddl,transform,migrate}/`（由 `LakeTables` / `TransformSql` / `Migrations` 装载），服务状态库侧在 `lake-service/src/main/resources/sql/state/`（由 `StateDbDdl` 装载、表名以 `StateDbTables` 为准）；不要在任何 Java 类里手写建表/迁移 DDL。新增模板要登记并补守卫单测（`SqlResourcesTest` / `StateDbDdlTest`）。spark-batch 不直接手写 MERGE，走 `TransformSql.mergeBronzeIntoSilver`；`@trino-only` 标记的语句只能跑在 Spark 上校验。
+- **SQL**：SQL 文本全部外置——湖表侧在 `platform-common/src/main/resources/sql/{ddl,transform,migrate,quality,view}/`（由 `LakeTables` / `TransformSql` / `Migrations` 装载），服务状态库侧在 `lake-service/src/main/resources/sql/state/`（由 `StateDbDdl` 装载、表名以 `StateDbTables` 为准）；不要在任何 Java 类里手写建表/迁移 DDL。新增模板要登记并补守卫单测（`SqlResourcesTest` / `StateDbDdlTest`）。spark-batch 不直接手写 MERGE，走 `TransformSql.mergeBronzeIntoSilver`；`@trino-only` 标记的语句在 Spark 侧跳过，只能在 Trino 侧校验。
 - **测试**：JUnit 5；`platform-common` 是纯单测；`spark-batch` 集成测试真实建表/MERGE/加列（`IcebergLocalRoundTripTest`、`IcebergConcurrentWriteTest`）；修改共享逻辑时优先补平台级单测。
 
 ### 4.1 命名硬规则（AI 写任何类/变量前先对照）

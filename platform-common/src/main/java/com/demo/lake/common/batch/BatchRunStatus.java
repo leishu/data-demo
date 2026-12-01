@@ -7,7 +7,8 @@ import lombok.experimental.Accessors;
  * 批作业运行状态。
  *
  * <p>放 platform-common 是因为两个模块都要用：spark-batch 侧往 {@code ops.batch_runs}
- * 只写终态（SUCCEEDED / FAILED），lake-service 侧还会产生 QUEUED（等调度名额）、RUNNING / TIMEOUT
+ * 只写终态（SUCCEEDED / FAILED），lake-service 侧在 {@code lake_batch.batch_runs} 里还会产生
+ * QUEUED（等调度名额）、RUNNING / TIMEOUT
  * （超时是服务端强杀子进程判定的，作业进程自己不知道）以及 ABORTED（服务停机时主动中止，
  * 免得留下 RUNNING 孤儿靠心跳对账收尸）。</p>
  *
@@ -32,7 +33,13 @@ public enum BatchRunStatus {
         this.description = description;
     }
 
-    /** 只有终态值得落表，RUNNING / QUEUED 是内存里的运行态 */
+    /**
+     * 是否不会再被调度器推进。
+     *
+     * <p>只有 SUCCEEDED / FAILED / TIMEOUT / ABORTED 算终态；QUEUED / RUNNING 也会落
+     * {@code lake_batch.batch_runs}，只是随后会被 {@code JobDispatcher} 继续认领或执行，
+     * 不是内存里的临时状态（{@code ops.batch_runs} 才只写终态）。</p>
+     */
     public boolean isTerminal() {
         return this == SUCCEEDED || this == FAILED || this == TIMEOUT || this == ABORTED;
     }

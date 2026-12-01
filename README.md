@@ -58,12 +58,12 @@ lakehouse-demo/
 │           ├── ddl/                        建库/建表 + 表属性片段
 │           ├── transform/                  bronze→silver / silver→gold
 │           └── migrate/                    V1/V2 结构迁移 + 列定义片段
-├── spark-batch/              批处理：init / ingest / transform / evolve / maintain / show / verify-sql
+├── spark-batch/              批处理：init / ingest / transform / evolve / maintain / show / verify-sql / quality / retention
 ├── lake-adhoc/               即席查询：官方 trino-jdbc 薄封装 + SqlParams 预处理 + 表格输出
 ├── lake-service/             Spring Boot 4 服务层：查询/作业 REST + SSE 流 + 控制台页面
 │   ├── src/main/java/.../support/  StateDbDdl（DDL 装载）+ StateDbTables（表名常量）
 │   └── src/main/resources/sql/state/  状态库 DDL：schema / 表 / 索引 / 迁移列定义（H2/Postgres）
-├── lake-ui/                  Vue 3 控制台（Vite）：查询台 / 表浏览 / 批作业 / 指标语义 / 审计 / 配置
+├── lake-ui/                  Vue 3 控制台（Vite）：查询台 / 表浏览 / 批作业 / 指标语义 / 审计 / 数据治理 / 配置
 ├── sql/adhoc/                可以直接丢给 Trino 的查询脚本
 ├── infra/                    docker-compose: Postgres + MinIO + Hive Metastore + Trino
 │   ├── lake-service/         全栈模式的 lake-service 镜像（jar + JRE 21）
@@ -108,11 +108,11 @@ bin/stack.sh smoke       # 端到端冒烟（容器模式自动跳过批作业�
 bin/infra.sh up monitoring     # Prometheus http://localhost:9090 / Grafana http://localhost:3000
 ```
 
-> `bin/build.sh` 只收到 `-DskipTests` / `-pl ...` 这类参数时会自动补 `package`，不用手写生命周期目标。
+> `bin/build.sh` 只收到 `-DskipTests` / `-pl ...` 这类参数时会自动补 `install`，不用手写生命周期目标。
 > 只动批处理时 `mvn -pl spark-batch -am package` 用 JDK 17+ 也能构建；只有 `lake-service`
 > 要求 JDK 21（模块内已挂 enforcer，版本不对会直接给出提示而不是 javac 的晦涩报错）。
 
-本地模式用 **Hadoop catalog**：元数据就是 `warehouse/lake.db/*/metadata/*.metadata.json`，
+本地模式用 **Hadoop catalog**：元数据就是 `warehouse/lake/*/metadata/*.metadata.json`，
 数据是 Parquet，`data/raw/orders/dt=*/` 是模拟的上游落地文件。全程不需要任何外部服务。
 
 跑完之后你会看到（默认 7 天 × 2000 单）：
@@ -178,7 +178,7 @@ open http://localhost:8088/swagger-ui.html # 接口文档（OpenAPI 3 / Swagger 
 
 几个刻意的设计：
 
-- **SQL 默认只读**。`SqlGuard` 只放行 `select/with/show/describe/explain`，且必须单条语句；
+- **SQL 默认只读**。`SqlGuard` 只放行 `select/with/show/describe/desc/explain`，且必须单条语句；
   `EXPLAIN ANALYZE` 会把内层语句真实执行一遍，所以只读模式下会继续按白名单校验内层 SQL
   （Trino JDBC 的 `setReadOnly` 只是驱动标记，不做服务端拦截）。
   要放开把 `lake.query.allow-writes` 置 true。给外部一个「能跑任意 SQL」的接口太危险。
@@ -230,7 +230,7 @@ open http://localhost:8088/swagger-ui.html # 接口文档（OpenAPI 3 / Swagger 
   `QUEUED` 另有独立深度上限 `lake.batch.max-queued-jobs`（默认 10），在提交锁里原子检查，
   满了直接 429，防止刷接口堆满状态库或同一作业排一长串互踩 warehouse。
   执行方式可切：
-  `local` 是本机子进程（默认），`kubernetes` 通过 K8s Job API 提交、轮询终态并把 Pod 日志搬进状态库，
+  `local` 是本机子进程（默认），`kubernetes` 通过 K8s Job API 提交、用 Watch API 长连接接收终态并把 Pod 日志搬进状态库，
   且可带 `Idempotency-Key` 去重——抢占幂等键和写入 `QUEUED` 在同一事务里，同一 key 并发重复 POST
   也只会得到同一条运行记录。
 - **服务无状态**。批作业的 RUNNING 状态不放内存，而是写进 infra 里已有的 Postgres
@@ -270,11 +270,11 @@ open http://localhost:8088/swagger-ui.html # 接口文档（OpenAPI 3 / Swagger 
 | 表浏览 `#/tables` | 三层表清单 + 采样预览（20/50/200 行，表头带字段中文名）；表项带分层/敏感级别/新鲜度徽标，选中后显示负责人、业务域、保留期、SLA 和最近更新时间；一键「在查询台打开」 |
 | 批作业 `#/jobs` | 按白名单触发作业、运行记录自动刷新、点开看退出码/耗时/日志尾部（RUNNING 时用 SSE 实时跟） |
 | 指标语义 `#/semantics` | 选指标/维度/过滤，预览 Trino / Spark 两种方言 SQL，或直接执行语义查询 |
-| 审计 `#/audit` | 最近审计事件（动作/身份/字段/SQL 指纹）；按事件 ID 调阅脱敏 SQL 原文、置位/解除法律保全。列表 QUERY 或 AUDITOR 角色都能看（三个账号都可以），原文与保全需 AUDITOR 角色 |
+| 审计 `#/audit` | 最近审计事件（动作/身份/字段/SQL 指纹）；按事件 ID 调阅脱敏 SQL 原文、置位/解除法律保全。列表 QUERY 或 AUDITOR 角色都能看（viewer / analyst / operator / auditor 四个账号，`admin` 不行），原文与保全需 AUDITOR 角色 |
 | 数据治理 `#/governance` | 质量检查失败项、表级资产档案、表/列血缘（可反查写入 run 与快照）、保留审计事件；点 run_id 跳到对应作业日志 |
 | 配置 `#/config` | 目录名 / 查询上限 / 作业卡片对所有角色可见；仓库 / Trino 连接 / 作业命令模板仅 BATCH / OPS 回显，可展开原始 JSON |
 
-首次打开先走登录页（演示账号 `viewer` / `operator` / `auditor` / `admin`，密码与用户名相同）；
+首次打开先走登录页（演示账号 `viewer` / `analyst` / `operator` / `auditor` / `admin`，密码与用户名相同）；
 口令只留在内存，不写 `sessionStorage` / `localStorage`，因此刷新页面要重新登录，XSS 拿不到持久化凭据。
 顶栏显示当前账号与角色，「退出」清内存凭据。服务本身仍是无状态 Basic，没有服务端会话；
 `external` 模式下登录页会提示由网关接管认证（生产应由网关发 HttpOnly Cookie，前端不碰口令）。
@@ -378,8 +378,9 @@ bin/stack.sh down        # 停服务与 infra，保留数据卷
 
 - **CI（`.github/workflows/ci.yml`）**：PR / push 跑 JDK 21 + Node 22 的 `mvn verify`
   （含 Spark 真实建表/MERGE/加列/清理快照的集成测试），并归档 surefire 报告与 jar；
-  `master/main` 和手动触发额外跑 E2E：起 Postgres/MinIO/HMS/Trino、跑
-  `init → ingest → transform`、启动服务、执行 `bin/smoke.sh`。
+  `master/main` 和手动触发额外跑 E2E：先起 Postgres/MinIO/HMS、跑
+  `bin/dev-batch.sh --job all`（init → ingest → transform → quality → maintain → show）、再起 Trino、
+  启动服务、执行 `bin/smoke.sh`。
 - **CodeQL（`.github/workflows/codeql.yml`）**：PR / push（master/main）与每周一用 JDK 21
   构建整个 Maven reactor 后做 Java/Kotlin 安全扫描，用 `security-extended` 查询集，
   排除 `src/test`（见 `.github/codeql/codeql-config.yml`）；告警进 Security → Code scanning，
@@ -424,6 +425,8 @@ bin/stack.sh down        # 停服务与 infra，保留数据卷
 | `maintain` | `rewrite_data_files` / `rewrite_manifests` / `expire_snapshots` | 建议按天调度 |
 | `show` | 快照、历史、分区布局、数据抽样 | 只读巡检 |
 | `verify-sql` | 用 Spark 执行 ad-hoc 脚本 | 跳过 `@trino-only` 语句，其余做最小方言适配 |
+| `quality` | 跑六项数据质量检查 | 结果写 `ops.dq_results`；ERROR 失败即作业 FAILED，`--inject-faults` 可注入脏数据 |
+| `retention` | 按保留期列/删旧分区 | 默认 dry-run，`--execute` 才真删；前后写 `ops.retention_audit` |
 
 每个 job 跑完（无论成功失败）都会往 `ops.batch_runs` 落一行终态：`run_id / job / status / 耗时 / 日志路径`。
 `run_id` 由 lake-service 生成并通过 `BATCH_RUN_ID` 环境变量注入，所以服务重启后从表里读回的记录

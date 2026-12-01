@@ -21,7 +21,7 @@ class BatchRunStatusTest {
     }
 
     @Test
-    void 只有终态值得落表() {
+    void 只有四种状态算终态() {
         assertTrue(BatchRunStatus.SUCCEEDED.isTerminal());
         assertTrue(BatchRunStatus.FAILED.isTerminal());
         assertTrue(BatchRunStatus.TIMEOUT.isTerminal());

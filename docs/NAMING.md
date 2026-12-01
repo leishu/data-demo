@@ -1,7 +1,7 @@
 # NAMING — 命名规范（类名 / 变量名）
 
-本文件是命名的**单一事实源**，给人和 AI 助手同时用。根 [AGENTS.md](../AGENTS.md) §4.1 只放 5 条硬规则和指针；细表放这里。
-机器门禁：`config/checkstyle/naming.xml`（源码层，main + test 都扫）+ `config/checkstyle/naming-suppressions.xml`（当前只有 2 条测试专用豁免）+ `lake-service/src/test/java/com/demo/lake/server/NamingArchitectureTest.java`（字节码层）。
+本文件是命名的**单一事实源**，给人和 AI 助手同时用。根 [AGENTS.md](../AGENTS.md) §4.1 只放 7 条硬规则和指针；细表放这里。
+机器门禁：`config/checkstyle/naming.xml`（源码层，main + test 都扫）+ `config/checkstyle/naming-suppressions.xml`（当前 1 条 suppress 规则，覆盖 3 类测试专用豁免）+ `lake-service/src/test/java/com/demo/lake/server/NamingArchitectureTest.java`（字节码层）。
 改规则必须同时改这三处和本文件，不允许只改一边。
 
 ## 1. 类名：后缀即角色
@@ -123,7 +123,7 @@ Checkstyle 同时扫 `src/main/java` 和 `src/test/java`。测试源码里中文
 JAVA_HOME=<jdk21> mvn -B -ntp validate
 ```
 
-**不要绕过门禁**：`naming-suppressions.xml` 目前只有上面那两条测试专用豁免。确实需要新例外时，必须在该文件里逐条写清文件、检查项和原因，并在 PR 里说明；
+**不要绕过门禁**：`naming-suppressions.xml` 目前只有上面那条覆盖 3 类检查（MethodName / ConstantName / AbbreviationAsWordInName）的测试专用 suppress 规则。确实需要新例外时，必须在该文件里逐条写清文件、检查项和原因，并在 PR 里说明；
 改了一个被豁免的文件就要把对应条目删掉。新文件一律不许豁免。
 
 ## 4. AI 协作纪律

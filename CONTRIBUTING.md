@@ -27,7 +27,7 @@
 | 新词条/术语 | [docs/GLOSSARY.md](docs/GLOSSARY.md) |
 | bin 脚本新增/改用法 | [bin/README.md](bin/README.md) |
 | 项目事实更新 | [AGENTS.md](AGENTS.md) |
-| 设计文档里的事实锚点 | 写 `文件名` 或 `文件名#方法名`，**不要写 `文件:行号`**——重构后行号必然漂移。同名文件必须带相对路径（`bin/build.sh`、`platform-common/pom.xml`），同名 SQL 用 `sql/{ddl,transform,dq,migrate,state,adhoc}/` 前缀，且方法名必须是真实存在的方法 |
+| 设计文档里的事实锚点 | 写 `文件名` 或 `文件名#方法名`，**不要写 `文件:行号`**——重构后行号必然漂移。同名文件必须带相对路径（`bin/build.sh`、`platform-common/pom.xml`），同名 SQL 用 `sql/{ddl,transform,quality,migrate,view,state,adhoc}/` 前缀，且方法名必须是真实存在的方法 |
 
 ## 3. 提交信息规范
 
@@ -43,7 +43,7 @@ AI 助手参与时，**校验记录应在提交信息/PR body 里原样可见**�
 - `verify-sql` 不是通用方言转换器：`@trino-only` 语句无法在 Spark 上校验；`TrinoDialect` 只做最小适配（`date_add`、带引号的 `INTERVAL` 字面量等）。
 - `platform.write-mode=merge-on-read` 只在“Spark 写、Trino 读”且所有读端都验证过才开（参见 ARCHITECTURE 设计决策#1）。
 - `conf/platform.properties`、`platform.stack.properties` 是私有环境，**不提交**。
-- 命名门禁红掉时不要加豁免绕过：`config/checkstyle/naming-suppressions.xml` 当前只有 2 条测试专用豁免（中文方法名与 ArchUnit 常量）；若确需新例外，逐条写清文件/检查项/原因，并在 PR 里说明。改到被豁免的文件要顺手删掉对应条目。
+- 命名门禁红掉时不要加豁免绕过：`config/checkstyle/naming-suppressions.xml` 当前只有 1 条 suppress 规则，覆盖 3 类测试专用豁免（中文方法名、ArchUnit 常量、含 SQL 缩写的方法名）；若确需新例外，逐条写清文件/检查项/原因，并在 PR 里说明。改到被豁免的文件要顺手删掉对应条目。
 
 ## 5. 最务实的 AI 贡献准则
 

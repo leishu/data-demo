@@ -3,7 +3,7 @@
 > 文档类型：HLD（High-Level Design / 概要设计）
 > 目标读者：架构师、技术负责人、跨团队协作开发者
 > 真相源：本仓库源码。事实锚点写作 `〔FACT｜文件名〕` 或 `〔FACT｜文件名#方法名〕`，**不写行号**（重构后行号必然漂移，写一次就失效）；`〔INFER〕` 为 AI 推断，需人工校准。
-> 锚点消歧：仓库内同名文件必须带路径前缀（`bin/build.sh`、`infra/docker-compose.yml`、`platform-common/pom.xml`），只有文件名在仓库内唯一时才只写文件名，`README.md` / `pom.xml` / `.gitignore` 不带前缀即指仓库根；SQL 锚点用 `sql/{ddl,transform,dq,migrate}/`（= `platform-common/src/main/resources/sql/`）、`sql/state/`（= `lake-service/src/main/resources/sql/state/`）、`sql/adhoc/`（仓库根）。
+> 锚点消歧：仓库内同名文件必须带路径前缀（`bin/build.sh`、`infra/docker-compose.yml`、`platform-common/pom.xml`），只有文件名在仓库内唯一时才只写文件名，`README.md` / `pom.xml` / `.gitignore` 不带前缀即指仓库根；SQL 锚点用 `sql/{ddl,transform,quality,migrate,view}/`（= `platform-common/src/main/resources/sql/`）、`sql/state/`（= `lake-service/src/main/resources/sql/state/`）、`sql/adhoc/`（仓库根）。
 > 本文重点：**每一项功能的数据从哪儿来、到哪儿去、怎么流转**。实现级细节（接口签名、完整错误码、函数级异常分支）不在本文范围，见后续 LLD。
 > 路径缩写：`common/` = `platform-common/src/main/java/com/demo/lake/common/`；`spark-batch/BatchApp.java`、`spark-batch/job/X.java`、`batch/LakeJob.java` = `spark-batch/src/main/java/com/demo/lake/batch/...`；`query/`、`controller/`、`observability/`、`security/`、`support/`、`exception/`、`filter/`、`config/`，以及 `batch/service|store|model/`、`governance/model|service/` = `lake-service/src/main/java/com/demo/lake/server/...`；`lake-ui/src/...` 为前端源码相对路径。
 
@@ -105,13 +105,13 @@ graph LR
 | `spark-batch/` | **批处理写侧**：9 个 Spark 作业（init / ingest / transform / evolve / maintain / show / verify-sql / quality / retention），外加 `LineageWriter` 写写入级血缘。 | ✅ |
 | `lake-service/` | **服务层**：Spring Boot 4 应用，查询/语义/批作业/审计/治理 REST + SSE，内置 Vue 控制台静态资源与状态库 DDL。 | ✅ |
 | `lake-ui/` | **控制台前端**：Vue 3 + Vite 源码（7 个路由页 + 登录页），构建产物写进 `lake-service` 的 `static/ui/`。 | ✅（源码）/ ❌（产物） |
-| `bin/` | **便捷脚本（13 个）**：build、build-ui、dev-batch、infra、init-views、install-docker、lake-service、scheduled-batch、smoke、stack、storage-lifecycle、submit-batch、trino-query；分类见 §1.5。 | ✅ |
+| `bin/` | **便捷脚本（14 个）**：build、build-ui、dev-batch、infra、init-views、install-docker、lake-service、load-test、scheduled-batch、smoke、stack、storage-lifecycle、submit-batch、trino-query；分类见 §1.5。 | ✅ |
 | `.github/workflows/` | **CI 与安全门禁**：ci（构建/单测/前端/脚本静态校验 + 主分支 E2E）、codeql、dependency-review；CodeQL 排除测试源码。 | ✅ |
 | `scheduler/` | **外部调度接入示例**：Airflow DAG（每日 ingest→transform / 单独 maintain）、DolphinScheduler 入口。 | ✅ |
 | `conf/` | **配置**：`platform.properties.example`（模板）、本地 `platform.properties`（含密钥，不提交）、`platform.stack.properties`（stack.sh 生成，不提交）。 | 模板 ✅ / 本地 ❌ |
 | `sql/` | **即席查询脚本**：`sql/adhoc/*.sql`，可直接交 Trino，也可经方言适配用 Spark 校验。 | ✅ |
 | `infra/` | **基础设施编排**：Docker Compose（Postgres + MinIO + HMS + Trino）、全栈 override、监控 profile、安全模板、存储生命周期规则。 | ✅ |
-| `docs/` | **项目文档**：本 HLD（`docs/lakehouse-demo/`）与 `ARCHITECTURE.md` / `CODING_STANDARDS.md` / `GLOSSARY.md` / `NAMING.md` / `OBSERVABILITY.md` / `SECURITY.md` / `CONCURRENCY.md` / `STORAGE.md`。 | ✅ |
+| `docs/` | **项目文档**：本 HLD（`docs/lakehouse-demo/`）与 `ARCHITECTURE.md` / `CODING_STANDARDS.md` / `GLOSSARY.md` / `NAMING.md` / `OBSERVABILITY.md` / `SECURITY.md` / `CONCURRENCY.md` / `STORAGE.md` / `PRODUCTION_GAP.md`。 | ✅ |
 | `config/` | **静态门禁配置**：Checkstyle 命名规则（`naming.xml` / `naming-suppressions.xml`），绑定 `mvn validate`。 | ✅ |
 | `warehouse/` | **Iceberg 本地存储根**：Hadoop catalog 模式下 `warehouse/<database>.db/<table>/metadata\|data/`；集群模式走 `s3a://lake/warehouse`。 | ❌ |
 | `data/` | **模拟上游落地文件**：`data/raw/orders/dt=*/` 的 Parquet，由 IngestJob 生成。 | ❌ |
@@ -124,7 +124,7 @@ graph LR
 
 ### 1.5 脚本与工具清单（按用途分类）
 
-`bin/` 下 13 个脚本按「谁用、什么时候用」分成 7 类：〔FACT｜bin/README.md〕
+`bin/` 下 14 个脚本按「谁用、什么时候用」分成 7 类：〔FACT｜bin/README.md〕
 
 #### 1.5.1 构建与打包（改代码后跑一次）
 
@@ -153,6 +153,7 @@ graph LR
 | 脚本 | 作用 | 说明 |
 |---|---|---|
 | `bin/smoke.sh` | 端到端冒烟：健康/鉴权/查询/SSE/语义/批作业/审计/治理/只读守卫/指标抓取 | 宿主机约 28 项、容器约 25 项（含治理检查点；以脚本实际为准）；失败非零退出，`SMOKE_BATCH=0` 跳过批作业 |
+| `bin/load-test.sh` | 可选压测：`quota` 直连 Postgres 测分片配额、`http` 打查询入口看 429 | 不进 CI；资源在 `bin/load-test/`，`quota` 模式默认清空配额表，别在共享状态库上跑〔FACT｜bin/README.md〕 |
 
 #### 1.5.5 查询与分析（人 / 脚本直接读湖表）
 
@@ -351,9 +352,9 @@ sequenceDiagram
 ### 3.5 lake-service · 批作业编排链路
 
 - **职责**：把 batch 作业包装成可提交、可排队、可跟踪、可恢复、跨实例共享状态的 HTTP 作业。
-- **对外接口**：`POST /api/batch/{job}`、`GET /api/batch/runs[/{id}]`、`GET /api/batch/runs/{id}/events`。〔FACT｜BatchController.java#events〕
+- **对外接口**：`POST /api/batch/{job}`、`GET /api/batch/runs[/{id}]`、`GET /api/batch/runs/events`（列表 SSE）、`GET /api/batch/runs/{id}/events`（日志 SSE）。〔FACT｜BatchController.java#events〕
 - **依赖**：`platform-common`（runId / 作业白名单）；Postgres（运行态+日志+锁）、Trino（读湖表历史）、本地进程或 K8s（执行）。数据库访问统一用 `spring-jdbc` 的 `JdbcTemplate` / `TransactionTemplate`（`LakeConfiguration.stateJdbc` / `stateTx`）。〔FACT｜pom.xml〕〔FACT｜LakeConfiguration.java#stateTx〕
-- **关键约束**：请求线程不直接 fork 子进程，只落 QUEUED；白名单取 `lake.batch.allowed-jobs`（默认 `LakeJobs.CHOICES`，9 个）；幂等键与 QUEUED 在同一事务内抢占；Dispatcher 在数据库行锁内检查名额并认领，多实例共享并发上限（默认 2）。〔FACT｜BatchJobService.java〕〔FACT｜JobDispatcher.java〕
+- **关键约束**：请求线程不直接 fork 子进程，只落 QUEUED；白名单取 `lake.batch.allowed-jobs`（默认 `LakeJobs.CHOICES`，10 个 = 9 个作业 + `all`）；幂等键与 QUEUED 在同一事务内抢占；Dispatcher 在数据库行锁内检查名额并认领，多实例共享并发上限（默认 2）。〔FACT｜BatchJobService.java〕〔FACT｜JobDispatcher.java〕
 
 ### 3.6 lake-service · 数据治理链路
 
@@ -372,7 +373,7 @@ sequenceDiagram
 ### 3.8 工程化支撑与外部接入（非业务模块）
 
 - **CI / 全栈 / 冒烟 / 安全门禁**：`.github/workflows/ci.yml` 跑构建、单测、前端打包与脚本/DAG/JSON 静态校验，主分支跑 E2E；`codeql.yml` + `dependency-review.yml` 做安全扫描与依赖门禁；根 pom 把 Checkstyle 命名规则绑到 `mvn validate`，`lake-service` 的 `NamingArchitectureTest` 用 ArchUnit 守住领域包分层。〔FACT｜config/checkstyle/naming.xml〕〔FACT｜NamingArchitectureTest.java#check〕
-- **服务层鉴权扩展**：`local` 静态账号用于 demo（viewer/operator/analyst/auditor），`external` 模式改由网关注入身份头 + 共享密钥，无密钥 fail closed。
+- **服务层鉴权扩展**：`local` 静态账号用于 demo（viewer/operator/analyst/auditor/admin），`external` 模式改由网关注入身份头 + 共享密钥，无密钥 fail closed。
 - **可观测性**：Micrometer + Prometheus registry 暴露 `/actuator/prometheus`，可选 `monitoring` profile；`IcebergTableMetrics` 补湖表指标，`GovernanceMetrics` 补新鲜度/质量指标与告警。
 - **外部调度**：`bin/scheduled-batch.sh` 是调度器与服务之间的薄契约，Airflow/DolphinScheduler/crontab 都通过它触发作业。
 - **存储治理**：Iceberg 表属性 + bucket lifecycle + `remove_orphan_files` 三层清理，另有 `RetentionJob` 按资产目录保留天数删除旧分区并写审计。
@@ -531,7 +532,7 @@ flowchart LR
 HTTP {sql,maxRows}
   → WebAccessLogFilter（计时）→ ApiAuthWebFilter（Basic/网关注入头→ApiPrincipal）
   → QueryController → QueryService.queryWithQuota(actor, sql, maxRows)
-     · QueryQuotaService.acquire：query_leases 租约 + query_events 60s 滑动窗口（超限 429）
+     · QueryQuotaService.acquire：query_counters 分片并发 + query_windows 60s 滑动窗口 + query_leases 崩溃回收（超限 429）
      · SqlGuard 只读校验（allowWrites 可显式放行）→ Hikari trinoDataSource → Trino 执行
   → ResultSet 转 Column + List<List<String>>
      · maxRows = min(请求值, 服务端上限 1000，可由 lake.query.max-rows 覆盖)
@@ -543,7 +544,7 @@ HTTP {sql,maxRows}
 
 〔FACT｜QueryService.java#stats〕〔FACT｜QueryQuotaService.java〕〔FACT｜QueryController.java#query〕
 
-**配额与限流状态库**：`QueryQuotaService` 在 `lake_batch.query_leases`（带过期租约）与 `query_events`（60 秒滑动窗口）落记录；名额释放走 Postgres `LISTEN/NOTIFY query_slot_free`，失败退化 300ms 轮询；多实例共享一份额度。〔FACT｜StateDbTables.java〕〔FACT｜sql/state/21_query_events.sql〕
+**配额与限流状态库**：`QueryQuotaService` 用 `lake_batch.query_leases`（带过期租约，崩溃回收）、`query_windows`（60 秒滑动窗口，一秒一桶）与 `query_counters`（分片并发计数）协作；`query_events` 仅保留老数据、新逻辑不再写入。名额释放走 Postgres `LISTEN/NOTIFY query_slot_free`，失败退化 300ms 轮询；多实例共享一份额度。〔FACT｜StateDbTables.java〕〔FACT｜QueryQuotaService.java〕〔FACT｜sql/state/24_query_windows.sql〕〔FACT｜sql/state/25_query_counters.sql〕
 
 **到哪儿去**：`QueryResult` JSON 返回客户端；同时三路副作用——Micrometer 指标（`/actuator/metrics`）、审计日志 `logs/audit.log` + 内存环形缓冲、Postgres `lake_audit.query_text` 原文保险箱（**可选，默认关闭；开启无密钥则启动失败**；写入前经 `SqlRedactor` 脱敏）。〔FACT｜AuditService.java〕〔FACT｜AuditTextStore.java〕
 
@@ -682,7 +683,7 @@ staleRunning(heartbeat_ms < now - 120s) → 查湖表 ops.batch_runs
 
 ### 4.12 审计与可观测流
 
-**身份与登录**：浏览器提交 `POST /api/auth/login`（公开端点，不弹原生 Basic 框）→ `auth.js` 把凭据存内存并给每个请求（含 SSE）加 Basic 头 → `GET /api/auth/session` 回显 mode/user/roles；静态账号 viewer/operator/**analyst**/auditor，external 模式由网关注入身份头。〔FACT｜AuthController.java#mode〕〔FACT｜lake-service/src/main/resources/application.yml〕
+**身份与登录**：浏览器提交 `POST /api/auth/login`（公开端点，不弹原生 Basic 框）→ `auth.js` 把凭据存内存并给每个请求（含 SSE）加 Basic 头 → `GET /api/auth/session` 回显 mode/user/roles；静态账号 viewer/operator/**analyst**/auditor/admin，external 模式由网关注入身份头。〔FACT｜AuthController.java#mode〕〔FACT｜lake-service/src/main/resources/application.yml〕
 
 - **审计三重出口**：`AuditService.record()` 生成 UUID eventId → 写 `logs/audit.log`（90 天滚动，独立 logger）+ 内存环形缓冲（最近 200 条，`GET /api/audit`）+ 返回 eventId 供保险箱关联。SQL 只写 SHA-256 前 8 字节（16 个十六进制字符）指纹，不写原文/口令。〔FACT｜AuditService.java#record〕〔FACT｜AuditBuffer.java〕
 - **原文保险箱**（可选，默认关闭）：开启后 SQL 经 `SqlRedactor` 启发式脱敏 → AES-GCM 加密（`eventId` 作 AAD）→ Postgres `lake_audit.query_text`，同时记录 `key_id`；密钥按 `key_id` 组成密钥环，轮换后旧原文仍可读。缺密钥/解密失败会抛错并计 `lake.audit.vault.decrypt.error`，不再伪装成 404。AUDITOR 可 `GET /api/audit/sql/{eventId}` 解密调阅、`POST .../hold` 置法律保全跳过 TTL，每次调阅再写一条 `audit.text_access`。〔FACT｜AuditTextStore.java〕〔FACT｜AuditController.java〕
@@ -695,7 +696,7 @@ staleRunning(heartbeat_ms < now - 120s) → 查湖表 ops.batch_runs
 
 - **查询台**：SQL 来源优先级 = URL `?sql=` > `store.draftSql`（表浏览跳转）> localStorage > 空；执行走 `POST /api/query/stream` + SSE；离开页面 `AbortController.abort()` 取消流。〔FACT｜QueryView.vue〕
 - **表浏览**：`/api/tables` 拿清单 → 合并 `/api/governance/assets` 的敏感级别/新鲜度徽标（失败仅隐藏徽标不挡采样）→ 点表 `/api/tables/{t}/sample` 按角色读脱敏视图；「在查询台打开」写 `store.draftSql` 后跳转。〔FACT｜TablesView.vue〕
-- **批作业**：作业卡片来自 `/api/config` 下发的 `LakeJobs.visible(allowedJobs)`；提交 POST、6s 轮询列表、SSE 跟随日志（1/2/4/5s 退避重连），后台标签页断 SSE。〔FACT｜JobsView.vue〕
+- **批作业**：作业卡片来自 `/api/config` 下发的 `LakeJobs.visible(allowedJobs)`；提交 POST，列表走 `GET /api/batch/runs/events` 的 SSE、日志走 `GET /api/batch/runs/{id}/events` 的 SSE（两者均 1/2/4/5s 退避重连），后台标签页断流。〔FACT｜JobsView.vue〕〔FACT｜api.js〕
 - **指标页 / 配置页**：分别消费 `/api/semantics*` 与 `/api/config`。〔FACT｜SemanticView.vue〕〔FACT｜ConfigView.vue〕
 - **审计页**：`GET /api/audit` 按时间倒序展示环形缓冲事件；AUDITOR 可点进原文调阅与法律保全。〔FACT｜AuditView.vue〕〔FACT｜ui〕
 - **治理页**：消费 `/api/governance/{assets,dq,lineage,retention}` 四个端点，展示资产/质量/血缘/保留卡片。〔FACT｜GovernanceView.vue〕
@@ -875,7 +876,6 @@ erDiagram
     LAKE_BATCH_RUNS ||--o{ LAKE_BATCH_LOG_LINES : "run_id"
     LAKE_BATCH_RUNS ||--o| IDEMPOTENCY : "run_id"
     LAKE_BATCH_RUNS ||--o{ QUERY_LEASES : "并发名额租约"
-    LAKE_BATCH_RUNS ||--o{ QUERY_EVENTS : "滑动窗口"
 
     LAKE_BATCH_RUNS {
         string run_id PK
@@ -907,6 +907,16 @@ erDiagram
         string event_id PK
         string actor
         bigint at_ms
+        string note "老数据保留，新逻辑不再写入"
+    }
+    QUERY_WINDOWS {
+        string client PK
+        bigint bucket_ms PK "一秒一桶，60 桶覆盖滑动窗口"
+        int used
+    }
+    QUERY_COUNTERS {
+        int shard PK
+        int used "分片并发计数，取代全局行锁"
     }
     SERVER_LOCKS {
         string lock_key PK
@@ -927,9 +937,9 @@ erDiagram
     }
 ```
 
-〔FACT｜sql/state/20_query_leases.sql〕〔FACT｜sql/state/21_query_events.sql〕〔FACT｜30_batch_runs.sql〕〔FACT｜sql/state/33_idempotency.sql〕〔FACT｜sql/state/50_query_text.sql〕〔FACT｜StateDbTables.java〕〔FACT｜StateDbDdl.java#idempotency〕
+〔FACT｜sql/state/20_query_leases.sql〕〔FACT｜sql/state/21_query_events.sql〕〔FACT｜sql/state/24_query_windows.sql〕〔FACT｜sql/state/25_query_counters.sql〕〔FACT｜30_batch_runs.sql〕〔FACT｜sql/state/33_idempotency.sql〕〔FACT｜sql/state/50_query_text.sql〕〔FACT｜StateDbTables.java〕〔FACT｜StateDbDdl.java#idempotency〕
 
-> 幂等键在独立表 `lake_batch.idempotency`，不在 `batch_runs` 里；`server_locks` / `query_leases` / `query_events` 与 `31/32/33` 三个迁移脚本共同构成状态库迁移链。
+> 幂等键在独立表 `lake_batch.idempotency`，不在 `batch_runs` 里；`server_locks` / `query_leases` / `query_events` 与 `31/32/33` 三个迁移脚本共同构成状态库迁移链。限流滑动窗口现在落在 `query_windows`、并发名额落在 `query_counters`，`query_events` 只保留老数据。
 
 ### 5.3 关键字段说明
 
@@ -1093,11 +1103,11 @@ WebFlux 请求线程即 Netty 事件循环；所有阻塞 IO（Hikari 取连接�
 
 | 项 | 结果 |
 |---|---|
-| `mvn -B -ntp verify` | 现有 surefire 报告合计 215 项、无失败记录（**未重跑**，以实际执行为准）；含 Spark 集成测试真实建表/MERGE/加列/维护、并发写、H2 单测与 6 条 ArchUnit |
+| `mvn -B -ntp verify` | 现有 surefire 报告合计 261 项、无失败记录（**未重跑**，以实际执行为准）；含 Spark 集成测试真实建表/MERGE/加列/维护、并发写、H2 单测与 6 条 ArchUnit |
 | `mvn -B -ntp validate` | 5 个模块 Checkstyle 命名门禁 0 违规（历史记录） |
 | `bin/smoke.sh`（宿主机 / 容器） | 每个检查点逐项打 OK/FAIL，末尾打印本次实际项数（容器模式 `SMOKE_BATCH=0` 少一批作业项）；**运行时结果未重跑** |
 | Prometheus | target=up、规则 **8 条**、Grafana 9 个 panel；历史实测 12 条 `lake_iceberg_*` 序列（理论 5 指标×3 表=15，运行时以实际为准） |
-| `/v3/api-docs` | **22 个 path**（新增 auth/governance/sample 端点），swagger-ui 可访问 |
+| `/v3/api-docs` | **23 个 path**（新增 auth/governance/sample 端点），swagger-ui 可访问 |
 | 外部鉴权 | `ApiAuthWebFilterTest` 覆盖无密钥/错密钥/缺身份头 401、越权 403、合法网关注入 200 |
 | 并发写 | 双写入者冲突为 `CommitFailedException` 或内部重试，最终行数与成功数一致（历史实测） |
 | 存储清理 | `bin/dev-batch.sh --job maintain --orphan-retention-hours 168` 跑通，孤儿文件列为 0（历史实测） |

@@ -5,7 +5,7 @@
 ## 1. 总体数据流
 
 ```
-上游落地文件 (Parquet/CSV/JSON, 按 dt=YYYY-MM-DD 分目录)
+上游落地文件 (Parquet, 按 dt=YYYY-MM-DD 分目录)
         │   Spark: ingest（生成文件 → 写入 ODS）
         ▼
 ODS  bronze_orders      (append, 按 event_time 分区)
@@ -28,7 +28,8 @@ Iceberg 是存储/表格式层（format-version=2）；catalog：本地为 hadoo
 ## 2. 时间模型（权威口径）
 
 - 会话时区钉死为 UTC：`spark.sql.session.timeZone=UTC`（PlatformConfig 的 sparkConf 生成）。
-- **时间的权威表示是 epoch 毫秒**（`bigint`），编进 schema，不靠会话时区解释。写入一律用 `unix_millis`；运行记录表 `ops.batch_runs` 的 `started_ms/finished_ms` 直接存绝对时刻。
+- **运行/元数据时间的权威表示是 epoch 毫秒**（`bigint`），编进 schema，不靠会话时区解释：`ops.batch_runs` 的 `started_ms/finished_ms`、`ops.dq_results.checked_ms`、`ops.lineage_runs.recorded_ms` 都是绝对时刻，由 JVM 侧（`Instant.toEpochMilli()` / `System.currentTimeMillis()`）写入（`unix_millis` 只出现在 V1b 迁移里，用来把旧的 `started_at/finished_at` 墙钟回填成 epoch）。
+- 业务表的 `event_time` 仍是 `TIMESTAMP`，靠上一条的 UTC 会话时区保证解释唯一。
 - ODS/DWD 用 `days(event_time)` **隐藏分区**（不入湖日期）：迟到数据自动落到正确的历史分区；`order_id` 带业务日期，同一天重跑稳定。
 
 ## 3. 关键设计决策（为什么这样选）
@@ -48,7 +49,7 @@ Iceberg 是存储/表格式层（format-version=2）；catalog：本地为 hadoo
    作业状态不放内存：提交落 `lake_batch.batch_runs` 的 `QUEUED` 记录，`JobDispatcher` 按提交顺序认领；并发名额（`lake.batch.max-concurrent-jobs`）在 `batch_counters` 上条件加一后认领、终态时减一，多实例共享；Postgres 用 `FOR UPDATE SKIP LOCKED` 取候选，不再有全局 DISPATCH 行锁。等锁有上限（`SET LOCAL lock_timeout`），`status, started_ms` 索引覆盖按状态计数与认领扫描。执行方式可切：`local`（本机子进程）/ `kubernetes`（K8s Job API + 终态归档 Pod 日志）。
 
 6. **查询有配额，只读守卫严格白名单**。
-   全局并发上限用 `query_counters` 的分片原子计数（`query_leases` 只做崩溃回收），单账号滑动窗口用 `query_windows` 的一秒桶计数，都在 Postgres 多实例共享；超限返回 **429**（不等待）。`SqlGuard` 默认只放行 `select/with/show/describe/explain`，特别看穿 `EXPLAIN ANALYZE`（Trino JDBC 的 `setReadOnly` 只是标记，内层语句没有服务端拦截）。
+   全局并发上限用 `query_counters` 的分片原子计数（`query_leases` 只做崩溃回收），单账号滑动窗口用 `query_windows` 的一秒桶计数，都在 Postgres 多实例共享；超限返回 **429**（不等待）。`SqlGuard` 默认只放行 `select/with/show/describe/desc/explain`（另有 `lake.query.allow-writes` 开关），特别看穿 `EXPLAIN ANALYZE`（Trino JDBC 的 `setReadOnly` 只是标记，内层语句没有服务端拦截）。
 
 7. **服务层不侵入 Spark 代码**。
    Spring 只在 driver/服务侧；批处理 jar 走 `spark-submit` / `java -cp`，要序列化到 executor，塞 `ApplicationContext` 只会让集群问题更难查。
@@ -63,7 +64,7 @@ Iceberg 是存储/表格式层（format-version=2）；catalog：本地为 hadoo
     `/api/governance/assets` 只做装配：`information_schema` 说表在不在，目录说谁负责、什么级别，
     Iceberg 的 `$snapshots` 说多久没更新；三者不互相覆盖。
 
-9. **长任务用 SSE，不用轮询**。查询结果和作业跟踪都是一条长连接推到底；客户端断开时服务端 `stmt.cancel()` / 停日志游标。
+10. **长任务用 SSE，不用轮询**。查询结果和作业跟踪都是一条长连接推到底；客户端断开时服务端 `stmt.cancel()` / 停日志游标。
 
 ## 4. 模块依赖关系
 
@@ -117,7 +118,7 @@ lake-ui：独立 Vue 前端，构建产物进 lake-service 静态资源，不参
 
 | 信息 | 来源 | 说明 |
 |---|---|---|
-| 表在不在、什么类型、字段注释 | Trino `information_schema` | 复用 `QueryService.listTables()`，不另存一份表结构 |
+| 表在不在、什么类型、字段注释 | Trino `information_schema` | 复用 `QueryService.listTablesQuiet()`（内部 Trino 客户端，不占用户额度），不另存一份表结构 |
 | owner / 业务域 / 分层 / 敏感级别 / 保留天数 / 新鲜度 SLA | `GovernanceCatalog`（Java 常量） | 单测守卫；未登记的表照样显示，标成「未登记」 |
 | 文件数 / 快照数 / 最近更新时间 | `IcebergTableMetrics.snapshot()` | 从 `$files` / `$snapshots` 定时采集，关闭采集时显示 UNKNOWN |
 
@@ -129,7 +130,7 @@ lake-ui：独立 Vue 前端，构建产物进 lake-service 静态资源，不参
 QualityJob --job quality [--inject-faults]
     │  逐项执行 sql/quality/*.sql（common 的 QualityChecks 是注册表）
     ▼
-observed / threshold / detail ──写──> iceberg.ops.dq_results（run_id + snapshot_id）
+observed / threshold / detail ──写──> ops.dq_results（run_id + snapshot_id）
     │                                      │
     │ ERROR 项失败即抛异常 → BatchApp 落 FAILED ─┘
     └──────────────────────────────────────> GET /api/governance/dq → 治理页（点 run_id 跳作业日志）
@@ -148,7 +149,7 @@ observed / threshold / detail ──写──> iceberg.ops.dq_results（run_id +
 ## 10. 血缘与保留
 
 ```
-写表作业（init/ingest/transform/evolve/maintain）
+写表作业（ingest/transform/evolve）
     └─ BatchApp 调 LineageWriter ──> ops.lineage_runs（run_id, table, snapshot_id）
 sql/transform/*.sql 头部 @lineage 注释 ──LineageParser──> LineageCatalog（表级/列级声明）
                                                           │
@@ -156,7 +157,7 @@ sql/transform/*.sql 头部 @lineage 注释 ──LineageParser──> LineageCat
                                     → upstream: silver → bronze；runs: 哪次运行/哪个快照
 
 retention 作业（默认 dry-run）
-    ├─ 按 GovernanceCatalog.retentionDays 找旧分区 → 列出分区与行数
+    ├─ 按 GovernanceCatalog.ASSETS 的 AssetDefinition.retentionDays 找旧分区 → 列出分区与行数
     ├─ AUDIT retention.start / retention.done（stdout + ops.retention_audit）
     └─ 仅 --execute 时 DELETE，不 ALTER 业务表
 ```
@@ -166,8 +167,9 @@ retention 作业（默认 dry-run）
 - 血缘分两层：**设计层**声明在转换 SQL 注释里（改 SQL 忘改声明由单测拦住），**运行层**在 `ops.lineage_runs`
   （快照 ID 来自 Iceberg 元数据表）。两者都不改业务表结构。
 - 写入级血缘由 BatchApp 在**每个作业成功后**统一记录，按 `LineageCatalog.writtenTables(job)` 决定记录哪些表；
-  记账是旁路，失败只提示不改变作业退出码。
-- 保留期是资产目录的一个字段（`retentionDays`），不在 retention 作业里重复维护；`--retention-days` 只作为演示/回归覆盖。
+  只有 `ingest` / `transform` / `evolve` 登记了写入表——`init` 只建表、`maintain` 只重写文件/清快照，都不改数据语义，
+  不产生运行层血缘。记账是旁路，失败只提示不改变作业退出码。
+- 保留期是资产目录的一个字段（`AssetDefinition.retentionDays`），不在 retention 作业里重复维护；`--retention-days` 只作为演示/回归覆盖。
 - dry-run 是默认，且同样写前后审计事件——审计的是「评估过什么」，不只是「删过什么」。
 
 ## 11. 敏感列分级与治理告警
@@ -178,10 +180,9 @@ retention 作业（默认 dry-run）
    │       └─ 服务采样按角色选目标；AUDITOR 走单独授权读基础表明文
    └─ rules.json 的 columns[].mask：误给基础表 SELECT 时仍兜底（masked_reader 演示）
 
-GovernanceCatalog.SLA + IcebergTableMetrics.snapshot ─┐
-ops.dq_results（quality 作业写） ─────────────────────┴─> GovernanceMetrics
-                                                            └─> /actuator/prometheus
-                                                                  └─> lake-slo.yml 告警
+资产新鲜度：AssetDefinition.freshnessSlaHours + IcebergTableMetrics.snapshot
+质量结果：  ops.dq_results（quality 作业写）
+        └─> GovernanceMetrics ─> /actuator/prometheus ─> infra/prometheus/rules/lake-slo.yml 告警
 ```
 
 关键取舍：
