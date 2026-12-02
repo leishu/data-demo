@@ -173,7 +173,10 @@ public class JdbcRunStateStore implements RunStateStore {
     }
 
     @Override
-    public String insertWithIdempotency(BatchRun run, String owner, String key) {
+    public String insertWithIdempotency(
+            BatchRun run,
+            String owner,
+            String key) {
         return tx.execute(status -> jdbc.execute((ConnectionCallback<String>) conn -> {
             // 全局提交锁：同一时刻只有一个请求在做「查键 + 插记录 + 登记键」
             DbLocks.lock(conn, DbLocks.SUBMIT);
@@ -191,7 +194,11 @@ public class JdbcRunStateStore implements RunStateStore {
     }
 
     @Override
-    public String submitQueued(BatchRun run, String owner, String key, int maxQueued) {
+    public String submitQueued(
+            BatchRun run,
+            String owner,
+            String key,
+            int maxQueued) {
         return tx.execute(status -> jdbc.execute((ConnectionCallback<String>) conn -> {
             // 全局提交锁：幂等键、队列深度、插入必须在同一临界区，否则并发提交会一起穿过深度检查
             DbLocks.lockWithTimeout(conn, DbLocks.SUBMIT, SUBMIT_LOCK_TIMEOUT_MS);
@@ -300,7 +307,10 @@ public class JdbcRunStateStore implements RunStateStore {
     }
 
     @Override
-    public void markLost(String id, String message, Instant now) {
+    public void markLost(
+            String id,
+            String message,
+            Instant now) {
         int changed = jdbc.update(MARK_LOST,
                 new Object[]{S_FAILED, now.toEpochMilli(), now.toEpochMilli(), message, now.toEpochMilli(), id, S_RUNNING},
                 new int[]{Types.VARCHAR, Types.BIGINT, Types.BIGINT, Types.VARCHAR, Types.BIGINT, Types.VARCHAR, Types.VARCHAR});

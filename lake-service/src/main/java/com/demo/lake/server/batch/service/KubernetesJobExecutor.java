@@ -407,7 +407,10 @@ public class KubernetesJobExecutor implements JobExecutor {
         }
     }
 
-    private void streamLines(String runId, InputStream body, LogStream stream) throws IOException {
+    private void streamLines(
+            String runId,
+            InputStream body,
+            LogStream stream) throws IOException {
         BufferedReader reader = new BufferedReader(new InputStreamReader(body, StandardCharsets.UTF_8));
         List<String> batch = new ArrayList<>(LOG_BATCH_LINES);
         long lastFlush = System.currentTimeMillis();
@@ -563,7 +566,10 @@ public class KubernetesJobExecutor implements JobExecutor {
     }
 
     /** 只拼固定字段；字符串统一转义，避免 command 里的引号破坏 JSON */
-    static String jobJson(BatchRun run, String name, LakeProperties.Batch.Kubernetes conf) {
+    static String jobJson(
+            BatchRun run,
+            String name,
+            LakeProperties.Batch.Kubernetes conf) {
         // Pod 打上 lake-job 标签，日志搬运时用它精确定位本 Job 的 Pod（不依赖旧的 job-name 标签）
         String labels = "{\"lake-job\":" + q(name) + "}";
         return "{\"apiVersion\":\"batch/v1\",\"kind\":\"Job\",\"metadata\":{\"name\":" + q(name)

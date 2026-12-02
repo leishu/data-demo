@@ -50,7 +50,10 @@ public class MaintainJob implements LakeJob {
     }
 
     @Override
-    public void run(SparkSession spark, PlatformConfig platformConfig, Args args) {
+    public void run(
+            SparkSession spark,
+            PlatformConfig platformConfig,
+            Args args) {
         String catalog = platformConfig.catalogName();
         String db = platformConfig.database();
         int retainLast = args.getInt("retain-last", 5);

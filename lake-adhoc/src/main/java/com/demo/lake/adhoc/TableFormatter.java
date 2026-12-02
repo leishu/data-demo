@@ -94,7 +94,10 @@ public final class TableFormatter {
         sb.append('\n');
     }
 
-    private static void appendRow(StringBuilder sb, List<String> values, int[] widths) {
+    private static void appendRow(
+            StringBuilder sb,
+            List<String> values,
+            int[] widths) {
         sb.append('|');
         for (int i = 0; i < widths.length; i++) {
             String text = cell(values.get(i));

@@ -25,7 +25,11 @@ final class LineageWriter {
     private LineageWriter() {
     }
 
-    static void record(SparkSession spark, PlatformConfig platformConfig, String runId, String job) {
+    static void record(
+            SparkSession spark,
+            PlatformConfig platformConfig,
+            String runId,
+            String job) {
         List<String> tables = LineageCatalog.writtenTables(job);
         if (tables.isEmpty()) {
             return;

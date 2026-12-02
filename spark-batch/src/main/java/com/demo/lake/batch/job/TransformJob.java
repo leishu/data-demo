@@ -31,7 +31,10 @@ public class TransformJob implements LakeJob {
     }
 
     @Override
-    public void run(SparkSession spark, PlatformConfig platformConfig, Args args) {
+    public void run(
+            SparkSession spark,
+            PlatformConfig platformConfig,
+            Args args) {
         int days = args.getInt("days", 7);
 
         TableRef silver = TableRef.of(platformConfig, LakeTables.SILVER_ORDERS);

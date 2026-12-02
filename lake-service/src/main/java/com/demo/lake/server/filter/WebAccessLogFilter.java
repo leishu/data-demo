@@ -112,7 +112,10 @@ public class WebAccessLogFilter implements WebFilter {
      * 此时优先取异常自身的状态码，例如 {@code ResponseStatusException} 的 400/404；
      * 正常结束时若框架未显式设置，则实际写回的就是默认的 200。
      */
-    private String status(ServerWebExchange exchange, SignalType signal, Throwable error) {
+    private String status(
+            ServerWebExchange exchange,
+            SignalType signal,
+            Throwable error) {
         HttpStatusCode statusCode = exchange.getResponse().getStatusCode();
         if (statusCode == null && error instanceof ErrorResponse errorResponse) {
             statusCode = errorResponse.getStatusCode();

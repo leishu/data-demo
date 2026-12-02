@@ -50,7 +50,10 @@ public class LakeMetrics {
     }
 
     /** 一次用户查询的结果（成功/失败）与耗时；行数单独累加，便于看返回体量 */
-    public void queryExecuted(boolean success, long elapsedMs, int rows) {
+    public void queryExecuted(
+            boolean success,
+            long elapsedMs,
+            int rows) {
         registry.counter("lake.query.executed", "outcome", success ? "success" : "error").increment();
         registry.timer("lake.query.duration").record(Duration.ofMillis(Math.max(0, elapsedMs)));
         if (rows > 0) {

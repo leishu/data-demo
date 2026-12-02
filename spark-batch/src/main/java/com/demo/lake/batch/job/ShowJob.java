@@ -38,7 +38,10 @@ public class ShowJob implements LakeJob {
     }
 
     @Override
-    public void run(SparkSession spark, PlatformConfig platformConfig, Args args) {
+    public void run(
+            SparkSession spark,
+            PlatformConfig platformConfig,
+            Args args) {
         TableRef bronze = TableRef.of(platformConfig, LakeTables.BRONZE_ORDERS);
         TableRef silver = TableRef.of(platformConfig, LakeTables.SILVER_ORDERS);
         TableRef gold = TableRef.of(platformConfig, LakeTables.GOLD_DAILY_REVENUE);

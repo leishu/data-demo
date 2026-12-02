@@ -81,7 +81,10 @@ class DqResultServiceTest {
         }
 
         @Override
-        public QueryResult executeQuiet(String sql, Integer maxRows, Object... params) {
+        public QueryResult executeQuiet(
+                String sql,
+                Integer maxRows,
+                Object... params) {
             return answer(sql);
         }
 

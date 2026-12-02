@@ -18,38 +18,105 @@
 - 谓词命名：布尔判断用 `is*`（如 `PlatformConfig` 的 `isHiveCatalog()`、`isObjectStorage()`）；取值没有前缀（`catalogName()`、`writeMode()`）。
 - 配置读取优先用 `PlatformConfig.get(key, default)` / `getRequired`（缺必填抛 `IllegalStateException`），不要在各处直接读 `System.getenv` 判断。
 
-## 2. 异常与错误处理
+## 2. 方法签名格式
+
+- **方法/构造函数的参数 ≥3 个时签名必须换行**：左括号后换行，每个参数独占一行，右括号与 `{` 留在最后一个参数之后。≤2 个参数保持单行；签名本身过长时按 IDE 格式化结果换行。`record` 头不套这条。
+- 续行缩进沿用项目风格：比方法体多一级（8 空格），不要用 tab。
+- 正则门禁兜底：`config/checkstyle/formatting.xml` 在 `mvn validate` 执行；参数类型带泛型的签名也能识别（尖括号嵌套不超过两层，如 `Map<String, List<Integer>>`），更深嵌套仍需 review 把关。存量违规已于 2026-12-02 全部清完，`config/checkstyle/formatting-suppressions.xml` 为空，新增代码不许加进来。
+
+正例：
+
+```java
+public void reconcile(
+        String catalog,
+        String table,
+        boolean dryRun) {
+    ...
+}
+```
+
+反例：
+
+```java
+public void reconcile(String catalog, String table, boolean dryRun) { ... }
+```
+
+## 3. 一行一条语句
+
+- **一行只写一条语句**：分号后直接换行，不要把两条语句挤在同一行；`for` 三段式例外。
+- **`try-with-resources` 有 2 个及以上资源时必须换行**：`try (` 后换行，每个资源声明独占一行，右括号与 `{` 留在最后一个资源后。单个资源保持单行。
+- 续行缩进同上（8 空格）。门禁：`config/checkstyle/formatting.xml` 的 `OneStatementPerLine` + 专用正则；正则只识别「分号后同行还有内容」的写法，已换行的资源列表不算违规。
+
+正例：
+
+```java
+try (
+        Connection conn = dataSource.getConnection();
+        Statement stmt = conn.createStatement()) {
+    ...
+}
+```
+
+反例：
+
+```java
+try (Connection conn = dataSource.getConnection(); Statement stmt = conn.createStatement()) {
+```
+
+## 4. 方法调用的复杂参数
+
+- **方法调用的参数里含 lambda（或明显跨行的表达式）时，每个参数独占一行**：`foo(` 后换行，参数逐行排列，右括号与 `;` 留在最后一个参数后。续行缩进同前（8 空格）。
+- 单个参数本身就是 lambda 的链式调用（如 `stream.filter(x -> x > 0)`）不用拆；参数少且短、没有 lambda 的调用保持单行。
+- 这条**没有门禁**：Checkstyle 没有按"参数复杂度"换行的原生规则，正则对嵌套调用和 lambda 体内的逗号误判风险高，靠 review 和 AI 遵守。
+
+正例：
+
+```java
+store.append(
+        "parallel-1",
+        IntStream.range(0, 100)
+                .mapToObj(index -> "a" + index)
+                .toList());
+```
+
+反例：
+
+```java
+store.append("parallel-1", IntStream.range(0, 100).mapToObj(i -> "a" + i).toList());
+```
+
+## 5. 异常与错误处理
 
 - 参数非法 → `IllegalArgumentException`，消息中文且带关键上下文（如 `PlatformConfig`：`"缺少必填配置: " + key`）。
 - 运行时状态错误 → `IllegalStateException`。
 - 不要：空 `catch` 吞异常；这里没有对外错误码体系，`IOException` 等标准异常即可。
 - **Java 语言级别按模块区分**：`platform-common` / `spark-batch` / `lake-adhoc` 是 `release=17`（Spark 4.1 要求 Java 17+，record、switch 表达式、text blocks 均可用）；`lake-service` 是 `release=21`。改代码前先看所在模块的 pom。跨模块不可变值对象优先用 record（如 `JobMeta` / `QualityCheck`），不要再手写「不可变类 + Lombok getter」。
 
-## 3. SQL 与方言约定
+## 6. SQL 与方言约定
 
 - 关键字大写（看 `sql/adhoc/01_daily_revenue.sql`：`SELECT ... FROM ... WHERE ... GROUP BY ...`）。
 - 标识符用双引号/反引号；Trino 元数据表名带 `$` 必须双引号（`FROM iceberg.lake."silver_orders$snapshots"`）。
 - `@trino-only` 标记的语句跑不了 Spark，`verify-sql` 用 `TrinoDialect` 做最小适配，不保证全量方言转换。
 - DDL/写入语句只走 `platform-common` 的 `LakeTables` / `TransformSql`；MERGE 逻辑集中在 `TransformSql`（不要在 Job 里手写一次性 SQL 变体替代）。
 
-## 4. 输出与日志
+## 7. 输出与日志
 
 - 批作业（CLI）：`System.out.println` / `printf("%n")`，步骤前缀 `[init]` / `[transform]` / `[ingest]`……；结果查询结束用 `.show(false)`。
 - 服务层：slf4j（logback），不手写 `System.out`；日志消息中文。
 - 插件/日志冲突场景已有兜底（见 README 踩过的坑），改日志依赖时看根 pom 的 comment。
 
-## 5. 配置
+## 8. 配置
 
 - 运行配置走 `platform.*`；优先级（PlatformConfig）：`platform-defaults.properties` < `conf/platform.properties` < 调用方指定文件 < 环境变量 `LAKE_*` < `-Dplatform.*`。
 - `conf/platform.properties` 与 `conf/platform.stack.properties` 是私有环境，**不入库**；样例文件在 `conf/platform.properties.example`。
 
-## 6. 测试
+## 9. 测试
 
 - JUnit 5，测试文件 `XxxTest.java` 放 `src/test/java/com/demo/lake/<模块>/...`。
 - `platform-common` 是纯单测；`spark-batch` 新增逻辑若要验真实建表/MERGE/加列，写集成测试（`IcebergLocalRoundTripTest`、`IcebergConcurrentWriteTest` 风格）。
 - surefire 的 `--add-opens` 参数已统一配置在父 pom，不要自行覆盖移除。
 
-## 7. 提交/修改前的校验纪律
+## 10. 提交/修改前的校验纪律
 
 引用 [AGENTS.md「修改前的校验思路」表](../AGENTS.md#6-修改前的校验思路最小可粘性)，改哪个模块跑哪条；最低要求：
 
@@ -58,7 +125,7 @@
 - 改 `lake-service` → `mvn -pl lake-service package`（JDK 21）+ `bin/smoke.sh`。
 - 改 SQL 口径（语义层/`TransformSql`）→ 重跑 `bin/dev-batch.sh --job all --evolve` 并确认 gold/silver 结果。
 
-## 8. AI 协作纪律（AI 助手改代码时按此做）
+## 11. AI 协作纪律（AI 助手改代码时按此做）
 
 - 先对照 [AGENTS.md 的校验表](../AGENTS.md#6-修改前的校验思路最小可粘性)，把改了哪里、跑什么命令列出来，再动手改。
 - 新增/改动的设计决策写进 [docs/ARCHITECTURE.md](ARCHITECTURE.md)，并同步补充文末「常用术语」里的新词条。

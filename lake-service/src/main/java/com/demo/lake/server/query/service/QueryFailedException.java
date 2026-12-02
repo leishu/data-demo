@@ -9,7 +9,11 @@ public class QueryFailedException extends RuntimeException {
     private final String sqlState;
     private final Integer errorCode;
 
-    public QueryFailedException(String message, String sqlState, Integer errorCode, Throwable cause) {
+    public QueryFailedException(
+            String message,
+            String sqlState,
+            Integer errorCode,
+            Throwable cause) {
         super(message, cause);
         this.sqlState = sqlState;
         this.errorCode = errorCode;

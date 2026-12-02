@@ -231,7 +231,10 @@ class QueryQuotaService {
     }
 
     /** 专用长连接上循环 LISTEN；不在任何请求线程上做 IO */
-    private void listenLoop(String url, String user, String password) {
+    private void listenLoop(
+            String url,
+            String user,
+            String password) {
         while (listenerRunning.get()) {
             try (Connection conn = DriverManager.getConnection(url, user, password)) {
                 PGConnection pg = conn.unwrap(PGConnection.class);
@@ -468,7 +471,10 @@ class QueryQuotaService {
         }
     }
 
-    private void bumpWindow(Connection conn, String client, long bucket) throws SQLException {
+    private void bumpWindow(
+            Connection conn,
+            String client,
+            long bucket) throws SQLException {
         if (updateWindow(conn, client, bucket) > 0) {
             return;
         }
@@ -486,7 +492,10 @@ class QueryQuotaService {
         }
     }
 
-    private int updateWindow(Connection conn, String client, long bucket) throws SQLException {
+    private int updateWindow(
+            Connection conn,
+            String client,
+            long bucket) throws SQLException {
         try (PreparedStatement update = conn.prepareStatement(BUMP_WINDOW)) {
             update.setString(1, client);
             update.setLong(2, bucket);
@@ -494,7 +503,10 @@ class QueryQuotaService {
         }
     }
 
-    private long countWindow(Connection conn, String client, long sinceMs) throws SQLException {
+    private long countWindow(
+            Connection conn,
+            String client,
+            long sinceMs) throws SQLException {
         try (PreparedStatement select = conn.prepareStatement(COUNT_WINDOW)) {
             select.setString(1, client);
             select.setLong(2, sinceMs);
@@ -580,7 +592,10 @@ class QueryQuotaService {
         }
     }
 
-    private void decrement(Connection conn, int shard, int amount) throws SQLException {
+    private void decrement(
+            Connection conn,
+            int shard,
+            int amount) throws SQLException {
         try (PreparedStatement update = conn.prepareStatement(DECREMENT)) {
             update.setInt(1, amount);
             update.setInt(2, shard);
@@ -592,7 +607,9 @@ class QueryQuotaService {
     /** 权威时钟：Postgres 用 clock_timestamp()，H2 用 CURRENT_TIMESTAMP，避免实例时钟漂移 */
     private long dbNow(Connection conn) throws SQLException {
         String sql = postgres ? DB_NOW_POSTGRES : DB_NOW;
-        try (Statement stmt = conn.createStatement(); ResultSet rs = stmt.executeQuery(sql)) {
+        try (
+                Statement stmt = conn.createStatement();
+                ResultSet rs = stmt.executeQuery(sql)) {
             rs.next();
             return rs.getTimestamp(1).getTime();
         }

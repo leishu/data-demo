@@ -21,7 +21,11 @@ public record BatchRun(
         String logFile,
         String message) {
 
-    public BatchRun finished(BatchRunStatus finalStatus, Integer code, String msg, long elapsedMs) {
+    public BatchRun finished(
+            BatchRunStatus finalStatus,
+            Integer code,
+            String msg,
+            long elapsedMs) {
         return new BatchRun(id, job, command, finalStatus, code, startedAt, Instant.now(), elapsedMs, logFile, msg);
     }
 }

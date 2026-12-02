@@ -18,7 +18,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /** 口令失败的按 IP 滑动窗口：到顶限速、窗口过期恢复、成功清空、可关闭。 */
 class AuthAttemptGuardTest {
 
-    private static AuthAttemptGuard guard(LakeProperties properties, SimpleMeterRegistry registry, AtomicLong clock) {
+    private static AuthAttemptGuard guard(
+            LakeProperties properties,
+            SimpleMeterRegistry registry,
+            AtomicLong clock) {
         return new AuthAttemptGuard(properties, new LakeMetrics(registry), clock::get);
     }
 

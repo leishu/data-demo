@@ -38,7 +38,10 @@ public class QualityJob implements LakeJob {
     }
 
     @Override
-    public void run(SparkSession spark, PlatformConfig platformConfig, Args args) {
+    public void run(
+            SparkSession spark,
+            PlatformConfig platformConfig,
+            Args args) {
         TableRef results = TableRef.of(platformConfig.catalogName(), LakeTables.OPS_SCHEMA, LakeTables.DQ_RESULTS);
         if (!spark.catalog().tableExists(results.fqn())) {
             throw new IllegalStateException("质量结果表不存在，先跑一次 init: " + results.fqn());
@@ -80,7 +83,10 @@ public class QualityJob implements LakeJob {
     }
 
     /** 快照 ID 取被检查来源表的最近一次提交，让结果能定位到具体数据版本 */
-    private static String snapshotId(SparkSession spark, PlatformConfig platformConfig, QualityCheck check) {
+    private static String snapshotId(
+            SparkSession spark,
+            PlatformConfig platformConfig,
+            QualityCheck check) {
         String table = "silver".equals(check.source())
                 ? TableRef.of(platformConfig, LakeTables.SILVER_ORDERS).fqn()
                 : TableRef.of(platformConfig, LakeTables.GOLD_DAILY_REVENUE).fqn();
@@ -92,7 +98,10 @@ public class QualityJob implements LakeJob {
         }
     }
 
-    private void write(SparkSession spark, TableRef results, List<Row> rows) {
+    private void write(
+            SparkSession spark,
+            TableRef results,
+            List<Row> rows) {
         StructType schema = new StructType()
                 .add("run_id", DataTypes.StringType, false)
                 .add("snapshot_id", DataTypes.StringType, true)

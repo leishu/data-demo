@@ -305,7 +305,10 @@ class BatchJobServiceTest {
         }
 
         @Override
-        public List<LogLine> since(String runId, long afterSeq, int limit) {
+        public List<LogLine> since(
+                String runId,
+                long afterSeq,
+                int limit) {
             return lines.getOrDefault(runId, List.of()).stream()
                     .filter(l -> l.seq() > afterSeq).limit(limit).toList();
         }
@@ -368,7 +371,10 @@ class BatchJobServiceTest {
         }
 
         @Override
-        public synchronized String insertWithIdempotency(BatchRun run, String owner, String key) {
+        public synchronized String insertWithIdempotency(
+                BatchRun run,
+                String owner,
+                String key) {
             BatchRun existing = findByIdempotencyKey(key).orElse(null);
             if (existing != null) {
                 return existing.id();
@@ -406,7 +412,10 @@ class BatchJobServiceTest {
         }
 
         @Override
-        public void markLost(String id, String message, Instant now) {
+        public void markLost(
+                String id,
+                String message,
+                Instant now) {
             BatchRun run = runs.get(id);
             if (run != null) {
                 runs.put(id, run.finished(BatchRunStatus.FAILED, 1, message, 0));

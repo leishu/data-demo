@@ -18,7 +18,10 @@ public final class TableRef {
     private final String database;
     private final String table;
 
-    public static TableRef of(String catalog, String database, String table) {
+    public static TableRef of(
+            String catalog,
+            String database,
+            String table) {
         return new TableRef(catalog, database, table);
     }
 

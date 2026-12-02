@@ -39,7 +39,10 @@ public class RetentionJob implements LakeJob {
     }
 
     @Override
-    public void run(SparkSession spark, PlatformConfig platformConfig, Args args) {
+    public void run(
+            SparkSession spark,
+            PlatformConfig platformConfig,
+            Args args) {
         boolean dryRun = !args.flag("execute");
         String runId = RunIds.resolve(args);
         TableRef target = TableRef.of(platformConfig.catalogName(), LakeTables.OPS_SCHEMA, LakeTables.RETENTION_AUDIT);
@@ -107,7 +110,10 @@ public class RetentionJob implements LakeJob {
                 event, runId, table, dryRun, partitions, rows);
     }
 
-    private void writeAudit(SparkSession spark, TableRef target, List<Row> rows) {
+    private void writeAudit(
+            SparkSession spark,
+            TableRef target,
+            List<Row> rows) {
         if (rows.isEmpty()) {
             return;
         }

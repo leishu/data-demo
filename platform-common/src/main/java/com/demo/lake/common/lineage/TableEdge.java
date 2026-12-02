@@ -11,7 +11,10 @@ public final class TableEdge {
     /** 声明所在的转换 SQL 名，如 bronze_to_silver */
     private final String transform;
 
-    public TableEdge(String source, String target, String transform) {
+    public TableEdge(
+            String source,
+            String target,
+            String transform) {
         this.source = source;
         this.target = target;
         this.transform = transform;

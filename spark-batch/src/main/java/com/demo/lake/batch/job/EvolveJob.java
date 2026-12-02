@@ -28,7 +28,10 @@ public class EvolveJob implements LakeJob {
     }
 
     @Override
-    public void run(SparkSession spark, PlatformConfig platformConfig, Args args) {
+    public void run(
+            SparkSession spark,
+            PlatformConfig platformConfig,
+            Args args) {
         TableRef silver = TableRef.of(platformConfig, LakeTables.SILVER_ORDERS);
 
         List<String> columns = Arrays.asList(spark.table(silver.fqn()).columns());

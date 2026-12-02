@@ -230,7 +230,10 @@ class KubernetesJobExecutorTest {
         }
 
         @Override
-        public List<LogLine> since(String runId, long afterSeq, int limit) {
+        public List<LogLine> since(
+                String runId,
+                long afterSeq,
+                int limit) {
             return List.of();
         }
 

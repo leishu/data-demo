@@ -262,7 +262,12 @@ public class ApiAuthWebFilter implements WebFilter {
         return MessageDigest.isEqual(account.getBytes(StandardCharsets.UTF_8), other.getBytes(StandardCharsets.UTF_8));
     }
 
-    private Mono<Void> deny(ServerWebExchange exchange, HttpStatus status, String message, String hint, String reason) {
+    private Mono<Void> deny(
+            ServerWebExchange exchange,
+            HttpStatus status,
+            String message,
+            String hint,
+            String reason) {
         metrics.authDenied(reason);
         if (status == HttpStatus.UNAUTHORIZED && "missing-credentials".equals(reason)) {
             auditService.record("auth.denied", "anonymous",

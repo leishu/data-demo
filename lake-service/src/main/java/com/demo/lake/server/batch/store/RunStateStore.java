@@ -68,7 +68,11 @@ public interface RunStateStore {
      * @param maxQueued      QUEUED 深度上限；已满时返回 null
      * @return 新插入或幂等命中的 runId；队列已满返回 null
      */
-    default String submitQueued(BatchRun run, String owner, String idempotencyKey, int maxQueued) {
+    default String submitQueued(
+            BatchRun run,
+            String owner,
+            String idempotencyKey,
+            int maxQueued) {
         // 默认实现只给内存态测试替身用；JDBC 实现必须覆盖以保证跨实例原子性。
         if (idempotencyKey != null) {
             BatchRun existing = findByIdempotencyKey(idempotencyKey).orElse(null);

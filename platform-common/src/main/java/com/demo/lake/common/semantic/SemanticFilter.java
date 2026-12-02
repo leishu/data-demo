@@ -10,7 +10,10 @@ public final class SemanticFilter {
     private final String op;
     private final String value;
 
-    public SemanticFilter(String field, String op, String value) {
+    public SemanticFilter(
+            String field,
+            String op,
+            String value) {
         this.field = field;
         this.op = op;
         this.value = value;

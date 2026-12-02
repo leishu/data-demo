@@ -1,0 +1,15 @@
+<?xml version="1.0"?>
+<!DOCTYPE suppressions PUBLIC
+    "-//Checkstyle//DTD SuppressionFilter Configuration 1.2//EN"
+    "https://checkstyle.org/dtds/suppressions_1_2.dtd">
+
+<!--
+  方法签名格式门禁的存量豁免清单。
+
+  2026-12-02：74 处存量违规已按模块全部改完，本清单已清空
+  （platform-common 7 / spark-batch 13 / lake-service main 43 / lake-service test 11）。
+
+  原则：只豁免具体检查项，不整文件豁免。新增代码一律遵守 docs/CODING_STANDARDS.md「方法签名格式」，不许加进来。
+-->
+<suppressions>
+</suppressions>

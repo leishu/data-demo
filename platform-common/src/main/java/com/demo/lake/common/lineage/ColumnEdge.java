@@ -11,7 +11,11 @@ public final class ColumnEdge {
     private final String targetTable;
     private final String targetColumn;
 
-    public ColumnEdge(String sourceTable, String sourceColumn, String targetTable, String targetColumn) {
+    public ColumnEdge(
+            String sourceTable,
+            String sourceColumn,
+            String targetTable,
+            String targetColumn) {
         this.sourceTable = sourceTable;
         this.sourceColumn = sourceColumn;
         this.targetTable = targetTable;

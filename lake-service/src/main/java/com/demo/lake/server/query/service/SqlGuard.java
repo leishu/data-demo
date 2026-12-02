@@ -34,7 +34,10 @@ public final class SqlGuard {
         return requireReadOnly(rawSql, allowWrites, 0);
     }
 
-    private static String requireReadOnly(String rawSql, boolean allowWrites, int depth) {
+    private static String requireReadOnly(
+            String rawSql,
+            boolean allowWrites,
+            int depth) {
         if (rawSql == null || rawSql.isBlank()) {
             throw new InvalidQueryException("sql 不能为空");
         }

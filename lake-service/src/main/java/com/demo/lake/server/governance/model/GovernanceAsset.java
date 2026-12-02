@@ -45,7 +45,10 @@ public record GovernanceAsset(
 
         private static final long HOUR_MS = 3_600_000L;
 
-        public static Freshness of(long lastCommittedMs, int slaHours, long nowMs) {
+        public static Freshness of(
+                long lastCommittedMs,
+                int slaHours,
+                long nowMs) {
             if (lastCommittedMs <= 0) {
                 return new Freshness(UNKNOWN, null, null);
             }

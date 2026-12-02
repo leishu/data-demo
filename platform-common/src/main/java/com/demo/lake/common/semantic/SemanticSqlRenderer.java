@@ -109,7 +109,10 @@ public final class SemanticSqlRenderer {
         return sql.toString();
     }
 
-    private static String condition(SemanticFilter filter, Set<String> allowed, Dialect dialect) {
+    private static String condition(
+            SemanticFilter filter,
+            Set<String> allowed,
+            Dialect dialect) {
         if (filter == null || filter.getField() == null || !allowed.contains(filter.getField())) {
             throw new IllegalArgumentException("过滤字段不在指标维度白名单里: " +
                     (filter == null ? "null" : filter.getField()));

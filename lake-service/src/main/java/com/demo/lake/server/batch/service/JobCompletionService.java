@@ -23,7 +23,12 @@ public class JobCompletionService implements JobOutcomeListener {
     private final LakeMetrics metrics;
 
     @Override
-    public void completed(BatchRun run, BatchRunStatus status, Integer exitCode, long elapsedMs, String message) {
+    public void completed(
+            BatchRun run,
+            BatchRunStatus status,
+            Integer exitCode,
+            long elapsedMs,
+            String message) {
         // 先摘心跳：终态写库失败时也要让对账接管，而不是留下永久 RUNNING
         liveRuns.remove(run.id());
         BatchRun done = run.finished(status, exitCode, message, elapsedMs);

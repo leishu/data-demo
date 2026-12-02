@@ -104,7 +104,10 @@ final class LogTailCursor {
     }
 
     /** 从 start 开始按行切，deque 只留最后 maxLines 行；末尾未换行的半行留在 carry */
-    private void keepTailLines(byte[] chunk, int start, int maxLines) {
+    private void keepTailLines(
+            byte[] chunk,
+            int start,
+            int maxLines) {
         int lineStart = start;
         for (int i = start; i < chunk.length; i++) {
             if (chunk[i] != '\n') {

@@ -63,12 +63,20 @@ class JdbcLogStoreTest {
         try {
             Future<?> first = pool.submit(() -> {
                 start.await();
-                store.append("parallel-1", IntStream.range(0, 100).mapToObj(i -> "a" + i).toList());
+                store.append(
+                        "parallel-1",
+                        IntStream.range(0, 100)
+                                .mapToObj(index -> "a" + index)
+                                .toList());
                 return null;
             });
             Future<?> second = pool.submit(() -> {
                 start.await();
-                store.append("parallel-2", IntStream.range(0, 100).mapToObj(i -> "b" + i).toList());
+                store.append(
+                        "parallel-2",
+                        IntStream.range(0, 100)
+                                .mapToObj(index -> "b" + index)
+                                .toList());
                 return null;
             });
             start.countDown();

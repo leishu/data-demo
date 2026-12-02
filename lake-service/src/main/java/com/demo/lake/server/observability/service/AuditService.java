@@ -27,7 +27,10 @@ public class AuditService {
     private final AuditBuffer buffer;
 
     /** @return 事件 ID，用于把原文保险箱记录关联回这条审计事件 */
-    public String record(String event, String actor, Map<String, Object> fields) {
+    public String record(
+            String event,
+            String actor,
+            Map<String, Object> fields) {
         Instant recordedAt = Instant.now();
         String eventId = java.util.UUID.randomUUID().toString();
         Map<String, String> clean = new LinkedHashMap<>();

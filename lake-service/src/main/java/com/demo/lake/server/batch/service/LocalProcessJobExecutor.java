@@ -39,7 +39,10 @@ public class LocalProcessJobExecutor implements JobExecutor {
      */
     private record ActiveJob(Process process, BatchRun run, JobOutcomeListener listener,
                              long startedMs, AtomicBoolean completed) {
-        void complete(BatchRunStatus status, Integer exitCode, String message) {
+        void complete(
+                BatchRunStatus status,
+                Integer exitCode,
+                String message) {
             if (completed.compareAndSet(false, true)) {
                 listener.completed(run, status, exitCode, System.currentTimeMillis() - startedMs, message);
             }
@@ -115,7 +118,10 @@ public class LocalProcessJobExecutor implements JobExecutor {
     /** 每拍最多搬运的 64KB 块数：突发日志分几拍追完，但不能让等待线程卡在搬日志上 */
     private static final int MAX_CHUNKS_PER_FLUSH = 64;
 
-    private void flush(Path logFile, LogTailCursor cursor, String runId) {
+    private void flush(
+            Path logFile,
+            LogTailCursor cursor,
+            String runId) {
         if (logFile == null) {
             return;
         }

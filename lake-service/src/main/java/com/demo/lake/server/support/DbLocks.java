@@ -34,7 +34,9 @@ public final class DbLocks {
 
     /** 建表并补齐固定锁行；重复调用安全。 */
     public static void ensure(DataSource dataSource, String... names) {
-        try (Connection conn = dataSource.getConnection(); Statement stmt = conn.createStatement()) {
+        try (
+                Connection conn = dataSource.getConnection();
+                Statement stmt = conn.createStatement()) {
             stmt.execute(StateDbDdl.schemaBatch());
             stmt.execute(StateDbDdl.serverLocks());
             for (String name : names) {
@@ -69,7 +71,10 @@ public final class DbLocks {
     }
 
     /** 带等待上限的加锁：先设事务级超时，再拿主题锁行。 */
-    public static void lockWithTimeout(Connection conn, String name, long lockTimeoutMs) throws SQLException {
+    public static void lockWithTimeout(
+            Connection conn,
+            String name,
+            long lockTimeoutMs) throws SQLException {
         setLockTimeout(conn, lockTimeoutMs);
         lock(conn, name);
     }

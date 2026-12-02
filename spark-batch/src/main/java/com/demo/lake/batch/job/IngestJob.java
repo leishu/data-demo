@@ -81,7 +81,10 @@ public class IngestJob implements LakeJob {
     }
 
     @Override
-    public void run(SparkSession spark, PlatformConfig platformConfig, Args args) throws Exception {
+    public void run(
+            SparkSession spark,
+            PlatformConfig platformConfig,
+            Args args) throws Exception {
         int days = args.getInt("days", 7);
         int perDay = args.getInt("orders-per-day", 2000);
         String runId = RunIds.resolve(args);
@@ -122,7 +125,10 @@ public class IngestJob implements LakeJob {
      * 老仓库升级：run_id 是后加的列，旧表先 ADD COLUMNS 补上（纯元数据变更），
      * 再加列前写入的历史行没有 run_id，按「旧数据删除」清掉，保证表里每行都能追到批次。
      */
-    private void prepareBronze(SparkSession spark, PlatformConfig platformConfig, TableRef bronze) {
+    private void prepareBronze(
+            SparkSession spark,
+            PlatformConfig platformConfig,
+            TableRef bronze) {
         if (!spark.catalog().tableExists(bronze.fqn())) {
             return; // 表还没建：init 会按最新 DDL 建好，这里不越权
         }
@@ -138,7 +144,10 @@ public class IngestJob implements LakeJob {
     }
 
     /** 生成单天落地数据（含重复与迟到记录）；同一天重跑必须得到同一份数据 */
-    private Dataset<Row> buildDay(SparkSession spark, LocalDate dt, int rows) {
+    private Dataset<Row> buildDay(
+            SparkSession spark,
+            LocalDate dt,
+            int rows) {
         // 种子按业务日期取，保证不同天分布不同、同一天（哪怕隔天重跑）可复现
         int seed = 100 + (int) (Math.floorMod(dt.toEpochDay(), 100_000L) * 10);
         Dataset<Row> base = spark.range(rows).selectExpr(

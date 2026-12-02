@@ -179,9 +179,13 @@ class BatchWatcherTest {
                 .collectList().block(Duration.ofSeconds(5));
 
         assertNotNull(events, "终态流应在 5s 内结束");
-        assertTrue(events.stream().anyMatch(e -> e instanceof BatchEvent.Status), "应发出状态事件");
+        assertTrue(
+                events.stream().anyMatch(e -> e instanceof BatchEvent.Status),
+                "应发出状态事件");
         assertTrue(events.stream().anyMatch(e -> e instanceof BatchEvent.Log log
                 && log.lines().contains("last-line")), "应发出日志事件");
-        assertTrue(events.stream().anyMatch(e -> e instanceof BatchEvent.End), "应发出 End 并结束");
+        assertTrue(
+                events.stream().anyMatch(e -> e instanceof BatchEvent.End),
+                "应发出 End 并结束");
     }
 }

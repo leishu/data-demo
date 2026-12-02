@@ -242,7 +242,10 @@ public class LakeProperties {
             public Account() {
             }
 
-            public Account(String username, String password, List<String> roles) {
+            public Account(
+                    String username,
+                    String password,
+                    List<String> roles) {
                 this.username = username;
                 this.password = password;
                 this.roles = roles;

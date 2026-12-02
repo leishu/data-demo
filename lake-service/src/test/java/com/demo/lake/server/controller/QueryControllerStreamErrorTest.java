@@ -30,7 +30,10 @@ class QueryControllerStreamErrorTest {
     private static QueryController controller(Flux<QueryEvent> events) {
         QueryService queryService = new QueryService(null, null, null, null, null, null) {
             @Override
-            public Flux<QueryEvent> streamQueryWithQuota(String client, String sql, Integer maxRows) {
+            public Flux<QueryEvent> streamQueryWithQuota(
+                    String client,
+                    String sql,
+                    Integer maxRows) {
                 return events;
             }
         };

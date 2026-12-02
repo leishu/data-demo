@@ -85,7 +85,10 @@ public class QueryService {
      * <p>配额只罩用户请求；{@code BatchHistoryService} / {@code GovernanceService} 这类内部调用
      * 直接用 {@link #executeQuiet} / {@link #listTables}，不占用户额度。</p>
      */
-    public Mono<QueryResult> queryWithQuota(String client, String sql, Integer maxRows) {
+    public Mono<QueryResult> queryWithQuota(
+            String client,
+            String sql,
+            Integer maxRows) {
         return Mono.usingWhen(quotas.acquire(client), permit -> query(sql, maxRows), quotas::release);
     }
 
@@ -107,7 +110,10 @@ public class QueryService {
     }
 
     /** 带绑定参数的轮询版本：值走 {@code ?}，不拼进 SQL 字符串。 */
-    public QueryResult executeQuiet(String sql, Integer maxRows, Object... params) {
+    public QueryResult executeQuiet(
+            String sql,
+            Integer maxRows,
+            Object... params) {
         return executeInternal(sql, maxRows, true, params);
     }
 
@@ -122,11 +128,18 @@ public class QueryService {
     }
 
     /** 带绑定参数的版本：Trino JDBC 会把 {@code ?} 转成 PREPARE/EXECUTE USING 在服务端绑定。 */
-    QueryResult execute(String sql, Integer maxRows, Object... params) {
+    QueryResult execute(
+            String sql,
+            Integer maxRows,
+            Object... params) {
         return executeInternal(sql, maxRows, false, params);
     }
 
-    private QueryResult executeInternal(String sql, Integer maxRows, boolean quiet, Object[] params) {
+    private QueryResult executeInternal(
+            String sql,
+            Integer maxRows,
+            boolean quiet,
+            Object[] params) {
         String safeSql = SqlGuard.requireReadOnly(sql, properties.getQuery().isAllowWrites());
         int cap = properties.getQuery().getMaxRows();
         int limit = (maxRows == null || maxRows <= 0) ? cap : Math.min(maxRows, cap);
@@ -160,7 +173,12 @@ public class QueryService {
         }
     }
 
-    private QueryResult read(ResultSet rs, int limit, long start, String safeSql, boolean quiet) throws SQLException {
+    private QueryResult read(
+            ResultSet rs,
+            int limit,
+            long start,
+            String safeSql,
+            boolean quiet) throws SQLException {
         List<Column> columns = readColumns(rs);
         int columnCount = columns.size();
 
@@ -303,7 +321,10 @@ public class QueryService {
     }
 
     /** SSE 版本的用户查询：与 {@link #queryWithQuota} 共用同一套配额。 */
-    public Flux<QueryEvent> streamQueryWithQuota(String client, String sql, Integer maxRows) {
+    public Flux<QueryEvent> streamQueryWithQuota(
+            String client,
+            String sql,
+            Integer maxRows) {
         return Flux.usingWhen(quotas.acquire(client), permit -> streamQuery(sql, maxRows), quotas::release);
     }
 
@@ -352,7 +373,10 @@ public class QueryService {
     }
 
     /** 按调用方角色选目标：分析角色读 *_masked，审计角色读基础表，其余读 *_restricted。 */
-    Mono<QueryResult> sample(String table, int limit, MaskingCatalog.Access access) {
+    Mono<QueryResult> sample(
+            String table,
+            int limit,
+            MaskingCatalog.Access access) {
         return Mono.fromCallable(() -> {
             int cappedLimit = Math.max(1, Math.min(limit, properties.getQuery().getMaxRows()));
             String sql = sampleSql(catalog(), database(), table, cappedLimit, access);

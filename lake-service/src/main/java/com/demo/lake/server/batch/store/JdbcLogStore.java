@@ -105,7 +105,10 @@ public class JdbcLogStore implements LogStore {
     }
 
     @Override
-    public List<LogLine> since(String runId, long afterSeq, int limit) {
+    public List<LogLine> since(
+            String runId,
+            long afterSeq,
+            int limit) {
         try {
             return jdbc.query(SINCE_LINES,
                     (rs, n) -> new LogLine(rs.getLong("seq"), rs.getString("line")),

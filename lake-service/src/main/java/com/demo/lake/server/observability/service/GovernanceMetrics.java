@@ -146,7 +146,10 @@ public class GovernanceMetrics {
         }
     }
 
-    private AtomicLong gauge(String name, Tags tags, Map<Tags, AtomicLong> values) {
+    private AtomicLong gauge(
+            String name,
+            Tags tags,
+            Map<Tags, AtomicLong> values) {
         return values.computeIfAbsent(tags, t -> {
             AtomicLong value = new AtomicLong();
             registry.gauge(name, t, value, AtomicLong::get);

@@ -103,17 +103,27 @@ public class QueryController {
      * 客户端中途断开（浏览器关页 / abort）也要留痕，否则长查询取消在审计里查不到。
      * cancel 信号跑在事件循环上，审计的 DB / 文件写必须卸到 blocking。
      */
-    private void auditCancelled(String actor, String ip, String sql) {
+    private void auditCancelled(
+            String actor,
+            String ip,
+            String sql) {
         Mono.fromRunnable(() -> {
                     metrics.queryExecuted(false, 0, 0);
                     auditQuery(actor, ip, sql, "cancelled", 0);
                 })
                 .subscribeOn(blocking)
-                .subscribe(ignored -> { }, e -> log.warn("记录查询取消失败: {}", e.getMessage()));
+                .subscribe(
+                        ignored -> { },
+                        e -> log.warn("记录查询取消失败: {}", e.getMessage()));
     }
 
     /** 审计日志只留指纹；原文（脱敏+加密）按需写进独立保险箱 */
-    private void auditQuery(String actor, String ip, String sql, String outcome, int rows) {
+    private void auditQuery(
+            String actor,
+            String ip,
+            String sql,
+            String outcome,
+            int rows) {
         String eventId = auditService.record("query.execute", actor, Map.of(
                 "sql_fp", AuditService.fingerprint(sql),
                 "sql_len", String.valueOf(sql == null ? 0 : sql.length()),

@@ -24,7 +24,10 @@ public final class SqlParams {
      * 把脚本预处理成可直接执行的语句列表（供 lake-adhoc 复用，避免多起一次 JVM）：
      * 复用 {@link SqlScript#split(String)} 精确切句，替换 {@code ${var}}，缺参语句整条跳过。
      */
-    public static List<String> prepare(String script, Map<String, String> params, boolean explain) {
+    public static List<String> prepare(
+            String script,
+            Map<String, String> params,
+            boolean explain) {
         List<String> statements = new ArrayList<>();
         int skipped = 0;
         for (String stmt : SqlScript.split(script)) {

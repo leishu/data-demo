@@ -25,7 +25,10 @@ public class InitJob implements LakeJob {
     }
 
     @Override
-    public void run(SparkSession spark, PlatformConfig platformConfig, Args args) {
+    public void run(
+            SparkSession spark,
+            PlatformConfig platformConfig,
+            Args args) {
         System.out.println("[init] catalog=" + platformConfig.catalogName() + " database=" + platformConfig.database()
                 + " warehouse=" + platformConfig.warehouse());
 

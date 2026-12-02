@@ -140,7 +140,12 @@ public class IcebergTableMetrics {
     }
 
     /** 包内可见，单测用：把一次采集结果写进 gauge 与快照表 */
-    void update(String table, long files, double avgSizeBytes, long totalSizeBytes, long snapshots) {
+    void update(
+            String table,
+            long files,
+            double avgSizeBytes,
+            long totalSizeBytes,
+            long snapshots) {
         update(table, files, avgSizeBytes, totalSizeBytes, snapshots, 0);
     }
 
@@ -164,19 +169,32 @@ public class IcebergTableMetrics {
     }
 
     /** 元数据表要带 $ 且整个表名要加双引号，见 README 的 Trino 注意事项 */
-    static String metadataTable(String catalog, String schema, String table, String metadata) {
+    static String metadataTable(
+            String catalog,
+            String schema,
+            String table,
+            String metadata) {
         return String.format(METADATA_TABLE, catalog, schema, table, metadata);
     }
 
-    static String filesSql(String catalog, String schema, String table) {
+    static String filesSql(
+            String catalog,
+            String schema,
+            String table) {
         return String.format(FILES_SQL, metadataTable(catalog, schema, table, "files"));
     }
 
-    static String snapshotsSql(String catalog, String schema, String table) {
+    static String snapshotsSql(
+            String catalog,
+            String schema,
+            String table) {
         return String.format(SNAPSHOTS_SQL, metadataTable(catalog, schema, table, "snapshots"));
     }
 
-    static String lastCommitSql(String catalog, String schema, String table) {
+    static String lastCommitSql(
+            String catalog,
+            String schema,
+            String table) {
         return String.format(LAST_COMMIT_SQL, metadataTable(catalog, schema, table, "snapshots"));
     }
 
@@ -197,7 +215,12 @@ public class IcebergTableMetrics {
             registry.gauge("lake.iceberg.last_committed_epoch_ms", tags, lastCommitted, AtomicLong::get);
         }
 
-        void set(long fileCount, double avgSize, long totalSize, long snapshotCount, long lastCommittedMs) {
+        void set(
+                long fileCount,
+                double avgSize,
+                long totalSize,
+                long snapshotCount,
+                long lastCommittedMs) {
             files.set(fileCount);
             avg.set(avgSize);
             total.set(totalSize);

@@ -309,10 +309,14 @@
     </pluginManagement>
 
     <!--
-      命名门禁只检查命名（大小写、缩写黑名单、连续大写），不碰格式：
-      规则表 config/checkstyle/naming.xml，角色后缀表 docs/NAMING.md，
-      存量豁免 config/checkstyle/naming-suppressions.xml（改到豁免文件时要顺手删掉对应条目）。
-      validate 阶段执行，任何新代码里的坏名字都会让构建失败。
+      两道门禁都在 validate 阶段执行，失败即停；新代码里的坏名字/坏格式都会让构建失败。
+      命名门禁：只检查命名（大小写、缩写黑名单、连续大写），不碰格式。
+        规则表 config/checkstyle/naming.xml，角色后缀表 docs/NAMING.md，
+        存量豁免 config/checkstyle/naming-suppressions.xml。
+      格式门禁：当前检查「方法参数 >=3 换行」与「一行一条语句 / try-with-resources 每资源一行」。
+        规则表 config/checkstyle/formatting.xml，说明见 docs/CODING_STANDARDS.md，
+        存量已清完，豁免清单 config/checkstyle/formatting-suppressions.xml 为空。
+      改到豁免文件时顺手删掉对应条目。
     -->
     <plugins>
       <plugin>
@@ -331,6 +335,23 @@
             <id>check-naming</id>
             <phase>validate</phase>
             <goals><goal>check</goal></goals>
+          </execution>
+          <!--
+            格式门禁：与命名门禁分开跑，规则表 config/checkstyle/formatting.xml。
+            必须指定独立 outputFile，否则两次 check 抢同一个 checkstyle-result.xml。
+          -->
+          <execution>
+            <id>check-format</id>
+            <phase>validate</phase>
+            <goals><goal>check</goal></goals>
+            <configuration>
+              <configLocation>${maven.multiModuleProjectDirectory}/config/checkstyle/formatting.xml</configLocation>
+              <propertyExpansion>config_loc=${maven.multiModuleProjectDirectory}/config/checkstyle</propertyExpansion>
+              <includeTestSourceDirectory>true</includeTestSourceDirectory>
+              <consoleOutput>true</consoleOutput>
+              <failOnViolation>true</failOnViolation>
+              <outputFile>${project.build.directory}/checkstyle-format-result.xml</outputFile>
+            </configuration>
           </execution>
         </executions>
         <dependencies>

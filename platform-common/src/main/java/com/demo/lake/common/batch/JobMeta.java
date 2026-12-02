@@ -19,12 +19,18 @@ public record JobMeta(String name, String title, String desc, String group,
     public static final String OTHER = "补充项";
 
     /** 主链路上的一步：卡片平铺，点一下就提交 */
-    public static JobMeta pipeline(String name, String title, String desc) {
+    public static JobMeta pipeline(
+            String name,
+            String title,
+            String desc) {
         return new JobMeta(name, title, desc, PIPELINE, false, false);
     }
 
     /** 补充项：与主链路分开展示 */
-    public static JobMeta other(String name, String title, String desc) {
+    public static JobMeta other(
+            String name,
+            String title,
+            String desc) {
         return new JobMeta(name, title, desc, OTHER, false, false);
     }
 

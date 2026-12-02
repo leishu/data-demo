@@ -32,11 +32,18 @@ class QueryQuotaServiceTest {
 
     private JdbcDataSource ds;
 
-    private QueryQuotaService service(int concurrent, int perMinute, int timeoutMs) {
+    private QueryQuotaService service(
+            int concurrent,
+            int perMinute,
+            int timeoutMs) {
         return service(concurrent, perMinute, timeoutMs, 300);
     }
 
-    private QueryQuotaService service(int concurrent, int perMinute, int timeoutMs, int pollMs) {
+    private QueryQuotaService service(
+            int concurrent,
+            int perMinute,
+            int timeoutMs,
+            int pollMs) {
         LakeProperties properties = new LakeProperties();
         properties.getQuery().setMaxConcurrentQueries(concurrent);
         properties.getQuery().setMaxQueriesPerMinute(perMinute);
@@ -81,7 +88,9 @@ class QueryQuotaServiceTest {
         assertEquals(1, counterSum());
 
         // 等价于等到租约 TTL：把过期时间拨到过去，下一次 acquire 会顺手回收
-        try (Connection conn = ds.getConnection(); Statement stmt = conn.createStatement()) {
+        try (
+                Connection conn = ds.getConnection();
+                Statement stmt = conn.createStatement()) {
             stmt.executeUpdate("UPDATE lake_batch.query_leases SET expires_ms = 0");
         }
         QueryQuotaService.Permit reclaimed = quotas.acquire("waiter").block();
@@ -113,7 +122,9 @@ class QueryQuotaServiceTest {
         assertThrows(QueryQuotaExceededException.class, () -> quotas.acquire("bucket-user").block());
         assertEquals(1, windowRows("bucket-user"), "同一秒内的请求只占一行桶计数");
 
-        try (Connection conn = ds.getConnection(); Statement stmt = conn.createStatement()) {
+        try (
+                Connection conn = ds.getConnection();
+                Statement stmt = conn.createStatement()) {
             stmt.executeUpdate("UPDATE lake_batch.query_windows SET bucket_ms=bucket_ms-120000");
         }
         assertDoesNotThrow(() -> quotas.acquire("bucket-user").block());
@@ -162,7 +173,9 @@ class QueryQuotaServiceTest {
         AtomicReference<QueryQuotaService.Permit> got = new AtomicReference<>();
         AtomicReference<Throwable> err = new AtomicReference<>();
         // Schedulers.immediate()：tryOnce + 登记等待者在 subscribe 调用内同步完成
-        quotas.acquire("b").doOnSuccess(got::set).subscribe(v -> {}, err::set);
+        quotas.acquire("b").doOnSuccess(got::set).subscribe(
+                v -> { },
+                err::set);
         assertEquals(1, quotas.pendingWaiters());
 
         held.close();   // 归还名额（H2 不发通知）
@@ -175,8 +188,10 @@ class QueryQuotaServiceTest {
     }
 
     private long counterSum() throws SQLException {
-        try (Connection conn = ds.getConnection(); Statement stmt = conn.createStatement();
-             ResultSet rs = stmt.executeQuery("SELECT COALESCE(SUM(used),0) FROM lake_batch.query_counters")) {
+        try (
+                Connection conn = ds.getConnection();
+                Statement stmt = conn.createStatement();
+                ResultSet rs = stmt.executeQuery("SELECT COALESCE(SUM(used),0) FROM lake_batch.query_counters")) {
             rs.next();
             return rs.getLong(1);
         }

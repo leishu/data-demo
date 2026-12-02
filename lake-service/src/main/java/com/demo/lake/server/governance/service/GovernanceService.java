@@ -79,7 +79,10 @@ public class GovernanceService {
                 Freshness.of(committed, def.getFreshnessSlaHours(), nowMs));
     }
 
-    private static GovernanceAsset unregistered(TableInfo info, TableSnapshot snapshot, long nowMs) {
+    private static GovernanceAsset unregistered(
+            TableInfo info,
+            TableSnapshot snapshot,
+            long nowMs) {
         long committed = snapshot == null ? 0 : snapshot.lastCommittedMs();
         return new GovernanceAsset(
                 info.table(), info.schema(), info.type(), true, false,

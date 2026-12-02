@@ -70,7 +70,9 @@ class JdbcRunStateStoreTest {
         store.insert(running("other", Instant.now().minusSeconds(600)), "svc-b");
 
         // 模拟心跳停了 10 分钟（insert 默认写的是当前时间）
-        try (Connection c = open(); Statement s = c.createStatement()) {
+        try (
+                Connection c = open();
+                Statement s = c.createStatement()) {
             s.executeUpdate("UPDATE lake_batch.batch_runs SET heartbeat_ms="
                     + (System.currentTimeMillis() - 600_000));
         }
@@ -78,8 +80,10 @@ class JdbcRunStateStoreTest {
 
         store.heartbeat("own", Instant.now());
         assertEquals(1, store.staleRunning(Instant.now().minusSeconds(120)).size());
-        try (Connection c = open(); Statement s = c.createStatement();
-             ResultSet rs = s.executeQuery("SELECT heartbeat_ms FROM lake_batch.batch_runs WHERE run_id='own'")) {
+        try (
+                Connection c = open();
+                Statement s = c.createStatement();
+                ResultSet rs = s.executeQuery("SELECT heartbeat_ms FROM lake_batch.batch_runs WHERE run_id='own'")) {
             assertTrue(rs.next());
             assertTrue(rs.getLong(1) > System.currentTimeMillis() - 10_000);
         }
@@ -93,7 +97,9 @@ class JdbcRunStateStoreTest {
     void 批量心跳一次刷新多个活跃run() throws Exception {
         store.insert(running("bulk-1", Instant.now().minusSeconds(600)), "svc-a");
         store.insert(running("bulk-2", Instant.now().minusSeconds(600)), "svc-a");
-        try (Connection c = open(); Statement s = c.createStatement()) {
+        try (
+                Connection c = open();
+                Statement s = c.createStatement()) {
             s.executeUpdate("UPDATE lake_batch.batch_runs SET heartbeat_ms=0");
         }
         assertEquals(2, store.staleRunning(Instant.now().minusSeconds(120)).size());
@@ -239,9 +245,10 @@ class JdbcRunStateStoreTest {
     }
 
     private long runningCounter() throws Exception {
-        try (Connection conn = open(); Statement stmt = conn.createStatement();
-             ResultSet rs = stmt.executeQuery(
-                     "SELECT used FROM lake_batch.batch_counters WHERE name='running'")) {
+        try (
+                Connection conn = open();
+                Statement stmt = conn.createStatement();
+                ResultSet rs = stmt.executeQuery("SELECT used FROM lake_batch.batch_counters WHERE name='running'")) {
             rs.next();
             return rs.getLong(1);
         }

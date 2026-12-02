@@ -98,7 +98,11 @@ public class AuditTextStore {
     }
 
     /** 审计事件落库后调用，eventId 用来把原文和普通审计事件关联起来 */
-    public void save(String eventId, String actor, String clientIp, String sql) {
+    public void save(
+            String eventId,
+            String actor,
+            String clientIp,
+            String sql) {
         if (!enabled() || eventId == null || !EVENT_ID.matcher(eventId).matches()) {
             return;
         }
@@ -207,14 +211,22 @@ public class AuditTextStore {
         return new SecretKeySpec(raw, "AES");
     }
 
-    private static byte[] seal(byte[] text, String eventId, byte[] nonce, SecretKeySpec key) throws Exception {
+    private static byte[] seal(
+            byte[] text,
+            String eventId,
+            byte[] nonce,
+            SecretKeySpec key) throws Exception {
         Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
         cipher.init(Cipher.ENCRYPT_MODE, key, new GCMParameterSpec(128, nonce));
         cipher.updateAAD(eventId.getBytes(StandardCharsets.UTF_8));
         return cipher.doFinal(text);
     }
 
-    private static byte[] open(byte[] payload, String eventId, byte[] nonce, SecretKeySpec key) throws Exception {
+    private static byte[] open(
+            byte[] payload,
+            String eventId,
+            byte[] nonce,
+            SecretKeySpec key) throws Exception {
         Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
         cipher.init(Cipher.DECRYPT_MODE, key, new GCMParameterSpec(128, nonce));
         cipher.updateAAD(eventId.getBytes(StandardCharsets.UTF_8));
