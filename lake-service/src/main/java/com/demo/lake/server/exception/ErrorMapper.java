@@ -12,8 +12,8 @@ import org.springframework.web.server.ServerWebInputException;
 /**
  * 异常 → (HTTP 状态, 文案, 提示) 的统一映射。
  *
- * <p>为什么单独抽出来：JSON 接口交给 {@link ApiExceptionHandler}，而 SSE 接口用不了它——
- * 响应头在第一个事件发出时就已经是 200，流里的错误只能自己翻成一条 error 事件。</p>
+ * <p>为什么单独抽出来：JSON 接口交给 {@link ApiExceptionHandler}；SSE 接口在第一个事件发出前
+ * 仍可走统一异常处理返回真实状态码，但响应头一旦提交就是 200，之后的错误只能自己翻成一条 error 事件。</p>
  */
 public final class ErrorMapper {
 

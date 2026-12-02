@@ -22,6 +22,7 @@ import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import io.swagger.v3.oas.annotations.responses.ApiResponses;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.MediaType;
 import org.springframework.http.codec.ServerSentEvent;
 import org.springframework.http.server.reactive.ServerHttpRequest;
@@ -34,16 +35,19 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
+import reactor.core.scheduler.Scheduler;
 
 import java.security.Principal;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /** 即席查询接口：/api/query 为主，另附表清单、采样、配置回显；/api/query/stream 是 SSE 版本 */
 @RestController
 @RequestMapping("/api")
 @RequiredArgsConstructor
+@Slf4j
 @Tag(name = "即席查询", description = "Trino SQL 查询（同步 / SSE）、表清单与采样。需要 QUERY 角色")
 public class QueryController {
 
@@ -53,6 +57,7 @@ public class QueryController {
     private final LakeMetrics metrics;
     private final PlatformConfig platformConfig;
     private final LakeProperties properties;
+    private final Scheduler blocking;
 
     public record QueryRequest(
             @Schema(description = "SQL 文本；只读白名单：select / with / show / describe / explain，必须单条语句",
@@ -74,15 +79,37 @@ public class QueryController {
         // 配额只罩用户发起的查询：内部读运行历史走 QueryService，不占名额
         String actor = ClientIdentity.actor(principal);
         String ip = ClientIdentity.clientIp(http);
+        // 有终态（成功/失败）后框架还可能 cancel 一次做收尾，别把它当成客户端主动断开再记一条
+        AtomicBoolean settled = new AtomicBoolean();
         return queryService.queryWithQuota(actor, request.sql(), request.maxRows())
                 .doOnSuccess(result -> {
+                    settled.set(true);
                     metrics.queryExecuted(true, result.elapsedMs(), result.rows().size());
                     auditQuery(actor, ip, request.sql(), "success", result.rows().size());
                 })
                 .doOnError(e -> {
+                    settled.set(true);
                     metrics.queryExecuted(false, 0, 0);
                     auditQuery(actor, ip, request.sql(), "error", 0);
+                })
+                .doOnCancel(() -> {
+                    if (!settled.get()) {
+                        auditCancelled(actor, ip, request.sql());
+                    }
                 });
+    }
+
+    /**
+     * 客户端中途断开（浏览器关页 / abort）也要留痕，否则长查询取消在审计里查不到。
+     * cancel 信号跑在事件循环上，审计的 DB / 文件写必须卸到 blocking。
+     */
+    private void auditCancelled(String actor, String ip, String sql) {
+        Mono.fromRunnable(() -> {
+                    metrics.queryExecuted(false, 0, 0);
+                    auditQuery(actor, ip, sql, "cancelled", 0);
+                })
+                .subscribeOn(blocking)
+                .subscribe(ignored -> { }, e -> log.warn("记录查询取消失败: {}", e.getMessage()));
     }
 
     /** 审计日志只留指纹；原文（脱敏+加密）按需写进独立保险箱 */
@@ -100,9 +127,13 @@ public class QueryController {
      *
      * <p>用 POST 而不是 GET（EventSource 只支持 GET）：SQL 放 query string 会被访问日志完整记下来，
      * 也容易被 URL 长度限制卡住；前端用 fetch + ReadableStream 解帧，代价只是几十行解析代码。</p>
+     *
+     * <p>第一个事件发出前失败（配额 429 / SQL 不合法 400 / Trino 503）直接返回对应 HTTP 状态码，
+     * 与同步接口一致；已经发过事件后响应已提交，只能降级成一条 error 事件。</p>
      */
     @Operation(summary = "流式执行 SQL（SSE）", description = """
-            同一条 SQL 的流式版本，事件依次是 meta → rows(多批) → done；失败发 error 事件。
+            同一条 SQL 的流式版本，事件依次是 meta → rows(多批) → done。
+            第一个事件发出前失败返回真实 HTTP 状态码（429/400/503）；已经发过事件后失败发 error 事件。
             用 POST 是为了把 SQL 放在 body 而不是 URL（避免访问日志记录原文和长度限制），
             前端需 fetch + ReadableStream 解帧，EventSource 不适用。
             """)
@@ -112,10 +143,18 @@ public class QueryController {
                                                          @Parameter(hidden = true) ServerHttpRequest http) {
         String actor = ClientIdentity.actor(principal);
         String ip = ClientIdentity.clientIp(http);
+        // 已经发出过事件后响应就提交了，只能降级成 error 事件；
+        // 一个事件都没发时（配额 429、SQL 不合法、Trino 503）让统一异常处理返回真正的状态码
+        AtomicBoolean started = new AtomicBoolean();
+        // 有终态（done/error）后框架还可能 cancel 一次做收尾，别重复记成 cancelled
+        AtomicBoolean settled = new AtomicBoolean();
         return queryService.streamQueryWithQuota(actor, request.sql(), request.maxRows())
                 .map(ev -> ServerSentEvent.builder(ev).event(ev.type()).build())
+                .doOnNext(sse -> started.set(true))
                 .onErrorResume(e -> {
-                    // 流已经开始了就发不了状态码，只能自己翻成一条 error 事件
+                    if (!started.get()) {
+                        return Flux.error(e);
+                    }
                     ErrorMapper.Mapped mapped = ErrorMapper.map(e);
                     return Flux.just(ServerSentEvent.<QueryEvent>builder(
                                     new QueryEvent.Error(mapped.status().value(), mapped.message(), mapped.hint()))
@@ -124,11 +163,25 @@ public class QueryController {
                 })
                 .doOnNext(sse -> {
                     if (sse.data() instanceof QueryEvent.Done done) {
+                        settled.set(true);
                         metrics.queryExecuted(true, done.elapsedMs(), done.rowCount());
                         auditQuery(actor, ip, request.sql(), "success", done.rowCount());
                     } else if (sse.data() instanceof QueryEvent.Error) {
+                        settled.set(true);
                         metrics.queryExecuted(false, 0, 0);
                         auditQuery(actor, ip, request.sql(), "error", 0);
+                    }
+                })
+                // 还没发过事件就失败（配额 429 / SQL 不合法 / Trino 503）：没有 error 事件可挂，
+                // 在这里补审计，行为与同步 /api/query 一致
+                .doOnError(e -> {
+                    settled.set(true);
+                    metrics.queryExecuted(false, 0, 0);
+                    auditQuery(actor, ip, request.sql(), "error", 0);
+                })
+                .doOnCancel(() -> {
+                    if (!settled.get()) {
+                        auditCancelled(actor, ip, request.sql());
                     }
                 });
     }

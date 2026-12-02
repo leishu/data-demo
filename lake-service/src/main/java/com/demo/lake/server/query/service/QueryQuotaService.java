@@ -36,6 +36,7 @@ import java.util.Queue;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * 查询配额：全局并发上限 + 单账号 60 秒滑动窗口，状态放在 Postgres。
@@ -123,6 +124,8 @@ class QueryQuotaService {
 
     /** 本地等待队列：一次通知按空位数唤醒队首若干个，避免惊群 */
     private final Queue<Waiter> waiters = new ConcurrentLinkedQueue<>();
+    /** 每收到一次 LISTEN 通知就自增：用来发现「通知早于等待者入队」的丢失窗口 */
+    private final AtomicLong notificationSeq = new AtomicLong();
     /** LISTEN 连接当前可用；不可用时 acquire 自动退回低频轮询 */
     private volatile boolean listening;
     private volatile boolean postgres;
@@ -242,6 +245,7 @@ class QueryQuotaService {
                         // 没有才等到超时；比「SELECT 1 + sleep」少一次 SQL，通知到达时也不必再等满一个周期
                         for (PGNotification notification : pg.getNotifications((int) LISTEN_WAIT_MS)) {
                             if (NOTIFY_CHANNEL.equals(notification.getName())) {
+                                notificationSeq.incrementAndGet();
                                 wakeUpTo(freeSlots());
                             }
                         }
@@ -308,9 +312,22 @@ class QueryQuotaService {
 
     /** 登记一个等待者；Mono 被取消（客户端断开）时 doFinally 自动出队 */
     Mono<Object> registerWaiter() {
+        return registerWaiter(notificationSeq.get());
+    }
+
+    /**
+     * 登记等待者，并处理「通知早于入队」的丢失窗口：
+     * 如果在本轮尝试开始之后已经收到过通知，说明那次唤醒没找到我们，直接返回让调用方立刻重试，
+     * 不用干等到 deadline（默认 3s）再报 429。
+     */
+    Mono<Object> registerWaiter(long observedSeq) {
         return Mono.defer(() -> {
             Waiter waiter = new Waiter();
             waiters.add(waiter);
+            if (notificationSeq.get() != observedSeq) {
+                waiters.remove(waiter);
+                return Mono.just(WAKE);
+            }
             return waiter.signal.then(Mono.just(WAKE))
                     .doFinally(sig -> waiters.remove(waiter));
         });
@@ -331,45 +348,54 @@ class QueryQuotaService {
         int maxRate = Math.max(1, properties.getQuery().getMaxQueriesPerMinute());
         int maxConcurrent = Math.max(1, properties.getQuery().getMaxConcurrentQueries());
         long leaseMs = Math.max(1, properties.getQuery().getTimeoutSeconds()) * 1000L + LEASE_SLACK_MS;
-        String permitId = UUID.randomUUID().toString();
         long lockTimeoutMs = Math.max(1, properties.getQuery().getAcquireTimeoutMs());
-        long deadline = System.currentTimeMillis() + lockTimeoutMs;
 
-        return Mono.defer(() -> Mono.fromCallable(
-                        () -> new Attempt(tryOnce(key, maxRate, maxConcurrent, permitId, leaseMs, lockTimeoutMs)))
-                        .subscribeOn(blocking))
-                .flatMap(attempt -> {
-                    String reason = attempt.reason();
-                    if (reason == null) {
-                        return Mono.just(new Permit(this, permitId));
-                    }
-                    if ("rate-limit".equals(reason)) {
-                        metrics.quotaRejected("rate-limit");
-                        return Mono.error(new QueryQuotaExceededException(
-                                "查询太频繁：每分钟最多 " + maxRate + " 次，请稍后再试"));
-                    }
-                    return Mono.error(SlotBusy.INSTANCE);
-                })
-                .retryWhen(Retry.withThrowable(errors -> errors.concatMap(failure -> {
-                    if (!(failure instanceof SlotBusy)) {
-                        return Mono.error(failure); // rate-limit 等错误立即透传
-                    }
-                    long remaining = deadline - System.currentTimeMillis();
-                    if (remaining <= 0) {
-                        metrics.quotaRejected("concurrency");
-                        return Mono.error(concurrencyExceeded(maxConcurrent));
-                    }
+        // deadline / permitId 必须在订阅时生成：Mono 可能先组装、后订阅，
+        // 在组装时算 deadline 会让等待窗口被提前消耗，permitId 也可能被多个订阅共用
+        return Mono.defer(() -> {
+            long deadline = System.currentTimeMillis() + lockTimeoutMs;
+            String permitId = UUID.randomUUID().toString();
+            return Mono.defer(() -> {
+                        // 先记下通知序号：本次尝试期间若有人归还名额，序号会变，
+                        // 等待者入队时就能发现那次通知已经错过，立刻重试而不是干等 deadline
+                        long observedSeq = notificationSeq.get();
+                        return Mono.fromCallable(
+                                        () -> new Attempt(tryOnce(key, maxRate, maxConcurrent, permitId, leaseMs, lockTimeoutMs)))
+                                .subscribeOn(blocking)
+                                .flatMap(attempt -> {
+                                    String reason = attempt.reason();
+                                    if (reason == null) {
+                                        return Mono.just(new Permit(this, permitId));
+                                    }
+                                    if ("rate-limit".equals(reason)) {
+                                        metrics.quotaRejected("rate-limit");
+                                        return Mono.error(new QueryQuotaExceededException(
+                                                "查询太频繁：每分钟最多 " + maxRate + " 次，请稍后再试"));
+                                    }
+                                    return Mono.error(new SlotBusy(observedSeq));
+                                });
+                    })
+                    .retryWhen(Retry.withThrowable(errors -> errors.concatMap(failure -> {
+                        if (!(failure instanceof SlotBusy busy)) {
+                            return Mono.error(failure); // rate-limit 等错误立即透传
+                        }
+                        long remaining = deadline - System.currentTimeMillis();
+                        if (remaining <= 0) {
+                            metrics.quotaRejected("concurrency");
+                            return Mono.error(concurrencyExceeded(maxConcurrent));
+                        }
 
-                    // 主路径：等通知；LISTEN 不可用时退化为低频轮询（只作兜底，不是主唤醒机制）
-                    long pollMs = Math.max(1, properties.getQuery().getQuotaFallbackPollMs());
-                    Mono<Object> awakened = listening
-                            ? registerWaiter()
-                            : Mono.delay(Duration.ofMillis(Math.min(pollMs, remaining))).then(Mono.just(WAKE));
-                    Mono<Object> timeout = Mono.delay(Duration.ofMillis(remaining))
-                            .then(Mono.<Object>error(concurrencyExceeded(maxConcurrent)))
-                            .doOnError(e -> metrics.quotaRejected("concurrency"));
-                    return Mono.firstWithSignal(awakened, timeout);
-                })));
+                        // 主路径：等通知；LISTEN 不可用时退化为低频轮询（只作兜底，不是主唤醒机制）
+                        long pollMs = Math.max(1, properties.getQuery().getQuotaFallbackPollMs());
+                        Mono<Object> awakened = listening
+                                ? registerWaiter(busy.observedSeq())
+                                : Mono.delay(Duration.ofMillis(Math.min(pollMs, remaining))).then(Mono.just(WAKE));
+                        Mono<Object> timeout = Mono.delay(Duration.ofMillis(remaining))
+                                .then(Mono.<Object>error(concurrencyExceeded(maxConcurrent)))
+                                .doOnError(e -> metrics.quotaRejected("concurrency"));
+                        return Mono.firstWithSignal(awakened, timeout);
+                    })));
+        });
     }
 
     private QueryQuotaExceededException concurrencyExceeded(int maxConcurrent) {
@@ -614,10 +640,16 @@ class QueryQuotaService {
 
     /** 内部重试信号：只有并发名额不足才重试，限流错误立即透传 */
     private static final class SlotBusy extends RuntimeException {
-        static final SlotBusy INSTANCE = new SlotBusy();
+        /** 本次尝试开始前看到的通知序号，用于识别「通知早于等待者入队」 */
+        private final long observedSeq;
 
-        private SlotBusy() {
+        private SlotBusy(long observedSeq) {
             super(null, null, false, false);
+            this.observedSeq = observedSeq;
+        }
+
+        long observedSeq() {
+            return observedSeq;
         }
     }
 }

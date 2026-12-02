@@ -49,6 +49,8 @@ public class BatchWatcher {
     private final Scheduler blocking;
     /** 同一 (runId, tail) 的 SSE 订阅共用一条轮询源，避免多标签页把状态库打爆 */
     private final ConcurrentMap<WatchKey, Flux<BatchEvent>> shared = new ConcurrentHashMap<>();
+    /** 共享源最近一次 Status：share() 没有 replay，后开的订阅靠它补齐首帧 */
+    private final ConcurrentMap<WatchKey, BatchEvent.Status> latestStatusByKey = new ConcurrentHashMap<>();
 
     private record WatchKey(String id, int tail) {
     }
@@ -58,9 +60,25 @@ public class BatchWatcher {
         WatchKey key = new WatchKey(id, tail);
         // doFinally 挂在 share() 之前：最后一个订阅取消/源终态时只回调一次，正好清掉缓存；
         // 若挂在 share() 之后，任意一个订阅离开就会误删还在用的共享流。
-        return shared.computeIfAbsent(key, ignored -> watchOnce(id, tail)
-                .doFinally(signal -> shared.remove(key))
+        Flux<BatchEvent> source = shared.computeIfAbsent(key, ignored -> watchOnce(id, tail)
+                .doOnNext(event -> {
+                    if (event instanceof BatchEvent.Status status) {
+                        latestStatusByKey.put(key, status);
+                    }
+                })
+                .doFinally(signal -> {
+                    shared.remove(key);
+                    latestStatusByKey.remove(key);
+                })
                 .share());
+        // share() 不重放历史：第二个标签页在作业 RUNNING 期间打开时，首帧 Status 早就发过了。
+        // 这里给每个订阅者补一条缓存快照；第一个订阅者缓存为空，仍由共享源自己发首帧，不会重复。
+        return Flux.concat(
+                Flux.defer(() -> {
+                    BatchEvent.Status latest = latestStatusByKey.get(key);
+                    return latest == null ? Flux.<BatchEvent>empty() : Flux.<BatchEvent>just(latest);
+                }),
+                source);
     }
 
     private Flux<BatchEvent> watchOnce(String id, int tail) {

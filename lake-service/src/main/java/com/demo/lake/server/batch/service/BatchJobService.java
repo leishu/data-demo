@@ -83,15 +83,21 @@ public class BatchJobService {
      *
      * <p>一次性取 {@link #STREAM_LIMIT} 条，各订阅者再按自己的 limit 截断；
      * {@code share()} 带 refCount，第一个订阅者到来时启动轮询，最后一个断开时取消。
-     * {@code concatMap} + 丢弃积压 tick 保证状态库慢时不会叠加多次 list()。</p>
+     * {@code onBackpressureLatest} + {@code concatMap(fn, 1)} 保证状态库慢时只补一次 list()，不会叠加成突发。</p>
      */
     private Flux<RunsView> sharedRuns;
+    /** 共享源最近一次列表：share() 没有 replay，后加入的订阅者靠它补首帧 */
+    private volatile RunsView latestRuns;
 
     @PostConstruct
     void startMaintenance() {
         LakeProperties.Batch.State conf = properties.getBatch().getState();
+        // concatMap 而不是 flatMap：同一时刻只有一轮在跑。
+        // onBackpressureLatest + concatMap(fn, 1)：上一轮没跑完就只保留最新一个 tick，
+        // 既不会叠出并发轮次，也不会让 interval 因下游暂时没需求而报 "Could not emit tick"
         maintenance.add(Flux.interval(Duration.ofSeconds(Math.max(1, conf.getHeartbeatSeconds())))
-                .flatMap(tick -> Mono.fromCallable(() -> {
+                .onBackpressureLatest()
+                .concatMap(tick -> Mono.fromCallable(() -> {
                     // 只给「执行器还活着」的 run 续心跳；写终态失败时心跳也会停，交给对账收尸
                     // 批量 UPDATE：活跃作业多时避免 N 次状态库往返把连接池打满
                     try {
@@ -103,17 +109,18 @@ public class BatchJobService {
                 }).onErrorResume(e -> {
                     log.warn("运行状态心跳失败: {}", e.getMessage());
                     return Mono.empty();
-                }).subscribeOn(blocking))
+                }).subscribeOn(blocking), 1)
                 .subscribe());
 
         maintenance.add(Flux.interval(Duration.ofSeconds(Math.max(5, conf.getReconcileSeconds())))
-                .flatMap(tick -> Mono.fromCallable(() -> {
+                .onBackpressureLatest()
+                .concatMap(tick -> Mono.fromCallable(() -> {
                     reconcile();
                     return true;
                 }).onErrorResume(e -> {
                     log.warn("运行状态对账失败: {}", e.getMessage());
                     return Mono.empty();
-                }).subscribeOn(blocking))
+                }).subscribeOn(blocking), 1)
                 .subscribe());
     }
 
@@ -228,13 +235,25 @@ public class BatchJobService {
             sharedRuns = Flux.defer(() -> {
                 Mono<RunsView> first = Mono.fromCallable(() -> list(STREAM_LIMIT)).subscribeOn(blocking);
                 Flux<RunsView> polls = Flux.interval(Duration.ofSeconds(2))
-                        .onBackpressureDrop()
-                        .concatMap(tick -> Mono.fromCallable(() -> list(STREAM_LIMIT)).subscribeOn(blocking));
+                        // 只保留最新一个 tick：onBackpressureLatest 请求无界（interval 不会因缺需求报错），
+                        // concatMap(fn, 1) 一次只要一个，上一轮 list() 没跑完时中间 tick 直接丢
+                        .onBackpressureLatest()
+                        .concatMap(tick -> Mono.fromCallable(() -> list(STREAM_LIMIT)).subscribeOn(blocking), 1);
                 return Flux.concat(first, polls).distinctUntilChanged(BatchJobService::version);
-            }).share();
+            })
+                    .doOnNext(view -> latestRuns = view)
+                    // 最后一个订阅者断开时清缓存：不跨空闲期留下过期列表
+                    .doFinally(signal -> latestRuns = null)
+                    .share();
         }
         int capped = Math.clamp(limit, 1, STREAM_LIMIT);
-        return sharedRuns
+        // share() 不重放：后加入的标签页先补一条缓存快照，不用等下一轮 2s 轮询；
+        // 首个订阅者缓存为空，仍由共享源自己发首帧，不会重复
+        Flux<RunsView> replayed = Flux.defer(() -> {
+            RunsView latest = latestRuns;
+            return latest == null ? Flux.<RunsView>empty() : Flux.<RunsView>just(latest);
+        });
+        return Flux.concat(replayed, sharedRuns)
                 .map(view -> new RunsView(view.runs().stream().limit(capped).toList(), view.history()))
                 .distinctUntilChanged(BatchJobService::version);
     }

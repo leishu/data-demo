@@ -45,14 +45,17 @@ public class JobDispatcher {
     @PostConstruct
     void start() {
         long interval = Math.max(200, properties.getBatch().getDispatchIntervalMs());
+        // 一次调度扫描没跑完就不再叠下一轮，避免多个线程同时认领。
+        // onBackpressureLatest 请求无界（interval 不会因缺需求报错），concatMap(fn, 1) 只保留最新 tick
         timer.add(Flux.interval(Duration.ofMillis(interval))
-                .flatMap(tick -> Mono.fromCallable(() -> {
+                .onBackpressureLatest()
+                .concatMap(tick -> Mono.fromCallable(() -> {
                     dispatch();
                     return true;
                 }).onErrorResume(e -> {
                     log.warn("调度扫描失败: {}", e.getMessage());
                     return Mono.empty();
-                }).subscribeOn(blocking))
+                }).subscribeOn(blocking), 1)
                 .subscribe());
         log.info("批作业调度器已启动: executor={} maxConcurrent={} interval={}ms",
                 properties.getBatch().getExecutor(), properties.getBatch().getMaxConcurrentJobs(), interval);

@@ -30,7 +30,7 @@ class QueryControllerAuditTest {
                 return outcome;
             }
         };
-        return new QueryController(queryService, new AuditService(buffer), null, null, null, null);
+        return new QueryController(queryService, new AuditService(buffer), null, null, null, null, null);
     }
 
     @Test

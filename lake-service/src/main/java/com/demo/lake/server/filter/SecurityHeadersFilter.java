@@ -20,6 +20,7 @@ import reactor.core.publisher.Mono;
  * 但 script-src 不放宽，页面脚本全部来自构建产物的同源静态文件。</p>
  */
 @Component
+// 必须是链首：鉴权/访问日志短路时（401/403）响应也由它先挂上安全头
 @Order(Ordered.HIGHEST_PRECEDENCE)
 public class SecurityHeadersFilter implements WebFilter {
 

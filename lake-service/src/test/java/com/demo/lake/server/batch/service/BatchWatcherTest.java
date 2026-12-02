@@ -109,6 +109,46 @@ class BatchWatcherTest {
     }
 
     @Test
+    void 后加入的订阅者立即收到最新状态() throws Exception {
+        LakeProperties properties = new LakeProperties();
+        BatchJobServiceTest.InMemoryRunStateStore store = new BatchJobServiceTest.InMemoryRunStateStore();
+        BatchJobServiceTest.InMemoryLogStore logStore = new BatchJobServiceTest.InMemoryLogStore();
+        logStore.append("watch-late", List.of("line-1"));
+        BatchRun run = new BatchRun("watch-late", "init", "--job init", BatchRunStatus.RUNNING, null,
+                Instant.now(), null, null, null, "执行中");
+        store.insert(run, "svc-a");
+
+        BatchJobService jobs = new BatchJobService(properties, null, store, logStore, new BatchIdentity(),
+                new RunningRunRegistry(), null, null, null, Schedulers.boundedElastic());
+        BatchWatcher watcher = new BatchWatcher(jobs, logStore, Schedulers.boundedElastic());
+
+        CountDownLatch firstStatus = new CountDownLatch(1);
+        Disposable first = watcher.watch("watch-late", 40).subscribe(event -> {
+            if (event instanceof BatchEvent.Status) {
+                firstStatus.countDown();
+            }
+        });
+        Disposable late = null;
+        try {
+            assertTrue(firstStatus.await(5, TimeUnit.SECONDS), "首订阅者应收到初始状态");
+            // 共享源已经发过 Status：第二个订阅（模拟后开的标签页）必须靠缓存补首帧，
+            // 否则要等下一次状态变化或 10s 心跳才会收到东西
+            CountDownLatch lateStatus = new CountDownLatch(1);
+            late = watcher.watch("watch-late", 40).subscribe(event -> {
+                if (event instanceof BatchEvent.Status) {
+                    lateStatus.countDown();
+                }
+            });
+            assertTrue(lateStatus.await(2, TimeUnit.SECONDS), "后加入的订阅者应立刻收到缓存的最新状态");
+        } finally {
+            first.dispose();
+            if (late != null) {
+                late.dispose();
+            }
+        }
+    }
+
+    @Test
     void 运行不存在时以404错误结束流() {
         LakeProperties properties = new LakeProperties();
         BatchJobServiceTest.InMemoryRunStateStore store = new BatchJobServiceTest.InMemoryRunStateStore();

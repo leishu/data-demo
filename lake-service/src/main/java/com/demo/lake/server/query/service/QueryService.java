@@ -34,6 +34,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Pattern;
 
 /**
@@ -225,8 +226,24 @@ public class QueryService {
                 sink.error(e);
                 return;
             }
+            // 客户端断开时立刻取消：循环里的 isCancelled() 要等 rs.next() 返回才看得到，
+            // 长查询第一行迟迟不来时，只靠它会让 Trino 在那边继续白算。
+            // cancel 信号在事件循环上触发，Statement.cancel() 也是 JDBC 调用，卸到 blocking
+            AtomicReference<Statement> running = new AtomicReference<>();
+            sink.onCancel(() -> {
+                Statement statement = running.get();
+                if (statement != null) {
+                    Mono.fromRunnable(() -> cancelQuietly(statement))
+                            .subscribeOn(blocking)
+                            .subscribe();
+                }
+            });
             try (Connection conn = jdbc.getDataSource().getConnection();
                  Statement stmt = conn.createStatement()) {
+                running.set(stmt);
+                if (sink.isCancelled()) {
+                    return;
+                }
                 stmt.setQueryTimeout(properties.getQuery().getTimeoutSeconds());
                 try (ResultSet rs = stmt.executeQuery(safeSql)) {
                     List<Column> columns = readColumns(rs);
@@ -267,8 +284,22 @@ public class QueryService {
                 sink.error(translate(e));
             } catch (RuntimeException e) {
                 sink.error(e);
+            } finally {
+                running.set(null);
             }
         }, FluxSink.OverflowStrategy.BUFFER).subscribeOn(blocking);
+    }
+
+    /** 取消正在执行的语句；语句已结束或连接已关时驱动可能抛 SQLException，忽略即可 */
+    private static void cancelQuietly(Statement statement) {
+        if (statement == null) {
+            return;
+        }
+        try {
+            statement.cancel();
+        } catch (SQLException ignored) {
+            // 语句已结束或连接已关闭，没有补救动作
+        }
     }
 
     /** SSE 版本的用户查询：与 {@link #queryWithQuota} 共用同一套配额。 */

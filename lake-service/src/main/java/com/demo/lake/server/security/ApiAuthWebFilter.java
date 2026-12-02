@@ -37,7 +37,8 @@ import java.util.List;
  * 静态页面与健康检查公开，否则 K8s 探针和浏览器入口都会 401。</p>
  */
 @Component
-@Order(Ordered.HIGHEST_PRECEDENCE)
+// 排在安全响应头与访问日志之后：401/403 的响应也要带安全头、也要被访问日志记到
+@Order(Ordered.HIGHEST_PRECEDENCE + 2)
 @Slf4j
 @RequiredArgsConstructor
 public class ApiAuthWebFilter implements WebFilter {

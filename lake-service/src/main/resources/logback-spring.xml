@@ -42,8 +42,22 @@
     </encoder>
   </appender>
 
-  <logger name="AUDIT" level="INFO" additivity="false">
+  <!--
+    审计写入异步化：鉴权过滤器等在 Netty 事件循环上调用 AuditService.record，
+    同步 RollingFileAppender 的文件 IO 会堵住事件循环。AsyncAppender 只做入队（不阻塞），
+    由后台线程落盘；neverBlock + discardingThreshold=0 表示队列满了才丢，绝不阻塞调用方。
+    内存环形缓冲（AuditBuffer）仍是同步写，页面查询不受影响。
+  -->
+  <appender name="ASYNC_AUDIT" class="ch.qos.logback.classic.AsyncAppender">
+    <queueSize>2048</queueSize>
+    <discardingThreshold>0</discardingThreshold>
+    <neverBlock>true</neverBlock>
+    <includeCallerData>false</includeCallerData>
     <appender-ref ref="AUDIT_FILE"/>
+  </appender>
+
+  <logger name="AUDIT" level="INFO" additivity="false">
+    <appender-ref ref="ASYNC_AUDIT"/>
   </logger>
 
   <logger name="com.demo.lake" level="INFO"/>

@@ -42,7 +42,9 @@ import java.util.function.Consumer;
  */
 @Slf4j
 @Component
-@Order(Ordered.HIGHEST_PRECEDENCE)
+// 排在安全响应头之后、鉴权之前：鉴权拒绝（401/403）也要进访问日志。
+// 三个 WebFilter 不能共用同一个 order，否则相对顺序取决于 bean 扫描顺序。
+@Order(Ordered.HIGHEST_PRECEDENCE + 1)
 public class WebAccessLogFilter implements WebFilter {
 
     /** 不记录访问日志的路径前缀：监控端点、在线接口文档与静态资源 */
