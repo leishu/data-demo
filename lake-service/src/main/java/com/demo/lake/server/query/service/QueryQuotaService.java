@@ -109,8 +109,8 @@ class QueryQuotaService {
     /** Postgres 的等锁超时；只有它按「名额忙」重试，其他 SQL 错误照常上抛 */
     private static final String LOCK_TIMEOUT_STATE = "55P03";
 
-    /** listener 在专用连接上读通知的间隔，与等待请求无关 */
-    private static final long LISTEN_POLL_MS = 100;
+    /** listener 在专用连接上等待通知的超时：有通知立即返回，没有才等到这个上限 */
+    private static final long LISTEN_WAIT_MS = 100;
     /** LISTEN 连接断开后的重连退避 */
     private static final long LISTEN_RECONNECT_MS = 1_000;
     private static final Object WAKE = new Object();
@@ -238,19 +238,15 @@ class QueryQuotaService {
                     listening = true;
                     log.info("查询名额通知已连接: LISTEN {}", NOTIFY_CHANNEL);
                     while (listenerRunning.get()) {
-                        // pgjdbc 没有监听器 API，靠一次查询让驱动读取 socket 上的通知
-                        stmt.execute("SELECT 1");
-                        for (PGNotification notification : pg.getNotifications()) {
+                        // pgjdbc 的 getNotifications(timeout) 会阻塞等待 socket 上的通知：有通知立即返回，
+                        // 没有才等到超时；比「SELECT 1 + sleep」少一次 SQL，通知到达时也不必再等满一个周期
+                        for (PGNotification notification : pg.getNotifications((int) LISTEN_WAIT_MS)) {
                             if (NOTIFY_CHANNEL.equals(notification.getName())) {
                                 wakeUpTo(freeSlots());
                             }
                         }
-                        Thread.sleep(LISTEN_POLL_MS);
                     }
                 }
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                break;
             } catch (SQLException e) {
                 if (listenerRunning.get()) {
                     log.warn("查询名额通知连接异常: {}", e.getMessage());
