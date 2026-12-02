@@ -78,6 +78,7 @@ public class LocalProcessJobExecutor implements JobExecutor {
             Path logFile = run.logFile() == null || run.logFile().isBlank()
                     ? null : Path.of(run.logFile());
             int timeout = properties.getBatch().getTimeoutSeconds();
+            boolean interrupted = false;
             try {
                 for (;;) {
                     // 边等边搬运日志：500ms 一次，SSE 和 tail 从状态库读，不再依赖本机磁盘
@@ -97,12 +98,15 @@ public class LocalProcessJobExecutor implements JobExecutor {
                     }
                 }
             } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
+                interrupted = true;
                 job.complete(BatchRunStatus.FAILED, null, "被中断");
             } finally {
-                // 进程退出后可能还有几行没捞到，最后补一次
+                // 进程退出后可能还有几行没捞到，最后补一次；补日志也要在恢复中断标志之前做
                 flush(logFile, cursor, run.id());
                 active.remove(run.id());
+                if (interrupted) {
+                    Thread.currentThread().interrupt();
+                }
             }
         });
         return "pid:" + process.pid();

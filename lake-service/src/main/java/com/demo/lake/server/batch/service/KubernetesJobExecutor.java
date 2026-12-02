@@ -85,6 +85,14 @@ public class KubernetesJobExecutor implements JobExecutor {
             if (response.statusCode() / 100 != 2) {
                 throw new IllegalStateException("K8s 拒绝创建 Job: " + response.statusCode() + " " + response.body());
             }
+        } catch (InterruptedException e) {
+            // 先写终态再恢复中断标志：listener 会走 JDBC，中断标志会让连接池直接拒绝取连接
+            try {
+                listener.completed(run, BatchRunStatus.FAILED, null, elapsed(start), "提交 K8s Job 被中断");
+            } finally {
+                Thread.currentThread().interrupt();
+            }
+            return "failed";
         } catch (Exception e) {
             log.error("提交 K8s Job 失败 {}", run.id(), e);
             listener.completed(run, BatchRunStatus.FAILED, null, elapsed(start),
@@ -144,7 +152,7 @@ public class KubernetesJobExecutor implements JobExecutor {
                     if (code / 100 != 2) {
                         response.body().close();
                         log.debug("watch K8s Job {} 失败: HTTP {}", name, code);
-                        Thread.sleep(RETRY_MILLIS);
+                        sleepBeforeRetry(stream);
                         continue;
                     }
                     try (InputStream in = response.body();
@@ -186,12 +194,16 @@ public class KubernetesJobExecutor implements JobExecutor {
                         return;
                     }
                     log.debug("watch K8s Job {} 中断: {}", name, e.getMessage());
-                    Thread.sleep(RETRY_MILLIS);
+                    sleepBeforeRetry(stream);
                 }
             }
         } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            listener.completed(run, BatchRunStatus.FAILED, 1, elapsed(start), "K8s Job 状态监听被中断");
+            // 先写终态再恢复中断标志：listener 会走 JDBC，中断标志会让连接池直接拒绝取连接
+            try {
+                listener.completed(run, BatchRunStatus.FAILED, 1, elapsed(start), "K8s Job 状态监听被中断");
+            } finally {
+                Thread.currentThread().interrupt();
+            }
             return;
         } catch (Exception e) {
             log.debug("watch K8s Job {} 异常: {}", name, e.getMessage());
@@ -248,7 +260,7 @@ public class KubernetesJobExecutor implements JobExecutor {
                 }
                 if (code / 100 != 2) {
                     response.body().close();
-                    Thread.sleep(RETRY_MILLIS);
+                    sleepBeforeRetry(stream);
                     continue;
                 }
                 try (InputStream in = response.body();
@@ -284,14 +296,14 @@ public class KubernetesJobExecutor implements JobExecutor {
                     break;
                 }
                 log.debug("watch K8s Job {} 的 Pod 中断: {}", jobName, e.getMessage());
-                Thread.sleep(RETRY_MILLIS);
+                sleepBeforeRetry(stream);
             }
         }
         return pod; // 超时/取消时若已看到 Pod 名也返回，让日志线程再试一次
     }
 
     /** list 失败返回 null，调用方退化为纯 watch；假集群/老版本 API 都可能不支持 list */
-    private PodList listPods(String url) {
+    private PodList listPods(String url) throws InterruptedException {
         HttpRequest request = HttpRequest.newBuilder(URI.create(url))
                 .header("Authorization", "Bearer " + token())
                 .header("Accept", "application/json")
@@ -317,6 +329,8 @@ public class KubernetesJobExecutor implements JobExecutor {
                 }
             }
             return new PodList(resourceVersion, pods);
+        } catch (InterruptedException e) {
+            throw e; // 交给 awaitPod 的调用方：只有它知道该退避还是随作业取消退出
         } catch (Exception e) {
             log.debug("列 K8s Pod 失败: {}", e.getMessage());
             return null;
@@ -370,7 +384,7 @@ public class KubernetesJobExecutor implements JobExecutor {
                 if (response.statusCode() / 100 != 2) {
                     response.body().close();
                     log.debug("K8s Pod {} 日志暂不可读: HTTP {}", pod, response.statusCode());
-                    Thread.sleep(RETRY_MILLIS);
+                    sleepBeforeRetry(stream);
                     continue;
                 }
                 try (InputStream body = response.body()) {
@@ -436,6 +450,9 @@ public class KubernetesJobExecutor implements JobExecutor {
                     .header("Authorization", "Bearer " + token())
                     .DELETE().timeout(Duration.ofSeconds(10)).build(),
                     HttpResponse.BodyHandlers.discarding());
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            log.warn("删除 K8s Job {} 被中断", handle);
         } catch (Exception e) {
             log.warn("删除 K8s Job {} 失败: {}", handle, e.getMessage());
         }
@@ -515,6 +532,13 @@ public class KubernetesJobExecutor implements JobExecutor {
                     // 关流失败没有补救动作
                 }
             }
+        }
+    }
+
+    /** 失败重试前的短退避；作业已结束/取消时跳过，停机不必再等满一个退避窗口 */
+    private static void sleepBeforeRetry(LogStream stream) throws InterruptedException {
+        if (!stream.stop.get()) {
+            Thread.sleep(RETRY_MILLIS);
         }
     }
 
