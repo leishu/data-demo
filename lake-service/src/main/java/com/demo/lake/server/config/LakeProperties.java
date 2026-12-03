@@ -130,6 +130,10 @@ public class LakeProperties {
             private int reconcileSeconds = 60;
             /** 状态库里日志行的保留天数 */
             private int logRetentionDays = 7;
+            /** 服务侧终态（失联/停机/取消）等待湖表真实终态的窗口（分钟），过期后不再探测 */
+            private int recoverableWindowMinutes = 360;
+            /** 每轮对账最多探测多少条可恢复终态，避免积压时对 Trino 发大量查询 */
+            private int recoverableBatch = 50;
         }
     }
 

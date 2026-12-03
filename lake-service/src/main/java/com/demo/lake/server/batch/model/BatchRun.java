@@ -19,13 +19,35 @@ public record BatchRun(
         Instant finishedAt,
         Long durationMs,
         String logFile,
-        String message) {
+        String message,
+        Instant queuedAt) {
+
+    /** 老记录/湖表历史没有排队时刻：入队即开始，兼容原来的 10 参构造。 */
+    public BatchRun(
+            String id,
+            String job,
+            String command,
+            BatchRunStatus status,
+            Integer exitCode,
+            Instant startedAt,
+            Instant finishedAt,
+            Long durationMs,
+            String logFile,
+            String message) {
+        this(id, job, command, status, exitCode, startedAt, finishedAt, durationMs, logFile, message, startedAt);
+    }
 
     public BatchRun finished(
             BatchRunStatus finalStatus,
             Integer code,
             String msg,
             long elapsedMs) {
-        return new BatchRun(id, job, command, finalStatus, code, startedAt, Instant.now(), elapsedMs, logFile, msg);
+        return new BatchRun(id, job, command, finalStatus, code, startedAt, Instant.now(), elapsedMs, logFile, msg, queuedAt);
+    }
+
+    /** 用湖表终态覆盖服务侧终态时保留本实例的开始时刻与日志路径。 */
+    public BatchRun adopted(BatchRun archived) {
+        return new BatchRun(id, job, command, archived.status(), archived.exitCode(), startedAt,
+                archived.finishedAt(), archived.durationMs(), logFile, archived.message(), queuedAt);
     }
 }

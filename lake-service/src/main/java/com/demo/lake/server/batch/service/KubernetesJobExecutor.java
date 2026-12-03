@@ -6,6 +6,7 @@ import com.demo.lake.server.batch.store.LogStore;
 import com.demo.lake.server.config.LakeProperties;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import jakarta.annotation.PreDestroy;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
@@ -65,12 +66,34 @@ public class KubernetesJobExecutor implements JobExecutor {
     private final LakeProperties properties;
     private final LogStore logStore;
     private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build();
-    private final Map<String, LogStream> logStreams = new ConcurrentHashMap<>();
+    /** Job 名 → 正在盯它的上下文；取消/停机先在这里落终态，再关 watch 和删除 Job */
+    private final Map<String, ActiveK8sJob> active = new ConcurrentHashMap<>();
+
+    /**
+     * 一次 K8s 执行的上下文。completed 是一次性闸门：watch 线程、取消、停机可能同时看到终态，
+     * 只有第一个能通过 listener 写库，避免指标/审计重复记。
+     */
+    private record ActiveK8sJob(
+            BatchRun run,
+            JobOutcomeListener listener,
+            long startedMs,
+            LogStream stream,
+            AtomicBoolean completed) {
+
+        void complete(
+                BatchRunStatus status,
+                Integer exitCode,
+                String message) {
+            if (completed.compareAndSet(false, true)) {
+                listener.completed(run, status, exitCode, System.currentTimeMillis() - startedMs, message);
+            }
+        }
+    }
 
     @Override
     public String start(BatchRun run, JobOutcomeListener listener) {
         LakeProperties.Batch.Kubernetes conf = properties.getBatch().getKubernetes();
-        String name = "lake-" + run.id().replaceAll("[^a-z0-9-]", "").toLowerCase();
+        String name = jobName(run.id());
         String base = trimSlash(conf.getApiUrl()) + "/apis/batch/v1/namespaces/" + conf.getNamespace() + "/jobs";
 
         long start = System.currentTimeMillis();
@@ -103,18 +126,23 @@ public class KubernetesJobExecutor implements JobExecutor {
         String statusUrl = base + "/" + name;
         long deadline = System.currentTimeMillis() + Math.max(30, conf.getTimeoutSeconds()) * 1000L;
         LogStream stream = new LogStream();
-        logStreams.put(name, stream);
+        ActiveK8sJob activeJob = new ActiveK8sJob(run, listener, start, stream, new AtomicBoolean());
+        active.put(name, activeJob);
         stream.thread = Thread.ofVirtual().name("k8s-logs-" + name)
                 .start(() -> shipLogs(run, name, conf, stream, deadline));
         Thread.ofVirtual().name("k8s-job-" + name).start(() -> {
             try {
-                watchJob(run, name, statusUrl, conf, listener, start, deadline, stream);
+                watchJob(name, statusUrl, conf, activeJob, deadline);
             } finally {
                 stream.stopAndJoin();
-                logStreams.remove(name, stream);
+                active.remove(name, activeJob);
             }
         });
         return name;
+    }
+
+    private static String jobName(String runId) {
+        return "lake-" + runId.replaceAll("[^a-z0-9-]", "").toLowerCase();
     }
 
     /**
@@ -122,8 +150,15 @@ public class KubernetesJobExecutor implements JobExecutor {
      * K8s 把 status 变化推成 NDJSON 事件流，通常毫秒级就能拿到 SUCCEEDED/FAILED。
      * 服务端按 timeoutSeconds 关流后带 resourceVersion 续接，410 Gone 则丢掉版本重新建连。
      */
-    private void watchJob(BatchRun run, String name, String statusUrl, LakeProperties.Batch.Kubernetes conf,
-                          JobOutcomeListener listener, long start, long deadline, LogStream stream) {
+    private void watchJob(
+            String name,
+            String statusUrl,
+            LakeProperties.Batch.Kubernetes conf,
+            ActiveK8sJob activeJob,
+            long deadline) {
+        BatchRun run = activeJob.run();
+        long start = activeJob.startedMs();
+        LogStream stream = activeJob.stream();
         String resourceVersion = "";
         boolean terminal = false;
         try {
@@ -141,7 +176,7 @@ public class KubernetesJobExecutor implements JobExecutor {
                     if (code == 404) {
                         response.body().close();
                         terminal = true;
-                        listener.completed(run, BatchRunStatus.FAILED, 1, elapsed(start), "K8s Job 不存在");
+                        activeJob.complete(BatchRunStatus.FAILED, 1, "K8s Job 不存在");
                         return;
                     }
                     if (code == 410) {
@@ -177,12 +212,15 @@ public class KubernetesJobExecutor implements JobExecutor {
                             }
                             if (event.succeeded()) {
                                 terminal = true;
-                                listener.completed(run, BatchRunStatus.SUCCEEDED, 0, elapsed(start), "K8s Job 成功");
+                                // 先等日志线程读到 EOF 并 flush，再写终态；否则 SSE 可能在最后一批日志前收到 End
+                                awaitLogDrain(stream);
+                                activeJob.complete(BatchRunStatus.SUCCEEDED, 0, "K8s Job 成功");
                                 return;
                             }
                             if (event.failed()) {
                                 terminal = true;
-                                listener.completed(run, BatchRunStatus.FAILED, 1, elapsed(start), "K8s Job 失败");
+                                awaitLogDrain(stream);
+                                activeJob.complete(BatchRunStatus.FAILED, 1, "K8s Job 失败");
                                 return;
                             }
                         }
@@ -200,7 +238,7 @@ public class KubernetesJobExecutor implements JobExecutor {
         } catch (InterruptedException e) {
             // 先写终态再恢复中断标志：listener 会走 JDBC，中断标志会让连接池直接拒绝取连接
             try {
-                listener.completed(run, BatchRunStatus.FAILED, 1, elapsed(start), "K8s Job 状态监听被中断");
+                activeJob.complete(BatchRunStatus.FAILED, 1, "K8s Job 状态监听被中断");
             } finally {
                 Thread.currentThread().interrupt();
             }
@@ -212,7 +250,7 @@ public class KubernetesJobExecutor implements JobExecutor {
             return; // 终态已回调（或回调本身抛错），或外部取消：不再重复报终态
         }
         cancel(name);
-        listener.completed(run, BatchRunStatus.TIMEOUT, null, elapsed(start), "K8s Job 等待超时");
+        activeJob.complete(BatchRunStatus.TIMEOUT, null, "K8s Job 等待超时");
     }
 
     /**
@@ -438,13 +476,32 @@ public class KubernetesJobExecutor implements JobExecutor {
     }
 
     @Override
+    public boolean cancel(
+            BatchRun run,
+            String handle,
+            JobOutcomeListener listener) {
+        String name = handle == null || handle.equals("failed") ? jobName(run.id()) : handle;
+        ActiveK8sJob activeJob = active.get(name);
+        if (activeJob != null) {
+            // 先落 ABORTED：watch 线程随后看到 stop 标志不会再报自己的终态
+            activeJob.complete(BatchRunStatus.ABORTED, null, "用户取消作业");
+        } else {
+            // Job 名由 runId 确定性生成，跨实例/重启后也能删掉真实 Job
+            listener.completed(run, BatchRunStatus.ABORTED, null,
+                    System.currentTimeMillis() - run.startedAt().toEpochMilli(), "用户取消作业");
+        }
+        cancel(name);
+        return true;
+    }
+
+    @Override
     public void cancel(String handle) {
         if (handle == null || handle.equals("failed")) {
             return;
         }
-        LogStream stream = logStreams.remove(handle);
-        if (stream != null) {
-            stream.stopAndJoin();
+        ActiveK8sJob activeJob = active.get(handle);
+        if (activeJob != null) {
+            activeJob.stream().stopAndJoin();
         }
         LakeProperties.Batch.Kubernetes conf = properties.getBatch().getKubernetes();
         String url = trimSlash(conf.getApiUrl()) + "/apis/batch/v1/namespaces/" + conf.getNamespace() + "/jobs/" + handle;
@@ -459,6 +516,20 @@ public class KubernetesJobExecutor implements JobExecutor {
         } catch (Exception e) {
             log.warn("删除 K8s Job {} 失败: {}", handle, e.getMessage());
         }
+    }
+
+    /** 停机时给每个还在盯的 Job 落 ABORTED，再关 watch/删 Job，别让 RUNNING 拖到对账才收尸 */
+    @PreDestroy
+    void shutdown() {
+        active.forEach((name, activeJob) -> {
+            log.warn("服务关闭，中止 K8s 作业 run={} job={}", activeJob.run().id(), name);
+            try {
+                activeJob.complete(BatchRunStatus.ABORTED, null, "服务停机，作业被强制中止");
+            } catch (RuntimeException e) {
+                log.error("记录 K8s 作业中止状态失败 run={}", activeJob.run().id(), e);
+            }
+            cancel(name);
+        });
     }
 
     /** watch NDJSON 事件流里只关心这几列：事件类型、续接版本、Pod 名/相位、Job 终态 */
@@ -509,6 +580,11 @@ public class KubernetesJobExecutor implements JobExecutor {
         private volatile InputStream podWatch;
         private volatile Thread thread;
 
+        /** 终态写库前用：等日志线程读到 EOF 并 flush，超时放弃（不能为了日志把终态无限推迟） */
+        boolean awaitDrained(long millis) throws InterruptedException {
+            return logsDone.await(millis, TimeUnit.MILLISECONDS);
+        }
+
         void stopAndJoin() {
             Thread current = thread;
             if (current != null) {
@@ -535,6 +611,16 @@ public class KubernetesJobExecutor implements JobExecutor {
                     // 关流失败没有补救动作
                 }
             }
+        }
+    }
+
+    /**
+     * 终态写库前先让日志线程读到 EOF：否则 BatchWatcher 可能先看到终态、发 End，
+     * 最后一批日志只能进状态库、进不了 SSE。取消/停机路径已关流，不再等待。
+     */
+    private static void awaitLogDrain(LogStream stream) throws InterruptedException {
+        if (!stream.stop.get()) {
+            stream.awaitDrained(LOG_DRAIN_MILLIS);
         }
     }
 

@@ -132,6 +132,8 @@ export const api = {
   runs: (limit = 20) => request(`/api/batch/runs?limit=${limit}`),
   run: (id, tail = 40) =>
     request(`/api/batch/runs/${encodeURIComponent(id)}?tail=${tail}`),
+  cancelRun: (id) =>
+    request(`/api/batch/runs/${encodeURIComponent(id)}/cancel`, { method: 'POST' }),
 
   /** 最近审计事件（列表 QUERY / AUDITOR 均可；原文调阅/保全另需 AUDITOR） */
   audit: (limit = 100) => request(`/api/audit?limit=${limit}`),

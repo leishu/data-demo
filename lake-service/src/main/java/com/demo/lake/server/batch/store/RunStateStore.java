@@ -25,6 +25,10 @@ public interface RunStateStore {
      */
     String insertWithIdempotency(BatchRun run, String owner, String idempotencyKey);
 
+    /**
+     * 落终态：RUNNING 记录会同时归还并发名额；QUEUED 记录（排队中取消）只改状态，
+     * 因为它从未占用过名额。
+     */
     void finish(BatchRun run);
 
     Optional<BatchRun> find(String id);
@@ -49,6 +53,32 @@ public interface RunStateStore {
 
     /** 对账也找不到终态：按「实例失联」落终态，别让 RUNNING 变成永久脏数据 */
     void markLost(String id, String message, Instant now);
+
+    /**
+     * 按真实 RUNNING 数重算并发计数，兜底修掉历史泄漏。
+     * 内存态测试替身没有计数器，默认空实现。
+     */
+    default void syncRunningCounter() {
+    }
+
+    /**
+     * 终态来自服务侧（实例失联/停机/取消）的记录：等湖表终态到达后由对账覆盖。
+     *
+     * @param since 只捞这个时刻之后更新过的记录，避免每轮对账扫全表
+     * @param limit 每轮最多探测多少条，防止积压时每分钟对 Trino 发大量查询
+     */
+    default List<BatchRun> recoverableTerminals(Instant since, int limit) {
+        return List.of();
+    }
+
+    /** 用湖表终态覆盖服务侧终态；名额在落服务侧终态时已归还，这里不再动计数器 */
+    default void adoptTerminal(BatchRun archived) {
+    }
+
+    /** 外部执行器句柄（本地 PID / K8s Job 名），取消接口据此停掉真实作业 */
+    default Optional<String> findHandle(String runId) {
+        return Optional.empty();
+    }
 
     /** 幂等键 → run id；重复提交直接返回原运行记录 */
     Optional<BatchRun> findByIdempotencyKey(String key);

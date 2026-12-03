@@ -1,0 +1,68 @@
+package com.demo.lake.server.batch.service;
+
+import com.demo.lake.common.config.PlatformConfig;
+import com.demo.lake.server.query.model.QueryResult;
+import com.demo.lake.server.query.service.QueryService;
+import org.junit.jupiter.api.Test;
+
+import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/** 历史缓存的失效语义：作业结束时 invalidate() 不能被正在回源的老结果盖掉 */
+class BatchHistoryServiceTest {
+
+    @Test
+    void 同步回源期间发生invalidate时不写旧快照() throws Exception {
+        CountDownLatch loading = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        AtomicInteger loads = new AtomicInteger();
+        QueryService queryService = new QueryService(null, null, null, null, null, null) {
+            @Override
+            public QueryResult executeQuiet(
+                    String sql,
+                    Integer maxRows,
+                    Object... params) {
+                if (sql.contains("information_schema.tables")) {
+                    return result(List.of(List.of("1")));
+                }
+                int attempt = loads.incrementAndGet();
+                loading.countDown();
+                try {
+                    release.await(5, TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+                return result(List.of(row("run-" + attempt)));
+            }
+        };
+        BatchHistoryService history = new BatchHistoryService(queryService, PlatformConfig.load());
+
+        Thread first = Thread.ofVirtual().start(() -> history.recent(20));
+        try {
+            assertTrue(loading.await(5, TimeUnit.SECONDS), "同步回源没有开始");
+            history.invalidate();
+            release.countDown();
+            first.join(5_000);
+            assertTrue(!first.isAlive(), "首次回源没有结束");
+
+            BatchHistoryService.Result second = history.recent(20);
+            assertEquals("run-2", second.runs().getFirst().id(), "invalidate 之后必须重新查，不能用旧快照");
+        } finally {
+            release.countDown();
+        }
+    }
+
+    private static QueryResult result(List<List<String>> rows) {
+        return new QueryResult(List.of(), rows, rows.size(), false, 0, null);
+    }
+
+    private static List<String> row(String runId) {
+        return List.of(runId, "init", "--job init", "SUCCEEDED", "0",
+                "1761900000000", "1761900005000", "5000", "", "完成");
+    }
+}

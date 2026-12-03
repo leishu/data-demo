@@ -5,6 +5,7 @@ import com.demo.lake.server.batch.model.BatchRun;
 import com.demo.lake.server.batch.model.RunsView;
 import com.demo.lake.server.batch.service.BatchJobService;
 import com.demo.lake.server.batch.service.BatchWatcher;
+import com.demo.lake.server.batch.service.JobDispatcher;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.media.Schema;
@@ -39,6 +40,7 @@ public class BatchController {
 
     private final BatchJobService jobService;
     private final BatchWatcher watcher;
+    private final JobDispatcher dispatcher;
     private final Scheduler blocking;
 
     public record RunDetailView(
@@ -118,6 +120,23 @@ public class BatchController {
             i = end + 1;
         }
         return false;
+    }
+
+    @Operation(summary = "取消作业", description = """
+            排队中直接落 ABORTED；运行中先落 ABORTED 再停执行器（本地进程 SIGKILL / K8s Job 删除），
+            已终态的记录幂等返回。需要 BATCH 角色。
+            """)
+    @ApiResponses({
+            @ApiResponse(responseCode = "200", description = "已取消，返回中止后的运行记录"),
+            @ApiResponse(responseCode = "404", description = "运行记录不存在"),
+            @ApiResponse(responseCode = "409", description = "本地执行器无法跨实例停止进程，拒绝取消")
+    })
+    @PostMapping("/runs/{id}/cancel")
+    public Mono<ResponseEntity<BatchRun>> cancel(
+            @Parameter(description = "runId") @PathVariable String id) {
+        // 查找状态库 + 调执行器都是阻塞动作
+        return Mono.fromCallable(() -> ResponseEntity.ok(dispatcher.cancel(id)))
+                .subscribeOn(blocking);
     }
 
     @Operation(summary = "运行列表流（SSE）", description = """

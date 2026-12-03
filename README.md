@@ -169,6 +169,7 @@ open http://localhost:8088/swagger-ui.html # 接口文档（OpenAPI 3 / Swagger 
 | `POST /api/batch/{job}` | 触发批作业，202 + runId；job 走白名单；带 `Idempotency-Key` 头可去重 |
 | `GET /api/batch/runs[/{id}]` | 运行记录与日志尾部；列表 = 状态库 `lake_batch.batch_runs` ∪ `ops.batch_runs` 历史（按 id 合并，库内记录优先），历史读不到时降级返回 `history.status` |
 | `GET /api/batch/runs/{id}/events` | 作业跟踪 SSE：`status` / `log` / `ping` / `end` |
+| `POST /api/batch/runs/{id}/cancel` | 取消作业（BATCH 角色）：排队中直接落 ABORTED；运行中先落 ABORTED，再杀本地进程 / 删 K8s Job；已终态幂等返回；本地执行器跨实例取消返回 409 |
 | `GET /actuator/health` | 带 `trino` 组件的健康检查 |
 
 > 除静态页面、接口文档与 `/actuator/health`、`/actuator/info` 外，所有接口都要 HTTP Basic 认证；配额超限返回 429。
@@ -268,7 +269,7 @@ open http://localhost:8088/swagger-ui.html # 接口文档（OpenAPI 3 / Swagger 
 |---|---|
 | 查询台 `#/query` | SQL 编辑器（Ctrl/⌘+Enter 执行）、结果边到边渲染（SSE）、表格（类型标注、数值右对齐、NULL 置灰）、耗时/截断提示、QueryStats、复制 TSV |
 | 表浏览 `#/tables` | 三层表清单 + 采样预览（20/50/200 行，表头带字段中文名）；表项带分层/敏感级别/新鲜度徽标，选中后显示负责人、业务域、保留期、SLA 和最近更新时间；一键「在查询台打开」 |
-| 批作业 `#/jobs` | 按白名单触发作业、运行记录自动刷新、点开看退出码/耗时/日志尾部（RUNNING 时用 SSE 实时跟） |
+| 批作业 `#/jobs` | 按白名单触发作业、运行记录自动刷新、点开看退出码/耗时/日志尾部（RUNNING 时用 SSE 实时跟）；运行中可确认后取消作业 |
 | 指标语义 `#/semantics` | 选指标/维度/过滤，预览 Trino / Spark 两种方言 SQL，或直接执行语义查询 |
 | 审计 `#/audit` | 最近审计事件（动作/身份/字段/SQL 指纹）；按事件 ID 调阅脱敏 SQL 原文、置位/解除法律保全。列表 QUERY 或 AUDITOR 角色都能看（viewer / analyst / operator / auditor 四个账号，`admin` 不行），原文与保全需 AUDITOR 角色 |
 | 数据治理 `#/governance` | 质量检查失败项、表级资产档案、表/列血缘（可反查写入 run 与快照）、保留审计事件；点 run_id 跳到对应作业日志 |

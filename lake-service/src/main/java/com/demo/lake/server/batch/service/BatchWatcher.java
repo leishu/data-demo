@@ -41,6 +41,8 @@ public class BatchWatcher {
     private static final long POLL_MILLIS = 500;
     private static final Duration PING_EVERY = Duration.ofSeconds(10);
     private static final int MAX_LINES_PER_POLL = 200;
+    /** 终态时最多连读多少批：正常两批内读空，留上限防异常流把 End 无限推迟 */
+    private static final int MAX_TERMINAL_POLLS = 100;
     /** 首帧只回放这么多历史行：长日志从头刷一遍会让详情面板等好几秒 */
     private static final int MAX_TAIL_LINES = 1000;
 
@@ -86,7 +88,7 @@ public class BatchWatcher {
         // 阻塞的状态查询也不占 Netty 事件循环；共享源只建一份 TailState，游标由所有订阅共用。
         return Mono.fromCallable(() -> {
                     BatchRun run = jobs.get(id);
-                    return new TailState(jobs, logStore, id, tail, BatchJobService.logFile(run));
+                    return new TailState(jobs, logStore, id, tail, jobs.logFile(run));
                 })
                 .subscribeOn(blocking)
                 .flatMapMany(state -> {
@@ -175,9 +177,7 @@ public class BatchWatcher {
             // 状态库里那条 RUNNING 会由对账按心跳超时收掉，不需要这里替它编造状态。
             BatchRunStatus status = run.status();
             if (status == null || status.isTerminal()) {
-                // 终态前再抽干一次，避免最后几行日志被 end 事件抢跑
-                switchToSharedIfReady(events);
-                addLogs(events, pollLogs());
+                drainBeforeEnd(events);
                 events.add(new BatchEvent.End(run));
                 finished = true;
                 return events;
@@ -191,6 +191,19 @@ public class BatchWatcher {
 
         boolean finished() {
             return finished;
+        }
+
+        /** 终态前循环读空日志：只读两批时，积压超过 400 行的尾部会被 End 抢跑 */
+        private void drainBeforeEnd(List<BatchEvent> events) {
+            for (int poll = 0; poll < MAX_TERMINAL_POLLS; poll++) {
+                switchToSharedIfReady(events);
+                List<String> lines = pollLogs();
+                if (lines.isEmpty()) {
+                    return;
+                }
+                addLogs(events, lines);
+            }
+            log.warn("作业 {} 终态日志连读 {} 批仍未空，SSE 尾部可能不完整", id, MAX_TERMINAL_POLLS);
         }
 
         /**

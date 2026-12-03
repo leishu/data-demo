@@ -11,7 +11,9 @@ import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Component;
+import org.springframework.web.server.ResponseStatusException;
 import reactor.core.Disposable;
 import reactor.core.Disposables;
 import reactor.core.publisher.Flux;
@@ -19,6 +21,7 @@ import reactor.core.publisher.Mono;
 import reactor.core.scheduler.Scheduler;
 
 import java.time.Duration;
+import java.time.Instant;
 import java.util.Map;
 
 /**
@@ -77,7 +80,9 @@ public class JobDispatcher {
                         "未知执行器: " + properties.getBatch().getExecutor());
                 continue;
             }
-            metrics.queueWait(claimed.job(), System.currentTimeMillis() - claimed.startedAt().toEpochMilli());
+            // started_ms 在认领时已改为执行开始时刻，排队耗时取 queued_ms（旧记录缺列时回退到开始时刻）
+            Instant queuedAt = claimed.queuedAt() == null ? claimed.startedAt() : claimed.queuedAt();
+            metrics.queueWait(claimed.job(), System.currentTimeMillis() - queuedAt.toEpochMilli());
             try {
                 String handle = executor.start(claimed, completion);
                 state.setHandle(claimed.id(), handle);
@@ -87,6 +92,37 @@ public class JobDispatcher {
                 completion.completed(claimed, BatchRunStatus.FAILED, 1, 0, "提交失败: " + e.getMessage());
             }
         }
+    }
+
+    /**
+     * 取消作业：QUEUED 直接落 ABORTED；RUNNING 由执行器先落 ABORTED，再停子进程 / 删 K8s Job。
+     * 已终态的记录幂等返回，避免重复杀进程。
+     *
+     * <p>本地执行器在多实例下拿不到实际进程时返回 false，这里映射成 409：
+     * 不能让调用方看到「已取消」而进程还在跑。</p>
+     */
+    public BatchRun cancel(String id) {
+        BatchRun run = state.find(id).orElseThrow(() ->
+                new ResponseStatusException(HttpStatus.NOT_FOUND, "没有这个运行记录: " + id));
+        if (run.status() == null || run.status().isTerminal()) {
+            return run;
+        }
+        if (run.status() == BatchRunStatus.QUEUED) {
+            // 还没被认领，没有真实进程要停；终态写入不占名额（见 RunStateStore#finish）
+            completion.completed(run, BatchRunStatus.ABORTED, null, 0, "用户取消排队作业");
+            return state.find(id).orElse(run.finished(BatchRunStatus.ABORTED, null, "用户取消排队作业", 0));
+        }
+        JobExecutor executor = executors.get(properties.getBatch().getExecutor());
+        if (executor == null) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "当前执行器配置不可用，无法取消: " + properties.getBatch().getExecutor());
+        }
+        String handle = state.findHandle(id).orElse(null);
+        if (!executor.cancel(run, handle, completion)) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "作业由其他实例执行，当前实例无法停止本地进程；请等待失联对账或改用 K8s 执行器");
+        }
+        return state.find(id).orElse(run.finished(BatchRunStatus.ABORTED, null, "用户取消作业", 0));
     }
 
     @PreDestroy

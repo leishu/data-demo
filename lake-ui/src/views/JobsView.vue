@@ -2,6 +2,7 @@
 import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { ElMessage } from 'element-plus/es/components/message/index.mjs'
+import { ElMessageBox } from 'element-plus/es/components/message-box/index.mjs'
 import { Loading } from '@element-plus/icons-vue'
 import { api, watchRun, watchRuns } from '@/api'
 import { loadConfig, store } from '@/store'
@@ -20,6 +21,7 @@ const submitError = ref(null)
 const detailError = ref(null)
 let lastJob = null
 const submitting = ref(null)
+const canceling = ref(null)
 const activeRun = ref(null)
 const logTail = ref([])
 const logWrap = ref(null)
@@ -106,6 +108,40 @@ async function submit(job) {
 
 function retrySubmit() {
   if (lastJob) submit(lastJob)
+}
+
+/** 用户取消：服务端先落 ABORTED 再停子进程 / K8s Job，确认后不再重复弹框 */
+async function cancelRun() {
+  const run = activeRun.value
+  if (!run || canceling.value) return
+  try {
+    await ElMessageBox.confirm(
+      `中止 ${run.job}（${run.id}）？运行中的作业会被强制结束。`,
+      '取消作业',
+      { type: 'warning', confirmButtonText: '确认取消', cancelButtonText: '返回' }
+    )
+  } catch {
+    return
+  }
+  canceling.value = run.id
+  try {
+    const updated = await api.cancelRun(run.id)
+    // 主动停流：否则 SSE 还会收到 ABORTED 的 end，再弹一次「作业结束」
+    stopFollow()
+    watching.value = false
+    activeRun.value = updated
+    if (updated.status === 'ABORTED') {
+      ElMessage.success('作业已取消')
+    } else {
+      ElMessage.info('作业已结束，无需取消')
+    }
+    await loadRuns()
+  } catch (e) {
+    detailError.value = e
+    ElMessage.error(e.message || '取消失败')
+  } finally {
+    canceling.value = null
+  }
 }
 
 function retryDetail() {
@@ -446,6 +482,16 @@ onUnmounted(() => {
             <span class="faint note mono">{{ detailRun.job || '—' }}</span>
           </div>
           <el-icon v-if="isRunning" class="is-loading loading-icon"><Loading /></el-icon>
+          <el-button
+            v-if="isRunning"
+            size="small"
+            type="danger"
+            plain
+            :loading="canceling === detailRun.id"
+            @click="cancelRun"
+          >
+            取消作业
+          </el-button>
         </div>
       </template>
 

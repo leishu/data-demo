@@ -34,6 +34,8 @@ public final class StateDbDdl {
     private static final String IDEMPOTENCY = "sql/state/33_idempotency.sql";
     private static final String BATCH_RUNS_STATUS_INDEX = "sql/state/34_batch_runs_status_index.sql";
     private static final String BATCH_COUNTERS = "sql/state/35_batch_counters.sql";
+    private static final String BATCH_RUNS_ADD_QUEUED = "sql/state/36_batch_runs_add_queued.sql";
+    private static final String BATCH_RUNS_ADD_RECOVERABLE = "sql/state/37_batch_runs_add_recoverable.sql";
     private static final String BATCH_LOG_LINES = "sql/state/40_batch_log_lines.sql";
     private static final String QUERY_TEXT = "sql/state/50_query_text.sql";
 
@@ -42,7 +44,7 @@ public final class StateDbDdl {
             QUERY_LEASES, QUERY_EVENTS, QUERY_INDEXES, QUERY_LEASES_ADD_SHARD,
             QUERY_WINDOWS, QUERY_COUNTERS,
             BATCH_RUNS, BATCH_RUNS_INDEX, BATCH_RUNS_ADD_HANDLE, IDEMPOTENCY, BATCH_RUNS_STATUS_INDEX,
-            BATCH_COUNTERS, BATCH_LOG_LINES, QUERY_TEXT));
+            BATCH_COUNTERS, BATCH_RUNS_ADD_QUEUED, BATCH_RUNS_ADD_RECOVERABLE, BATCH_LOG_LINES, QUERY_TEXT));
 
     private StateDbDdl() {
     }
@@ -92,6 +94,16 @@ public final class StateDbDdl {
 
     public static String batchCounters() {
         return one(BATCH_COUNTERS);
+    }
+
+    /** 老库升级用的列定义片段（不带分号，供 ALTER TABLE ... ADD COLUMN 拼接）。 */
+    public static String batchRunsAddQueued() {
+        return one(BATCH_RUNS_ADD_QUEUED);
+    }
+
+    /** 老库升级用的列定义片段（不带分号，供 ALTER TABLE ... ADD COLUMN 拼接）。 */
+    public static String batchRunsAddRecoverable() {
+        return one(BATCH_RUNS_ADD_RECOVERABLE);
     }
 
     public static String batchRuns() {

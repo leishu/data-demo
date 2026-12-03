@@ -124,12 +124,16 @@ public class BatchHistoryService {
         // 没有可用快照：同步单飞回源，避免 N 个页面同时打 Trino
         cacheLock.lock();
         try {
+            // 记下开始时刻：回源期间若有 invalidate()，这次结果已经过期，不能写回缓存
+            long requestedAt = System.nanoTime();
             hit = fresh(cappedLimit);
             if (hit != null) {
                 return hit;
             }
             Result loaded = load(cappedLimit);
-            cached = new Snapshot(System.nanoTime(), cappedLimit, loaded);
+            if (invalidatedAtNanos <= requestedAt) {
+                cached = new Snapshot(System.nanoTime(), cappedLimit, loaded);
+            }
             return loaded;
         } finally {
             cacheLock.unlock();

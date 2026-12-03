@@ -25,6 +25,7 @@ import java.util.concurrent.TimeUnit;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** 用 H2 验证运行态表的 SQL 行为；不依赖 infra 里的 Postgres */
@@ -237,6 +238,126 @@ class JdbcRunStateStoreTest {
         BatchRun lost = store.find("lost").orElseThrow();
         assertEquals(BatchRunStatus.FAILED, lost.status());
         assertEquals(10_000L, lost.durationMs());
+    }
+
+    @Test
+    void 认领改写开始时刻但保留入队时刻() {
+        // 状态库只存毫秒，入队时刻先对齐到毫秒再比较
+        Instant submitted = Instant.ofEpochMilli(Instant.now().minusSeconds(60).toEpochMilli());
+        store.insert(queued("claim-time", submitted), "svc-a");
+        BatchRun claimed = store.claimNextIfSlotAvailable("svc-a", 1);
+        assertNotNull(claimed);
+        assertEquals(submitted, claimed.queuedAt());
+        assertTrue(claimed.startedAt().isAfter(submitted.plusSeconds(59)), "started_ms 应是认领时刻");
+    }
+
+    @Test
+    void 减计数失败时终态写入一起回滚() throws Exception {
+        Instant now = Instant.now();
+        store.insert(queued("atomic-1", now), "svc-a");
+        store.claimNextIfSlotAvailable("svc-a", 1);
+        JdbcTemplate failing = new JdbcTemplate(ds) {
+            @Override
+            public int update(
+                    String sql,
+                    Object[] args,
+                    int[] argTypes) {
+                failIfRelease(sql);
+                return super.update(sql, args, argTypes);
+            }
+
+            @Override
+            public int update(String sql, Object... args) {
+                failIfRelease(sql);
+                return super.update(sql, args);
+            }
+
+            private void failIfRelease(String sql) {
+                if (sql.contains("batch_counters") && sql.contains("used=used-1")) {
+                    throw new IllegalStateException("模拟减计数失败");
+                }
+            }
+        };
+        JdbcRunStateStore brittle = new JdbcRunStateStore(failing,
+                new TransactionTemplate(new DataSourceTransactionManager(ds)));
+        BatchRun done = new BatchRun("atomic-1", "init", "--job init", BatchRunStatus.SUCCEEDED, 0,
+                now, Instant.now(), 100L, null, "完成");
+        assertThrows(IllegalStateException.class, () -> brittle.finish(done));
+        assertEquals(BatchRunStatus.RUNNING, store.find("atomic-1").orElseThrow().status());
+        assertEquals(1, runningCounter(), "终态没落，名额也不能扣");
+    }
+
+    @Test
+    void 对账重算修掉泄漏的计数() throws Exception {
+        store.insert(running("sync-1", Instant.now()), "svc-a");
+        try (
+                Connection conn = open();
+                Statement stmt = conn.createStatement()) {
+            stmt.executeUpdate("UPDATE lake_batch.batch_counters SET used=9 WHERE name='running'");
+        }
+        assertEquals(9, runningCounter());
+        store.syncRunningCounter();
+        assertEquals(1, runningCounter(), "按真实 RUNNING 数重算");
+    }
+
+    @Test
+    void 服务侧终态可被湖表终态覆盖且只标记一次() {
+        Instant now = Instant.now();
+        store.insert(queued("recover-1", now), "svc-a");
+        store.claimNextIfSlotAvailable("svc-a", 1);
+        store.markLost("recover-1", "实例失联", now.plusSeconds(5));
+        Instant since = now.minusSeconds(1);
+        assertEquals(1, store.recoverableTerminals(since, 50).size());
+
+        BatchRun archived = new BatchRun("recover-1", "init", "--job init", BatchRunStatus.SUCCEEDED, 0,
+                now, now.plusSeconds(10), 9_000L, null, "湖表终态");
+        store.adoptTerminal(archived);
+        BatchRun adopted = store.find("recover-1").orElseThrow();
+        assertEquals(BatchRunStatus.SUCCEEDED, adopted.status());
+        assertEquals(9_000L, adopted.durationMs());
+        assertTrue(store.recoverableTerminals(since, 50).isEmpty(), "采纳后不再重复查湖表");
+    }
+
+    @Test
+    void 停机中止留下可恢复标记() throws Exception {
+        Instant now = Instant.now();
+        store.insert(queued("abort-1", now), "svc-a");
+        store.claimNextIfSlotAvailable("svc-a", 1);
+        store.finish(new BatchRun("abort-1", "init", "--job init", BatchRunStatus.ABORTED, null,
+                now, Instant.now(), 100L, null, "服务停机"));
+        assertEquals(1, store.recoverableTerminals(now.minusSeconds(1), 50).size());
+        assertEquals(0, runningCounter());
+    }
+
+    @Test
+    void 排队中取消落终态但不归还名额也不标可恢复() throws Exception {
+        Instant now = Instant.now();
+        store.insert(queued("queued-cancel", now), "svc-a");
+        assertEquals(0, runningCounter(), "排队记录没有占用名额");
+
+        store.finish(new BatchRun("queued-cancel", "init", "--job init", BatchRunStatus.ABORTED, null,
+                now, Instant.now(), 0L, null, "用户取消排队作业"));
+
+        BatchRun canceled = store.find("queued-cancel").orElseThrow();
+        assertEquals(BatchRunStatus.ABORTED, canceled.status());
+        assertEquals(0, runningCounter(), "排队取消不能把计数扣成负数");
+        assertTrue(store.recoverableTerminals(now.minusSeconds(1), 50).isEmpty(),
+                "排队取消没有真实执行，不应等湖表终态");
+        assertEquals(0, store.queuedCount());
+    }
+
+    @Test
+    void 可恢复终态按时间正序限量返回() {
+        Instant now = Instant.now();
+        for (int index = 1; index <= 3; index++) {
+            store.insert(queued("recover-limit-" + index, now.plusSeconds(index)), "svc-a");
+            store.claimNextIfSlotAvailable("svc-a", 10);
+            store.markLost("recover-limit-" + index, "实例失联", now.plusSeconds(index));
+        }
+        List<BatchRun> first = store.recoverableTerminals(now.minusSeconds(1), 2);
+        assertEquals(2, first.size());
+        assertEquals("recover-limit-1", first.getFirst().id());
+        assertEquals("recover-limit-2", first.getLast().id());
     }
 
     private static BatchRun queued(String id, Instant started) {

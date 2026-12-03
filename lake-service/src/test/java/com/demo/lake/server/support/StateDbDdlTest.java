@@ -54,4 +54,14 @@ class StateDbDdlTest {
         assertTrue(StateDbDdl.batchRuns().contains(definition), "建表与迁移的列定义不一致");
         assertFalse(definition.contains(";"), "列定义片段不能带分号");
     }
+
+    @Test
+    void 新增列定义与建表保持一致() {
+        for (String definition : List.of(
+                StateDbDdl.batchRunsAddQueued().trim(),
+                StateDbDdl.batchRunsAddRecoverable().trim())) {
+            assertTrue(StateDbDdl.batchRuns().contains(definition), "建表与迁移的列定义不一致: " + definition);
+            assertFalse(definition.contains(";"), "列定义片段不能带分号");
+        }
+    }
 }

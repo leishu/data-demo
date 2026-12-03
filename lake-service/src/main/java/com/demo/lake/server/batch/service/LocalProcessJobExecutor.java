@@ -89,6 +89,8 @@ public class LocalProcessJobExecutor implements JobExecutor {
                     flush(logFile, cursor, run.id());
                     long elapsed = System.currentTimeMillis() - start;
                     if (finished) {
+                        // 先把日志搬空再落终态：调用方一看到终态，tail/SSE 就能看到完整尾部
+                        flushAll(logFile, cursor, run.id());
                         int exit = process.exitValue();
                         job.complete(exit == 0 ? BatchRunStatus.SUCCEEDED : BatchRunStatus.FAILED, exit,
                                 exit == 0 ? "完成" : "退出码 " + exit + "，看日志尾部");
@@ -96,6 +98,7 @@ public class LocalProcessJobExecutor implements JobExecutor {
                     }
                     if (elapsed >= timeout * 1000L) {
                         process.destroyForcibly();
+                        flushAll(logFile, cursor, run.id());
                         job.complete(BatchRunStatus.TIMEOUT, null, "超过 " + timeout + "s 未结束，已强制结束");
                         break;
                     }
@@ -104,8 +107,8 @@ public class LocalProcessJobExecutor implements JobExecutor {
                 interrupted = true;
                 job.complete(BatchRunStatus.FAILED, null, "被中断");
             } finally {
-                // 进程退出后可能还有几行没捞到，最后补一次；补日志也要在恢复中断标志之前做
-                flush(logFile, cursor, run.id());
+                // 进程退出后不会再有下一拍：这里必须读到空，否则超过 4MB 的积压会永久丢失
+                flushAll(logFile, cursor, run.id());
                 active.remove(run.id());
                 if (interrupted) {
                     Thread.currentThread().interrupt();
@@ -141,6 +144,43 @@ public class LocalProcessJobExecutor implements JobExecutor {
         }
     }
 
+    /** 进程已退出：没有下一拍来追积压，循环到读空为止 */
+    private void flushAll(
+            Path logFile,
+            LogTailCursor cursor,
+            String runId) {
+        if (logFile == null) {
+            return;
+        }
+        try {
+            while (true) {
+                List<String> lines = cursor.poll(logFile, Integer.MAX_VALUE);
+                if (lines.isEmpty()) {
+                    return;
+                }
+                logStore.append(runId, lines);
+            }
+        } catch (IOException e) {
+            log.debug("读取作业日志失败 run={}: {}", runId, e.getMessage());
+        }
+    }
+
+    @Override
+    public boolean cancel(
+            BatchRun run,
+            String handle,
+            JobOutcomeListener listener) {
+        ActiveJob job = active.get(run.id());
+        if (job == null) {
+            // 本地子进程无法跨实例杀：明确拒绝，别写一个「已中止」但进程还在跑的假状态
+            return false;
+        }
+        // 先写 ABORTED，再杀进程：等待线程随后看到的非 0 退出码不会再覆盖成 FAILED
+        job.complete(BatchRunStatus.ABORTED, null, "用户取消作业");
+        job.process().destroyForcibly();
+        return true;
+    }
+
     @Override
     public void cancel(String handle) {
         if (handle == null || !handle.startsWith("pid:")) {
@@ -148,8 +188,12 @@ public class LocalProcessJobExecutor implements JobExecutor {
         }
         try {
             long pid = Long.parseLong(handle.substring(4));
-            active.values().stream().map(ActiveJob::process)
-                    .filter(p -> p.pid() == pid).forEach(Process::destroyForcibly);
+            active.values().stream()
+                    .filter(job -> job.process().pid() == pid)
+                    .forEach(job -> {
+                        job.complete(BatchRunStatus.ABORTED, null, "用户取消作业");
+                        job.process().destroyForcibly();
+                    });
         } catch (NumberFormatException e) {
             log.warn("非法本地进程句柄: {}", handle);
         }

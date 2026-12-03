@@ -1,12 +1,16 @@
 package com.demo.lake.server.controller;
 
+import com.demo.lake.common.batch.BatchRunStatus;
+import com.demo.lake.server.batch.model.BatchRun;
 import com.demo.lake.server.batch.model.RunsView;
 import com.demo.lake.server.batch.service.BatchJobService;
+import com.demo.lake.server.batch.service.JobDispatcher;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import reactor.core.scheduler.Schedulers;
 
+import java.time.Instant;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -49,7 +53,7 @@ class BatchControllerTest {
                 return VIEW;
             }
         };
-        BatchController controller = new BatchController(service, null, Schedulers.immediate());
+        BatchController controller = new BatchController(service, null, null, Schedulers.immediate());
 
         ResponseEntity<RunsView> notModified = controller.runs(20, etag).block();
         assertEquals(HttpStatus.NOT_MODIFIED, notModified.getStatusCode());
@@ -59,5 +63,22 @@ class BatchControllerTest {
         ResponseEntity<RunsView> ok = controller.runs(20, "W/" + etag).block();
         assertEquals(HttpStatus.OK, ok.getStatusCode());
         assertEquals(VIEW, ok.getBody());
+    }
+
+    @Test
+    void 取消接口把runId交给调度器并返回终态() {
+        BatchRun aborted = new BatchRun("run-1", "init", "--job init", BatchRunStatus.ABORTED, null,
+                Instant.now(), Instant.now(), 100L, null, "用户取消作业");
+        JobDispatcher dispatcher = new JobDispatcher(null, null, null, null, null, null, null, null) {
+            @Override
+            public BatchRun cancel(String id) {
+                assertEquals("run-1", id);
+                return aborted;
+            }
+        };
+        BatchController controller = new BatchController(null, null, dispatcher, Schedulers.immediate());
+        ResponseEntity<BatchRun> response = controller.cancel("run-1").block();
+        assertEquals(HttpStatus.OK, response.getStatusCode());
+        assertEquals(aborted, response.getBody());
     }
 }

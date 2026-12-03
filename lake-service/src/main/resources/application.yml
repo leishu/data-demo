@@ -141,6 +141,9 @@ lake:
       stale-after-seconds: 120
       reconcile-seconds: 60
       log-retention-days: 7
+      # 服务侧终态（失联/停机/取消）等待湖表真实终态的窗口与每轮探测上限
+      recoverable-window-minutes: 360
+      recoverable-batch: 50
 
 logging:
   level:

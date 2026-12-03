@@ -16,4 +16,20 @@ public interface JobExecutor {
     /** 尽力取消；本地进程 SIGKILL，K8s Job 删除 */
     default void cancel(String handle) {
     }
+
+    /**
+     * 带运行上下文的取消：实现必须先落 ABORTED 终态，再停真实资源。
+     *
+     * <p>默认退回只有句柄的老接口；本地与 K8s 执行器覆盖它，避免等待线程把取消记成 FAILED。</p>
+     *
+     * @return 是否由本实例接管了取消。本地执行器在多实例下拿不到进程时返回 false，
+     *         让调用方明确拒绝，而不是写一个「已中止」但进程仍在跑的假状态。
+     */
+    default boolean cancel(
+            BatchRun run,
+            String handle,
+            JobOutcomeListener listener) {
+        cancel(handle);
+        return true;
+    }
 }

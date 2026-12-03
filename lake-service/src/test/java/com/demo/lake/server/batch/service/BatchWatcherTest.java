@@ -20,6 +20,7 @@ import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -146,6 +147,36 @@ class BatchWatcherTest {
                 late.dispose();
             }
         }
+    }
+
+    @Test
+    void 终态前循环读空超过两批的日志() {
+        BatchJobServiceTest.InMemoryRunStateStore store = new BatchJobServiceTest.InMemoryRunStateStore();
+        // 首帧只回放一行，剩下的 899 行要靠终态前循环抽干（每批 200）
+        BatchJobServiceTest.InMemoryLogStore logStore = new BatchJobServiceTest.InMemoryLogStore() {
+            @Override
+            public List<LogLine> tail(String runId, int limit) {
+                List<LogLine> all = super.tail(runId, Integer.MAX_VALUE);
+                return all.isEmpty() ? List.of() : List.of(all.getFirst());
+            }
+        };
+        List<String> expected = IntStream.range(0, 900).mapToObj(index -> "line-" + index).toList();
+        logStore.append("watch-drain", expected);
+        BatchRun run = new BatchRun("watch-drain", "init", "--job init", BatchRunStatus.SUCCEEDED, 0,
+                Instant.now(), Instant.now(), 100L, null, "完成");
+        store.insert(run, "svc-a");
+
+        BatchJobService jobs = new BatchJobService(new LakeProperties(), null, store, logStore,
+                new BatchIdentity(), new RunningRunRegistry(), null, null, null, Schedulers.boundedElastic());
+        BatchWatcher watcher = new BatchWatcher(jobs, logStore, Schedulers.boundedElastic());
+
+        List<BatchEvent> events = watcher.watch("watch-drain", 40)
+                .collectList().block(Duration.ofSeconds(5));
+        List<String> received = events.stream()
+                .filter(event -> event instanceof BatchEvent.Log)
+                .flatMap(event -> ((BatchEvent.Log) event).lines().stream())
+                .toList();
+        assertEquals(expected, received, "终态前必须循环读空，不能只抽两批 200 行");
     }
 
     @Test

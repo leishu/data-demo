@@ -66,6 +66,20 @@ Iceberg 是存储/表格式层（format-version=2）；catalog：本地为 hadoo
 
 10. **长任务用 SSE，不用轮询**。查询结果和作业跟踪都是一条长连接推到底；客户端断开时服务端 `stmt.cancel()` / 停日志游标。
 
+11. **调度计数与终态同一事务，服务侧终态只是可恢复快照**。
+    `finish` / `markLost` 先锁 `batch_counters.running` 行，再把终态与 `used=used-1` 一起提交；
+    第二步失败时第一步回滚，不会留下「终态落了、名额没还」的泄漏。QUEUED 记录取消时只改状态、
+    不归还名额（它从未占用）。对账每轮还会按真实 RUNNING 数重算一次，兜底修掉历史脏数据。
+    K8s watch 随服务进程消失、停机/取消 RUNNING 作业落 ABORTED 时用 `recoverable='Y'` 留标记：
+    湖表 `ops.batch_runs` 的终态才是权威，对账（或详情首次探到终态）用湖表终态覆盖它并清标记。
+    可恢复窗口与每轮探测条数由 `lake.batch.state.recoverable-window-minutes` /
+    `recoverable-batch` 限制，避免积压时每分钟对 Trino 发大量查询。
+
+12. **开始时刻与排队时刻分列**。`queued_ms` 保留入队时刻，`CLAIM_RUN` 把 `started_ms` 改写成真正
+    开始执行的时刻；排队耗时与执行耗时不再混在一个字段里（失联终态的 duration 也才和正常终态同口径）。
+    终态 SSE 在发 `End` 前循环读空日志（上限 100 批），本地执行器在进程退出后无上限 drain，
+    K8s 执行器在终态写库前先等日志线程读到 EOF，避免积压超过 4MB / 两批 200 行或终态先到时尾部丢行。
+
 ## 4. 模块依赖关系
 
 ```
@@ -113,6 +127,8 @@ lake-ui：独立 Vue 前端，构建产物进 lake-service 静态资源，不参
 - **TableRef / catalog.db.table**：所有作业与 DDL 的统一引用形式。
 - **SSE / streaming**：查询与作业结果的长连接推送（`meta` → `rows` → `done`）。
 - **quota**：查询并发/频率限制（429），放 Postgres。
+- **queued_ms / started_ms**：入队时刻 / 真正开始执行的时刻；前者算排队耗时，后者算执行耗时。
+- **recoverable**：`lake_batch.batch_runs` 上的标记，表示当前终态来自服务侧（失联/停机/取消），仍可被湖表终态覆盖。
 
 ## 8. 资产目录的数据来源
 

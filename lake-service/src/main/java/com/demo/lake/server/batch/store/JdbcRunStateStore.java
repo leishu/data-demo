@@ -54,21 +54,21 @@ public class JdbcRunStateStore implements RunStateStore {
     private static final String S_FAILED = BatchRunStatus.FAILED.name();
 
     private static final String SELECT = """
-            SELECT run_id, job, command, status, exit_code, started_ms,
+            SELECT run_id, job, command, status, exit_code, started_ms, queued_ms,
             finished_ms, duration_ms, log_file, message FROM %s
             """.formatted(TABLE);
 
     private static final String INSERT_RUN = """
             INSERT INTO %s (run_id, job, command, status, exit_code,
-            started_ms, finished_ms, duration_ms, log_file, message, owner, heartbeat_ms, updated_ms)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
+            started_ms, queued_ms, finished_ms, duration_ms, log_file, message, owner, heartbeat_ms, updated_ms)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
             """.formatted(TABLE);
 
     // insert 各列的类型：null 值按列类型 setNull（默认推断会丢失列类型，跨 H2/Postgres 不稳）
     private static final int[] INSERT_RUN_TYPES = new int[]{
             Types.VARCHAR, Types.VARCHAR, Types.VARCHAR, Types.VARCHAR, Types.INTEGER,
-            Types.BIGINT, Types.BIGINT, Types.BIGINT, Types.VARCHAR, Types.VARCHAR,
-            Types.VARCHAR, Types.BIGINT, Types.BIGINT};
+            Types.BIGINT, Types.BIGINT, Types.BIGINT, Types.BIGINT, Types.VARCHAR,
+            Types.VARCHAR, Types.VARCHAR, Types.BIGINT, Types.BIGINT};
 
     private static final String FIND_COLUMN = """
             SELECT 1 FROM information_schema.columns
@@ -84,9 +84,22 @@ public class JdbcRunStateStore implements RunStateStore {
     private static final String SELECT_BY_ID = SELECT + " WHERE run_id=?";
     private static final String SELECT_RECENT = SELECT + " ORDER BY started_ms DESC LIMIT ?";
     private static final String SELECT_STALE = SELECT + " WHERE status=? AND heartbeat_ms < ? ORDER BY started_ms";
+    /** 只捞「终态由服务侧产生」的记录：湖表终态到达后由对账覆盖并清掉标记，不会重复查 Trino */
+    private static final String SELECT_RECOVERABLE = SELECT
+            + " WHERE recoverable='Y' AND updated_ms >= ? ORDER BY updated_ms LIMIT ?";
     private static final String FINISH_RUN = """
             UPDATE %s SET status=?, exit_code=?, finished_ms=?,
             duration_ms=?, message=?, updated_ms=? WHERE run_id=? AND status=?
+            """.formatted(TABLE);
+    /** 停机/取消产生的 ABORTED 不是作业真实终态：留标记等对账从湖表拿回真相 */
+    private static final String FINISH_RECOVERABLE_RUN = """
+            UPDATE %s SET status=?, exit_code=?, finished_ms=?,
+            duration_ms=?, message=?, updated_ms=?, recoverable='Y' WHERE run_id=? AND status=?
+            """.formatted(TABLE);
+    /** 采纳湖表终态：名额在落服务侧终态时已经归还，这里不能再动 batch_counters */
+    private static final String ADOPT_TERMINAL = """
+            UPDATE %s SET status=?, exit_code=?, finished_ms=?,
+            duration_ms=?, message=?, updated_ms=?, recoverable=NULL WHERE run_id=?
             """.formatted(TABLE);
     private static final String HEARTBEAT = """
             UPDATE %s SET heartbeat_ms=?, updated_ms=?
@@ -99,23 +112,28 @@ public class JdbcRunStateStore implements RunStateStore {
             """;
     private static final String MARK_LOST = """
             UPDATE %s SET status=?, exit_code=1, finished_ms=?,
-            duration_ms=? - started_ms, message=?, updated_ms=? WHERE run_id=? AND status=?
+            duration_ms=? - started_ms, message=?, updated_ms=?, recoverable='Y'
+            WHERE run_id=? AND status=?
             """.formatted(TABLE);
     private static final String COUNT_BY_STATUS = "SELECT COUNT(*) FROM " + TABLE + " WHERE status=?";
     private static final String SELECT_CLAIM_CANDIDATE = """
             SELECT run_id FROM %s
             WHERE status=? ORDER BY started_ms LIMIT 1
             """.formatted(TABLE);
+    /** 认领时把 started_ms 改成真正的执行开始时刻，入队时刻挪到 queued_ms（排队耗时不再混进执行耗时） */
     private static final String CLAIM_RUN = """
-            UPDATE %s SET status=?, owner=?, heartbeat_ms=?, updated_ms=?
-            WHERE run_id=? AND status=?
+            UPDATE %s SET status=?, owner=?, heartbeat_ms=?, updated_ms=?,
+            started_ms=?, queued_ms=started_ms WHERE run_id=? AND status=?
             """.formatted(TABLE);
     private static final String SELECT_CLAIM_CANDIDATE_SKIP = SELECT_CLAIM_CANDIDATE + " FOR UPDATE SKIP LOCKED";
+    private static final String FIND_HANDLE = "SELECT handle FROM " + TABLE + " WHERE run_id=?";
     private static final String INSERT_RUNNING_COUNTER = "INSERT INTO " + BATCH_COUNTERS + " (name, used) VALUES (?,0)";
     private static final String TAKE_RUNNING =
             "UPDATE " + BATCH_COUNTERS + " SET used=used+1 WHERE name=? AND used<?";
     private static final String RELEASE_RUNNING =
             "UPDATE " + BATCH_COUNTERS + " SET used=used-1 WHERE name=? AND used>0";
+    /** 与 TAKE/RELEASE_RUNNING 抢同一行锁：对账重算时认领和终态减一都不会插进来 */
+    private static final String LOCK_RUNNING = "SELECT used FROM " + BATCH_COUNTERS + " WHERE name=? FOR UPDATE";
     private static final String SYNC_RUNNING =
             "UPDATE " + BATCH_COUNTERS + " SET used=(SELECT COUNT(*) FROM " + TABLE + " WHERE status=?) WHERE name=?";
     private static final String SET_HANDLE = "UPDATE " + TABLE + " SET handle=?, updated_ms=? WHERE run_id=?";
@@ -140,6 +158,8 @@ public class JdbcRunStateStore implements RunStateStore {
             }
             // 老库升级：幂等/调度引入的新列按需补上（Postgres 与 H2 都支持 information_schema）
             ensureColumn("handle", StateDbDdl.batchRunsAddHandle());
+            ensureColumn("queued_ms", StateDbDdl.batchRunsAddQueued());
+            ensureColumn("recoverable", StateDbDdl.batchRunsAddRecoverable());
             jdbc.execute(StateDbDdl.idempotency());
             jdbc.execute(StateDbDdl.batchCounters());
             DbLocks.ensure(jdbc.getDataSource(), DbLocks.SUBMIT, DbLocks.DISPATCH);
@@ -161,10 +181,23 @@ public class JdbcRunStateStore implements RunStateStore {
     }
 
     private void ensureColumn(String name, String ddl) {
-        List<Long> found = jdbc.query(FIND_COLUMN, (rs, n) -> rs.getLong(1), new Object[]{name});
-        if (found.isEmpty()) {
-            jdbc.execute(String.format(ADD_COLUMN, ddl));
+        if (columnExists(name)) {
+            return;
         }
+        try {
+            jdbc.execute(String.format(ADD_COLUMN, ddl));
+        } catch (DataAccessException e) {
+            // 多实例同时升级：另一个实例刚加过这一列，重新确认后继续，别让整个 init 失败
+            if (columnExists(name)) {
+                log.debug("列已由其他实例添加: {}", name);
+                return;
+            }
+            throw e;
+        }
+    }
+
+    private boolean columnExists(String name) {
+        return !jdbc.query(FIND_COLUMN, (rs, n) -> rs.getLong(1), new Object[]{name}).isEmpty();
     }
 
     @Override
@@ -232,6 +265,7 @@ public class JdbcRunStateStore implements RunStateStore {
                 run.status() == null ? null : run.status().name(),
                 run.exitCode(),
                 run.startedAt().toEpochMilli(),
+                run.queuedAt() == null ? run.startedAt().toEpochMilli() : run.queuedAt().toEpochMilli(),
                 run.finishedAt() == null ? null : run.finishedAt().toEpochMilli(),
                 run.durationMs(),
                 run.logFile(),
@@ -244,15 +278,42 @@ public class JdbcRunStateStore implements RunStateStore {
 
     @Override
     public void finish(BatchRun run) {
-        int changed = jdbc.update(FINISH_RUN,
-                new Object[]{run.status() == null ? null : run.status().name(), run.exitCode(),
-                        run.finishedAt() == null ? System.currentTimeMillis() : run.finishedAt().toEpochMilli(),
-                        run.durationMs(), run.message(), System.currentTimeMillis(), run.id(), S_RUNNING},
-                new int[]{Types.VARCHAR, Types.INTEGER, Types.BIGINT, Types.BIGINT, Types.VARCHAR,
-                        Types.BIGINT, Types.VARCHAR, Types.VARCHAR});
-        if (changed == 1) {
-            releaseRunning();
-        }
+        String runningSql = run.status() == BatchRunStatus.ABORTED ? FINISH_RECOVERABLE_RUN : FINISH_RUN;
+        tx.executeWithoutResult(status -> jdbc.execute((ConnectionCallback<Void>) conn -> {
+            // 名额归还和终态写入同一事务：第二步失败时第一步一起回滚，used 不会永久泄漏
+            lockRunningCounter();
+            int changed = jdbc.update(runningSql, bindFinish(run, S_RUNNING), FINISH_TYPES);
+            if (changed == 1) {
+                releaseRunning();
+            } else {
+                // 排队中取消：没占过名额，只把 QUEUED 改成终态；作业从未执行，也不标 recoverable
+                jdbc.update(FINISH_RUN, bindFinish(run, S_QUEUED), FINISH_TYPES);
+            }
+            return null;
+        }));
+    }
+
+    private static Object[] bindFinish(BatchRun run, String expectedStatus) {
+        long now = System.currentTimeMillis();
+        return new Object[]{
+                run.status() == null ? null : run.status().name(),
+                run.exitCode(),
+                run.finishedAt() == null ? now : run.finishedAt().toEpochMilli(),
+                run.durationMs(),
+                run.message(),
+                now,
+                run.id(),
+                expectedStatus,
+        };
+    }
+
+    private static final int[] FINISH_TYPES = new int[]{
+            Types.VARCHAR, Types.INTEGER, Types.BIGINT, Types.BIGINT, Types.VARCHAR,
+            Types.BIGINT, Types.VARCHAR, Types.VARCHAR};
+
+    private void lockRunningCounter() {
+        // SELECT ... FOR UPDATE 与认领的条件加一、终态减一抢同一行，确保重算窗口里没有并发写入
+        jdbc.queryForObject(LOCK_RUNNING, Long.class, RUNNING_NAME);
     }
 
     @Override
@@ -311,17 +372,58 @@ public class JdbcRunStateStore implements RunStateStore {
             String id,
             String message,
             Instant now) {
-        int changed = jdbc.update(MARK_LOST,
-                new Object[]{S_FAILED, now.toEpochMilli(), now.toEpochMilli(), message, now.toEpochMilli(), id, S_RUNNING},
-                new int[]{Types.VARCHAR, Types.BIGINT, Types.BIGINT, Types.VARCHAR, Types.BIGINT, Types.VARCHAR, Types.VARCHAR});
-        if (changed == 1) {
-            releaseRunning();
-        }
+        tx.executeWithoutResult(status -> jdbc.execute((ConnectionCallback<Void>) conn -> {
+            lockRunningCounter();
+            int changed = jdbc.update(MARK_LOST,
+                    new Object[]{S_FAILED, now.toEpochMilli(), now.toEpochMilli(), message,
+                            now.toEpochMilli(), id, S_RUNNING},
+                    new int[]{Types.VARCHAR, Types.BIGINT, Types.BIGINT, Types.VARCHAR,
+                            Types.BIGINT, Types.VARCHAR, Types.VARCHAR});
+            if (changed == 1) {
+                releaseRunning();
+            }
+            return null;
+        }));
     }
 
     /** 终态只减一次：UPDATE 带 RUNNING 条件，重复回调不会把计数扣成负数 */
     private void releaseRunning() {
         jdbc.update(RELEASE_RUNNING, RUNNING_NAME);
+    }
+
+    /**
+     * 按真实 RUNNING 记录重算计数器，兜底修掉历史遗留的泄漏（例如旧版本只落终态没减计数）。
+     * 与认领/终态共用计数器行锁，重算出来的值不会被并发写入覆盖。
+     */
+    @Override
+    public void syncRunningCounter() {
+        tx.executeWithoutResult(status -> jdbc.execute((ConnectionCallback<Void>) conn -> {
+            lockRunningCounter();
+            jdbc.update(SYNC_RUNNING, S_RUNNING, RUNNING_NAME);
+            return null;
+        }));
+    }
+
+    @Override
+    public List<BatchRun> recoverableTerminals(Instant since, int limit) {
+        return jdbc.query(SELECT_RECOVERABLE,
+                (rs, n) -> map(rs),
+                new Object[]{since.toEpochMilli(), Math.max(1, limit)});
+    }
+
+    @Override
+    public void adoptTerminal(BatchRun archived) {
+        jdbc.update(ADOPT_TERMINAL,
+                new Object[]{
+                        archived.status() == null ? null : archived.status().name(),
+                        archived.exitCode(),
+                        archived.finishedAt() == null ? System.currentTimeMillis() : archived.finishedAt().toEpochMilli(),
+                        archived.durationMs(),
+                        archived.message(),
+                        System.currentTimeMillis(),
+                        archived.id()},
+                new int[]{Types.VARCHAR, Types.INTEGER, Types.BIGINT, Types.BIGINT, Types.VARCHAR,
+                        Types.BIGINT, Types.VARCHAR});
     }
 
     @Override
@@ -395,8 +497,9 @@ public class JdbcRunStateStore implements RunStateStore {
         String id = ids.getFirst();
         long now = System.currentTimeMillis();
         int changed = jdbc.update(CLAIM_RUN,
-                new Object[]{S_RUNNING, owner, now, now, id, S_QUEUED},
-                new int[]{Types.VARCHAR, Types.VARCHAR, Types.BIGINT, Types.BIGINT, Types.VARCHAR, Types.VARCHAR});
+                new Object[]{S_RUNNING, owner, now, now, now, id, S_QUEUED},
+                new int[]{Types.VARCHAR, Types.VARCHAR, Types.BIGINT, Types.BIGINT, Types.BIGINT,
+                        Types.VARCHAR, Types.VARCHAR});
         // 多实例可能同时看到同一个候选；只有抢到 update 的那个实例真正执行
         if (changed == 0) {
             return null;
@@ -414,9 +517,18 @@ public class JdbcRunStateStore implements RunStateStore {
                 new int[]{Types.VARCHAR, Types.BIGINT, Types.VARCHAR});
     }
 
+    @Override
+    public Optional<String> findHandle(String runId) {
+        List<String> handles = jdbc.query(FIND_HANDLE,
+                (rs, n) -> rs.getString(1),
+                new Object[]{runId});
+        return handles.isEmpty() ? Optional.empty() : Optional.ofNullable(handles.getFirst());
+    }
+
     private static BatchRun map(ResultSet rs) throws SQLException {
         Long finished = (Long) rs.getObject("finished_ms");
         Long duration = (Long) rs.getObject("duration_ms");
+        Long queued = (Long) rs.getObject("queued_ms");
         Integer exit = (Integer) rs.getObject("exit_code");
         return new BatchRun(
                 rs.getString("run_id"),
@@ -428,6 +540,7 @@ public class JdbcRunStateStore implements RunStateStore {
                 finished == null ? null : Instant.ofEpochMilli(finished),
                 duration,
                 rs.getString("log_file"),
-                rs.getString("message"));
+                rs.getString("message"),
+                queued == null ? null : Instant.ofEpochMilli(queued));
     }
 }

@@ -40,6 +40,8 @@ import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentMap;
 import java.util.regex.Pattern;
 
 /**
@@ -58,6 +60,9 @@ public class BatchJobService {
     private static final int MAX_IDEMPOTENCY_KEY = 128;
     /** SSE 源一次取的上限；各订阅者再按自己的 limit 截断 */
     private static final int STREAM_LIMIT = 100;
+    /** 详情里等待湖表终态的探测间隔：SSE 每 500ms 调一次 get()，不能每次都打 Trino */
+    private static final long ARCHIVE_CHECK_INTERVAL_MS = 2_000;
+    private static final int MAX_ARCHIVE_CHECKS = 1_000;
     private static final Pattern IDEMPOTENCY_KEY = Pattern.compile("[A-Za-z0-9._:-]{1,128}");
     /** 开始时间倒序；历史记录时间解析失败时是 null，排到最后 */
     private static final Comparator<BatchRun> NEWEST_FIRST =
@@ -88,6 +93,8 @@ public class BatchJobService {
     private Flux<RunsView> sharedRuns;
     /** 共享源最近一次列表：share() 没有 replay，后加入的订阅者靠它补首帧 */
     private volatile RunsView latestRuns;
+    /** 每个 run 下次允许查湖表终态的时刻，避免 SSE 轮询把 Trino 打爆 */
+    private final ConcurrentMap<String, Long> archiveChecks = new ConcurrentHashMap<>();
 
     @PostConstruct
     void startMaintenance() {
@@ -124,7 +131,7 @@ public class BatchJobService {
                 .subscribe());
     }
 
-    /** 失联的 RUNNING：能从湖表拿到终态就采纳，否则落「实例失联」终态；顺带清理过期日志行 */
+    /** 失联的 RUNNING：能从湖表拿到终态就采纳，否则落「实例失联」终态；顺带重算并发计数、清理过期日志行 */
     private void reconcile() {
         auditTextStore.purge(Instant.now());
         int removed = logStore.purge(Instant.now().minus(
@@ -132,6 +139,8 @@ public class BatchJobService {
         if (removed > 0) {
             log.debug("清理过期作业日志 {} 行", removed);
         }
+        // 兜底：旧版本只落终态没减计数时会留下泄漏，按真实 RUNNING 数重算（与认领/终态共用行锁）
+        state.syncRunningCounter();
         Instant cutoff = Instant.now().minusSeconds(Math.max(30, properties.getBatch().getState().getStaleAfterSeconds()));
         for (BatchRun stale : state.staleRunning(cutoff)) {
             BatchRun archived = history.find(stale.id());
@@ -141,6 +150,21 @@ public class BatchJobService {
             } else {
                 state.markLost(stale.id(), "运行实例失联（心跳超时），请查看作业日志", Instant.now());
                 log.warn("对账：{} 没有可用终态，标记实例失联", stale.id());
+            }
+        }
+        // K8s watch 随进程消失、停机被记成 ABORTED 的作业：湖表终态写入后仍有机会被采纳。
+        // 窗口 + 每轮条数都设上限，避免积压时每分钟对 Trino 发大量 find。
+        Instant recoverableSince = Instant.now().minus(
+                Math.max(1, properties.getBatch().getState().getRecoverableWindowMinutes()),
+                java.time.temporal.ChronoUnit.MINUTES);
+        int recoverableBatch = Math.max(1, properties.getBatch().getState().getRecoverableBatch());
+        for (BatchRun recoverable : state.recoverableTerminals(recoverableSince, recoverableBatch)) {
+            BatchRun archived = history.find(recoverable.id());
+            if (isArchivedTerminal(archived)) {
+                state.adoptTerminal(archived);
+                archiveChecks.remove(recoverable.id());
+                log.info("对账：{} 用湖表终态 {} 覆盖服务侧终态 {}", recoverable.id(), archived.status(),
+                        recoverable.status());
             }
         }
     }
@@ -175,7 +199,14 @@ public class BatchJobService {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Idempotency-Key 只能是字母数字与 . _ : -，最长 128 字符");
         }
         if (key != null) {
-            BatchRun existing = state.findByIdempotencyKey(key).orElse(null);
+            BatchRun existing;
+            try {
+                existing = state.findByIdempotencyKey(key).orElse(null);
+            } catch (RuntimeException e) {
+                // 提交快路径也必须和 submitQueued 一样映射成 503，不能漏成通用 500
+                log.error("查幂等键失败 {}", key, e);
+                throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "运行状态库不可用，无法提交作业", e);
+            }
             if (existing != null) {
                 log.info("幂等命中 {} -> {}", key, existing.id());
                 return existing;
@@ -212,7 +243,13 @@ public class BatchJobService {
         }
         if (!run.id().equals(winner)) {
             log.info("幂等命中 {} -> {}", key, winner);
-            BatchRun existing = state.find(winner).orElse(null);
+            BatchRun existing;
+            try {
+                existing = state.find(winner).orElse(null);
+            } catch (RuntimeException e) {
+                log.error("查幂等命中的运行记录失败 {}", winner, e);
+                throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "运行状态库不可用，无法提交作业", e);
+            }
             if (existing == null) {
                 throw new IllegalStateException("幂等键指向的运行记录不存在: " + winner);
             }
@@ -308,13 +345,28 @@ public class BatchJobService {
     }
 
     /**
-     * 先看运行状态库，命中就直接返回（SSE 每 500ms 调一次，不能每次都去打 Trino）；
-     * 只有状态库里没有的记录（命令行直跑、历史归档）才回落湖表。
+     * 先看运行状态库；RUNNING 记录按节流间隔探一次湖表，拿到终态就写回状态库，
+     * 让列表 / 详情 / SSE 不再出现「列表已成功、详情还 Running」的窗口。
+     * 只有状态库里没有的记录（命令行直跑、历史归档）才直接回落湖表。
+     *
+     * <p>QUEUED 不可能有归档终态，不探测；RUNNING 采纳终态时走 {@link RunStateStore#finish}
+     * 而不是 {@link RunStateStore#adoptTerminal}，因为前者会一并归还并发名额。</p>
      */
     public BatchRun get(String id) {
         try {
             BatchRun live = state.find(id).orElse(null);
             if (live != null) {
+                if (live.status() != BatchRunStatus.RUNNING || history == null || !shouldCheckArchive(id)) {
+                    return live;
+                }
+                BatchRun archived = history.find(id);
+                if (isArchivedTerminal(archived)) {
+                    state.finish(archived);
+                    liveRuns.remove(id);
+                    history.invalidate();
+                    archiveChecks.remove(id);
+                    return live.adopted(archived);
+                }
                 return live;
             }
         } catch (RuntimeException e) {
@@ -333,6 +385,19 @@ public class BatchJobService {
 
     private static boolean isTerminal(BatchRunStatus status) {
         return status != null && status.isTerminal();
+    }
+
+    private boolean shouldCheckArchive(String id) {
+        long now = System.currentTimeMillis();
+        long next = archiveChecks.getOrDefault(id, 0L);
+        if (now < next) {
+            return false;
+        }
+        if (archiveChecks.size() >= MAX_ARCHIVE_CHECKS) {
+            archiveChecks.clear();
+        }
+        archiveChecks.put(id, now + ARCHIVE_CHECK_INTERVAL_MS);
+        return true;
     }
 
     /** 读日志尾部，够定位失败原因就行，别把整个 spark 日志甩给调用方 */
@@ -357,14 +422,23 @@ public class BatchJobService {
         }
     }
 
-    /** 日志路径可能为空（命令行直接跑的作业，或历史记录来自另一台机器） */
-    static Path logFile(BatchRun run) {
+    /**
+     * 日志路径可能为空（命令行直接跑的作业，或历史记录来自另一台机器）；
+     * 也可能被外部写进状态库，此时必须拒绝：只认 lake.batch.log-dir 下的文件。
+     */
+    public Path logFile(BatchRun run) {
         String path = run.logFile();
         if (path == null || path.isBlank()) {
             return null;
         }
         try {
-            return Paths.get(path);
+            Path base = Paths.get(properties.getBatch().getLogDir()).toAbsolutePath().normalize();
+            Path file = Paths.get(path).toAbsolutePath().normalize();
+            if (!file.startsWith(base)) {
+                log.warn("日志路径不在 log-dir 下，拒绝读取: {}", path);
+                return null;
+            }
+            return file;
         } catch (RuntimeException e) {
             log.warn("非法日志路径: {}", path);
             return null;

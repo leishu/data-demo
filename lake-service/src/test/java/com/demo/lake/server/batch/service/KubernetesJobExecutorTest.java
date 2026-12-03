@@ -18,6 +18,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -177,6 +178,102 @@ class KubernetesJobExecutorTest {
 
             assertEquals("SUCCEEDED", result.get(10, TimeUnit.SECONDS));
             awaitLine(store, "from list");
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void 终态回调前先等Pod日志落库() throws Exception {
+        String pod = "lake-run-k8s5-abcde";
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.setExecutor(Executors.newVirtualThreadPerTaskExecutor());
+        String prefix = "/apis/batch/v1/namespaces/default/jobs";
+        server.createContext(prefix, exchange -> {
+            byte[] body = "{\"kind\":\"Job\"}".getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(201, body.length);
+            exchange.getResponseBody().write(body);
+            exchange.close();
+        });
+        // 终态立即下发，不等日志接口：验证终态写库会等日志线程读完
+        server.createContext(prefix + "/lake-run-k8s5", exchange -> sendNdjson(exchange,
+                "{\"type\":\"MODIFIED\",\"object\":{\"metadata\":{\"name\":\"lake-run-k8s5\",\"resourceVersion\":\"2\"},\"status\":{\"succeeded\":1}}}"));
+        server.createContext("/api/v1/namespaces/default/pods", exchange -> sendNdjson(exchange,
+                "{\"metadata\":{\"resourceVersion\":\"7\"},\"items\":["
+                        + "{\"metadata\":{\"name\":\"" + pod + "\",\"resourceVersion\":\"6\"},"
+                        + "\"status\":{\"phase\":\"Running\"}}]}"));
+        server.createContext("/api/v1/namespaces/default/pods/" + pod + "/log", exchange -> {
+            // chunked 响应：写完一行后停 300ms 再 EOF，模拟终态先到、最后一批日志稍后落库
+            exchange.sendResponseHeaders(200, 0);
+            exchange.getResponseBody().write("final line\n".getBytes(StandardCharsets.UTF_8));
+            exchange.getResponseBody().flush();
+            try {
+                Thread.sleep(300);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            } finally {
+                exchange.close();
+            }
+        });
+        server.start();
+        try {
+            LakeProperties properties = new LakeProperties();
+            properties.getBatch().getKubernetes().setApiUrl("http://127.0.0.1:" + server.getAddress().getPort());
+            properties.getBatch().getKubernetes().setTimeoutSeconds(30);
+            RecordingLogStore store = new RecordingLogStore();
+            KubernetesJobExecutor executor = new KubernetesJobExecutor(properties, store);
+            BatchRun run = new BatchRun("run-k8s5", "show", "--job show", BatchRunStatus.QUEUED, null,
+                    Instant.now(), null, null, null, "已排队");
+            CompletableFuture<List<String>> atCallback = new CompletableFuture<>();
+            executor.start(run, (r, status, code, elapsed, message) ->
+                    atCallback.complete(List.copyOf(store.lines)));
+
+            List<String> lines = atCallback.get(10, TimeUnit.SECONDS);
+            assertTrue(lines.contains("final line"), "终态回调前日志必须先落库，实际: " + lines);
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void 停机时给仍在watch的Job落ABORTED() throws Exception {
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.setExecutor(Executors.newVirtualThreadPerTaskExecutor());
+        String prefix = "/apis/batch/v1/namespaces/default/jobs";
+        server.createContext(prefix, exchange -> {
+            byte[] body = "{\"kind\":\"Job\"}".getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(201, body.length);
+            exchange.getResponseBody().write(body);
+            exchange.close();
+        });
+        // 不给终态事件：模拟服务重启时 K8s Job 还在跑
+        server.createContext(prefix + "/lake-run-k8s4", exchange -> sendNdjson(exchange,
+                "{\"type\":\"ADDED\",\"object\":{\"metadata\":{\"name\":\"lake-run-k8s4\",\"resourceVersion\":\"1\"},\"status\":{}}}"));
+        server.createContext("/api/v1/namespaces/default/pods", exchange -> sendNdjson(exchange,
+                "{\"metadata\":{\"resourceVersion\":\"1\"},\"items\":[]}"));
+        server.start();
+        try {
+            LakeProperties properties = new LakeProperties();
+            properties.getBatch().getKubernetes().setApiUrl("http://127.0.0.1:" + server.getAddress().getPort());
+            properties.getBatch().getKubernetes().setTimeoutSeconds(30);
+            KubernetesJobExecutor executor = new KubernetesJobExecutor(properties, new RecordingLogStore());
+            BatchRun run = new BatchRun("run-k8s4", "show", "--job show", BatchRunStatus.RUNNING, null,
+                    Instant.now(), null, null, null, "执行中");
+            AtomicInteger callbacks = new AtomicInteger();
+            AtomicReference<BatchRunStatus> status = new AtomicReference<>();
+            CountDownLatch done = new CountDownLatch(1);
+            executor.start(run, (ignoredRun, resultStatus, exitCode, elapsed, message) -> {
+                callbacks.incrementAndGet();
+                status.set(resultStatus);
+                done.countDown();
+            });
+            Thread.sleep(300);
+
+            executor.shutdown();
+            assertTrue(done.await(5, TimeUnit.SECONDS), "停机必须立即落终态，不等对账");
+            assertEquals(BatchRunStatus.ABORTED, status.get());
+            Thread.sleep(400);
+            assertEquals(1, callbacks.get(), "watch 线程不能重复回调");
         } finally {
             server.stop(0);
         }

@@ -155,6 +155,98 @@ class BatchJobServiceTest {
     }
 
     @Test
+    void 提交快路径的库异常映射成503() {
+        LakeProperties properties = props("/bin/echo {job}");
+        InMemoryRunStateStore brokenLookup = new InMemoryRunStateStore() {
+            @Override
+            public Optional<BatchRun> findByIdempotencyKey(String key) {
+                throw new IllegalStateException("状态库不可用");
+            }
+        };
+        BatchJobService service = new BatchJobService(properties, noHistory(), brokenLookup,
+                new InMemoryLogStore(), new BatchIdentity(), new RunningRunRegistry(),
+                auditService(), auditTextStore(), metrics(), Schedulers.immediate());
+        ResponseStatusException e = assertThrows(ResponseStatusException.class,
+                () -> service.submit(LakeJobs.INIT, "lookup-key"));
+        assertEquals(HttpStatus.SERVICE_UNAVAILABLE, e.getStatusCode());
+
+        InMemoryRunStateStore brokenFind = new InMemoryRunStateStore() {
+            @Override
+            public Optional<BatchRun> findByIdempotencyKey(String key) {
+                return Optional.empty();
+            }
+
+            @Override
+            public synchronized String submitQueued(
+                    BatchRun run,
+                    String owner,
+                    String key,
+                    int maxQueued) {
+                return "winner-1";
+            }
+
+            @Override
+            public Optional<BatchRun> find(String id) {
+                throw new IllegalStateException("状态库不可用");
+            }
+        };
+        BatchJobService other = new BatchJobService(properties, noHistory(), brokenFind,
+                new InMemoryLogStore(), new BatchIdentity(), new RunningRunRegistry(),
+                auditService(), auditTextStore(), metrics(), Schedulers.immediate());
+        ResponseStatusException e2 = assertThrows(ResponseStatusException.class,
+                () -> other.submit(LakeJobs.INIT, "winner-key"));
+        assertEquals(HttpStatus.SERVICE_UNAVAILABLE, e2.getStatusCode());
+    }
+
+    @Test
+    void 详情采纳湖表终态并写回状态库() {
+        LakeProperties properties = props("/bin/echo {job}");
+        Instant started = Instant.now().minusSeconds(10);
+        BatchRun archived = new BatchRun("live-1", LakeJobs.INIT, "--job init", BatchRunStatus.SUCCEEDED, 0,
+                started, Instant.now(), 9_000L, null, "湖表终态");
+        BatchHistoryService history = new BatchHistoryService(null, null) {
+            @Override
+            public BatchHistoryService.Result recent(int limit) {
+                return new BatchHistoryService.Result(List.of(),
+                        new RunsView.History(RunsView.History.Status.OK, null, "iceberg.ops.batch_runs"));
+            }
+
+            @Override
+            public BatchRun find(String id) {
+                return "live-1".equals(id) ? archived : null;
+            }
+        };
+        store = new InMemoryRunStateStore();
+        logs = new InMemoryLogStore();
+        identity = new BatchIdentity();
+        liveRuns = new RunningRunRegistry();
+        BatchJobService service = new BatchJobService(properties, history, store, logs, identity, liveRuns,
+                auditService(), auditTextStore(), metrics(), Schedulers.immediate());
+        store.insert(new BatchRun("live-1", LakeJobs.INIT, "--job init", BatchRunStatus.RUNNING, null,
+                started, null, null, null, "执行中"), identity.id());
+
+        BatchRun got = service.get("live-1");
+        assertEquals(BatchRunStatus.SUCCEEDED, got.status());
+        assertEquals(started, got.startedAt(), "采纳终态不能把开始时刻改回入队时刻");
+        assertEquals(BatchRunStatus.SUCCEEDED, service.get("live-1").status());
+        assertEquals(BatchRunStatus.SUCCEEDED, store.find("live-1").orElseThrow().status());
+    }
+
+    @Test
+    void tail只认配置日志目录下的文件() throws Exception {
+        BatchJobService service = newService(props("/bin/echo {job}"));
+        BatchRun run = service.submit(LakeJobs.INIT, null);
+        Path valid = Path.of("target/test-logs", run.id() + ".log");
+        Files.writeString(valid, "valid-line\n");
+        assertEquals(List.of("valid-line"), service.tail(run.id(), 10));
+
+        BatchRun poisoned = new BatchRun(run.id(), run.job(), run.command(), BatchRunStatus.RUNNING, null,
+                run.startedAt(), null, null, "/etc/passwd", "状态库被污染");
+        store.finish(poisoned);
+        assertTrue(service.tail(run.id(), 10).isEmpty(), "库里的路径必须落在 log-dir 下才允许读");
+    }
+
+    @Test
     void 白名单外的作业直接拒绝() {
         BatchJobService service = newService(props("/bin/echo {job}"));
         ResponseStatusException e = assertThrows(ResponseStatusException.class,
@@ -364,6 +456,7 @@ class BatchJobServiceTest {
     static class InMemoryRunStateStore implements RunStateStore {
         private final Map<String, BatchRun> runs = new ConcurrentHashMap<>();
         private final Map<String, String> idempotency = new ConcurrentHashMap<>();
+        private final Map<String, String> handles = new ConcurrentHashMap<>();
 
         @Override
         public void insert(BatchRun run, String owner) {
@@ -387,6 +480,14 @@ class BatchJobServiceTest {
         @Override
         public void finish(BatchRun run) {
             runs.put(run.id(), run);
+        }
+
+        @Override
+        public void adoptTerminal(BatchRun archived) {
+            BatchRun current = runs.get(archived.id());
+            if (current != null) {
+                runs.put(archived.id(), current.adopted(archived));
+            }
         }
 
         @Override
@@ -467,6 +568,12 @@ class BatchJobServiceTest {
 
         @Override
         public void setHandle(String runId, String handle) {
+            handles.put(runId, handle);
+        }
+
+        @Override
+        public Optional<String> findHandle(String runId) {
+            return Optional.ofNullable(handles.get(runId));
         }
     }
 }
