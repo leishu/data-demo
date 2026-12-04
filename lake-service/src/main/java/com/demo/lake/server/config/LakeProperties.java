@@ -39,6 +39,13 @@ public class LakeProperties {
     public static class Query {
         /** 单次返回行数上限，超出截断并标记 truncated */
         private int maxRows = 1000;
+        /**
+         * 单次结果最多保留多少字符（近似内存上界）。
+         *
+         * <p>行数上限管不住宽行：1000 行 × 1MB 的 JSON 也能把 JSON 响应或 SSE 的
+         * BUFFER 撑到 GB 级。这里再按字符数设一道硬预算，同步与流式共用。</p>
+         */
+        private long maxResultChars = 16L * 1024 * 1024;
         /** 服务端兜底的查询超时（秒） */
         private int timeoutSeconds = 60;
         /** Hikari 连接池大小 */

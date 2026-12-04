@@ -46,6 +46,8 @@ lake:
   conf-file: conf/platform.properties
   query:
     max-rows: 1000
+    # 结果集的字符预算（近似内存上界）：行数之外再按字符数截断，防止宽行撑爆 JSON/SSE 缓冲
+    max-result-chars: 16777216
     timeout-seconds: 60
     pool-size: 8
     # 运行历史/治理目录等后台轮询专用，和用户查询池隔离，避免互相抢连接

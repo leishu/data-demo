@@ -117,7 +117,7 @@ public class BatchJobService {
                     log.warn("运行状态心跳失败: {}", e.getMessage());
                     return Mono.empty();
                 }).subscribeOn(blocking), 1)
-                .subscribe());
+                .subscribe(ignored -> { }, e -> log.error("运行状态心跳定时器异常退出", e)));
 
         maintenance.add(Flux.interval(Duration.ofSeconds(Math.max(5, conf.getReconcileSeconds())))
                 .onBackpressureLatest()
@@ -128,7 +128,7 @@ public class BatchJobService {
                     log.warn("运行状态对账失败: {}", e.getMessage());
                     return Mono.empty();
                 }).subscribeOn(blocking), 1)
-                .subscribe());
+                .subscribe(ignored -> { }, e -> log.error("运行状态对账定时器异常退出", e)));
     }
 
     /** 失联的 RUNNING：能从湖表拿到终态就采纳，否则落「实例失联」终态；顺带重算并发计数、清理过期日志行 */

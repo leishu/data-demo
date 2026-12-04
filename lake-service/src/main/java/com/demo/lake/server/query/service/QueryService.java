@@ -184,12 +184,24 @@ public class QueryService {
 
         List<List<String>> rows = new ArrayList<>();
         boolean truncated = false;
+        long maxChars = maxResultChars();
+        long usedChars = 0;
         while (rs.next()) {
             if (rows.size() >= limit) {
                 truncated = true;
                 break;
             }
-            rows.add(readRow(rs, columnCount));
+            List<String> row = readRow(rs, columnCount);
+            int rowChars = rowChars(row);
+            if (usedChars + rowChars > maxChars) {
+                // 行数没到上限，但字符预算已经用完：宽行同样能把响应撑成 OOM
+                truncated = true;
+                log.warn("查询结果达到字符预算 {}，提前截断: sql_fp={}",
+                        maxChars, AuditService.fingerprint(safeSql));
+                break;
+            }
+            rows.add(row);
+            usedChars += rowChars;
         }
 
         long elapsedMs = (System.nanoTime() - start) / 1_000_000;
@@ -225,6 +237,20 @@ public class QueryService {
         return row;
     }
 
+    /** 结果集的字符预算：max-rows 之外的第二道硬上界，配置非法时至少保留 1 个字符。 */
+    private long maxResultChars() {
+        return Math.max(1L, properties.getQuery().getMaxResultChars());
+    }
+
+    /** 一行渲染后占用的字符数（null 列按 0 计），用于在入缓冲前判断预算。 */
+    private static int rowChars(List<String> row) {
+        int total = 0;
+        for (String value : row) {
+            total += value == null ? 0 : value.length();
+        }
+        return total;
+    }
+
     /**
      * 流式查询：先发列定义，再按 {@value #STREAM_BATCH_ROWS} 行一批发数据，最后发统计。
      *
@@ -253,7 +279,8 @@ public class QueryService {
                 if (statement != null) {
                     Mono.fromRunnable(() -> cancelQuietly(statement))
                             .subscribeOn(blocking)
-                            .subscribe();
+                            .subscribe(ignored -> { },
+                                    e -> log.warn("取消查询失败: {}", e.getMessage()));
                 }
             });
             try (Connection conn = jdbc.getDataSource().getConnection();
@@ -271,6 +298,9 @@ public class QueryService {
                     List<List<String>> batch = new ArrayList<>(STREAM_BATCH_ROWS);
                     int count = 0;
                     boolean truncated = false;
+                    boolean budgetExceeded = false;
+                    long maxChars = maxResultChars();
+                    long usedChars = 0;
                     while (rs.next()) {
                         if (sink.isCancelled()) {
                             // 浏览器关页 / 前端 abort：别让 Trino 在那边继续算
@@ -281,7 +311,16 @@ public class QueryService {
                             truncated = true;
                             break;
                         }
-                        batch.add(readRow(rs, columnCount));
+                        List<String> row = readRow(rs, columnCount);
+                        int rowChars = rowChars(row);
+                        if (usedChars + rowChars > maxChars) {
+                            // BUFFER 的实际占用由「行数 × 单行宽度」决定，宽行必须单独兜住
+                            truncated = true;
+                            budgetExceeded = true;
+                            break;
+                        }
+                        batch.add(row);
+                        usedChars += rowChars;
                         count++;
                         if (batch.size() >= STREAM_BATCH_ROWS) {
                             // copy 一份再清空，否则 sink 里拿到的就是同一个正在被清空的 list
@@ -291,6 +330,10 @@ public class QueryService {
                     }
                     if (!batch.isEmpty()) {
                         sink.next(new QueryEvent.Rows(List.copyOf(batch)));
+                    }
+                    if (budgetExceeded) {
+                        log.warn("流式结果达到字符预算 {}，提前截断: sql_fp={}",
+                                maxChars, AuditService.fingerprint(safeSql));
                     }
                     long elapsedMs = (System.nanoTime() - start) / 1_000_000;
                     sink.next(new QueryEvent.Done(count, truncated, elapsedMs, stats(rs)));

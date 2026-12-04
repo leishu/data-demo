@@ -59,7 +59,7 @@ public class JobDispatcher {
                     log.warn("调度扫描失败: {}", e.getMessage());
                     return Mono.empty();
                 }).subscribeOn(blocking), 1)
-                .subscribe());
+                .subscribe(ignored -> { }, e -> log.error("批作业调度器异常退出", e)));
         log.info("批作业调度器已启动: executor={} maxConcurrent={} interval={}ms",
                 properties.getBatch().getExecutor(), properties.getBatch().getMaxConcurrentJobs(), interval);
     }

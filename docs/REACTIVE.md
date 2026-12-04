@@ -103,7 +103,7 @@ Mono.fromRunnable(() -> {
         .subscribe(ignored -> { }, e -> log.warn("记录查询取消失败: {}", e.getMessage()));
 ```
 
-`subscribe()` 一定要带错误处理，否则异常会进 `Operators.onErrorDropped`，淹没在日志里。
+`subscribe()` 一定要带错误处理，否则异常会进 `Operators.onErrorDropped`，淹没在日志里。项目另外在 `ReactiveConfiguration` 注册了 `Hooks.onErrorDropped` 作为最后一道兜底：漏掉的异常会带完整堆栈进服务日志，但**它只能兜底，不能替代局部的错误消费者**——局部处理才知道是哪个请求、哪个 actor。
 
 ### 3.4 不是所有周期任务都用 Flux
 
@@ -209,14 +209,26 @@ Flux.<QueryEvent>create(sink -> {
 |---|---|---|
 | 批大小 | `STREAM_BATCH_ROWS = 200` | 太小帧数爆炸，太大首屏等得久 |
 | 批数据复制 | `List.copyOf(batch)` 后再 `clear()` | 否则 sink 拿到的是同一个正在被清空的 list |
-| 背压 | `OverflowStrategy.BUFFER` | SSE 下游不能按需 request；行数被 `maxRows` 卡住，缓冲有界 |
+| 背压 | `OverflowStrategy.BUFFER` + 双重上界 | 下游不能按需 request；`maxRows` 卡行数，`max-result-chars` 卡字符数 |
 | 取消 | `sink.onCancel(() -> stmt.cancel())` + 循环里 `isCancelled()` | 浏览器关页后别让 Trino 继续白算 |
 | 取消线程 | `Mono.fromRunnable(...).subscribeOn(blocking).subscribe()` | 取消信号在事件循环上，`Statement.cancel()` 是阻塞 JDBC |
 | 异常 | `sink.error(translate(e))` | 已发事件后只能降级成 error 事件 |
 
 注意 `sink.onCancel` 里用 `AtomicReference<Statement>` 取当前语句：取消可能发生在语句创建之前，也可能发生在 `finally` 清空之后。
 
-### 5.3 Controller 侧：`ServerSentEvent` 映射与错误降级
+### 5.3 缓冲上界：行数不是字节数
+
+`maxRows` 在服务端是硬限制：`limit = min(request.maxRows, lake.query.max-rows)`，客户端只能调小，不能绕过配置。但**行数上界不等于内存上界**——1000 行、每行 1MB 的 JSON 同样能把 `BUFFER` 撑到 GB 级。
+
+所以 `QueryService` 在行数之外又加了一道字符预算（`lake.query.max-result-chars`，默认 16M 字符），同步与流式共用：
+
+- 每行渲染后先算 `rowChars`；
+- `usedChars + rowChars > maxResultChars` 时停止读取，`truncated = true`；
+- 命中预算会打一条 WARN，带 `sql_fp`，便于定位是哪条查询。
+
+这样 `BUFFER` 的占用上界是 `min(maxRows, maxResultChars / 单行字符数)`，不再依赖“行都很窄”这个隐含假设。
+
+### 5.4 Controller 侧：`ServerSentEvent` 映射与错误降级
 
 ```java
 return queryService.streamQueryWithQuota(actor, request.sql(), request.maxRows())
@@ -237,7 +249,7 @@ return queryService.streamQueryWithQuota(actor, request.sql(), request.maxRows()
 
 **SSE 的错误语义**：响应头一旦在第一个事件时提交，状态码就固定是 200；之后的错误只能变成流里的事件。所以 `started` 这个标志决定走哪条路。`doOnError` 里也要补审计；`doOnCancel` 里用 `settled` 防止重复。
 
-### 5.4 前端为什么不用 `EventSource`
+### 5.5 前端为什么不用 `EventSource`
 
 `lake-ui/src/api.js` 的 `openSse` 用 `fetch` + `ReadableStream` 手工解帧，原因有两个：
 
@@ -554,6 +566,8 @@ assertThrows(QueryQuotaExceededException.class, () -> flux.blockLast());
 | 一轮失败后定时任务再也不跑 | 异常冒到 `interval` 外层 | 单轮 `onErrorResume` + `Mono.empty()` |
 | 429 被吞成 503 / 500 | 在错误处理里“兜底”过度 | 交给 `ErrorMapper`，保留状态码 |
 | 客户端断开后 Trino 还在算 | 只检查 `isCancelled()`，没 `stmt.cancel()` | `sink.onCancel` + 循环内双检查 |
+| 宽行把 SSE/JSON 缓冲撑爆 | 只限行数，没限字节/字符 | `max-result-chars` 字符预算 |
+| 只看到 `onErrorDropped`，定位不到请求 | `subscribe()` 没带错误消费者 | 局部加错误消费者；全局 hook 只兜底 |
 | 日志流拿到被清空的批次 | 直接传可变 `List` 给 sink | `List.copyOf` 后再 clear |
 | 配额泄漏 | 没用 `usingWhen` / release 不幂等 | `usingWhen` + `AtomicBoolean` |
 | 有终态后又记一条 cancelled | 框架收尾也会 cancel | `settled` 标志 |
@@ -581,6 +595,7 @@ assertThrows(QueryQuotaExceededException.class, () -> flux.blockLast());
 | `security/ApiAuthWebFilter.java` | `chain.filter`、`exchange.mutate().principal`、`writeWith(Mono.just(...))` |
 | `config/WebConfig.java` | `RouterFunction` + `Mono<ServerResponse>` |
 | `config/LakeConfiguration.java` | 虚拟线程 `Scheduler` bean |
+| `config/ReactiveConfiguration.java` | `Hooks.onErrorDropped` 全局兜底 |
 | `health/TrinoHealthIndicator.java` | `ReactiveHealthIndicator` + `Mono<Health>` |
 | `observability/service/GovernanceMetrics.java` | 后台线程里 `block(Duration)`（允许） |
 
@@ -595,4 +610,5 @@ assertThrows(QueryQuotaExceededException.class, () -> flux.blockLast());
 5. 出错时响应提交了吗？→ 没提交就抛给统一异常；已提交就发 `error` 事件。
 6. 会不会有多个订阅者？→ 需要共享就 `share()`，并想清楚“后加入者怎么补首帧”和“谁清缓存”。
 7. 定时任务会不会重叠？→ `onBackpressureLatest` + `concatMap(..., 1)`。
-8. 测试能不能用 `Schedulers.immediate()` + `block()` 覆盖？→ 能就别引新依赖。
+8. 结果集可能很宽吗？→ 行数之外还有 `max-result-chars` 字符预算，别只依赖 `maxRows`。
+9. 测试能不能用 `Schedulers.immediate()` + `block()` 覆盖？→ 能就别引新依赖。

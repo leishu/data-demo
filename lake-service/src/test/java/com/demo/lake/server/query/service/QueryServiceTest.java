@@ -7,6 +7,7 @@ import com.demo.lake.common.config.PlatformConfig;
 import com.demo.lake.server.config.LakeProperties;
 import com.demo.lake.server.query.service.TrinoUnavailableException;
 import com.demo.lake.server.observability.service.AuditService;
+import com.demo.lake.server.query.model.QueryEvent;
 import com.demo.lake.server.query.model.QueryResult;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
@@ -16,6 +17,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.jdbc.core.JdbcTemplate;
 import reactor.core.scheduler.Schedulers;
 
+import java.util.List;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -103,6 +105,36 @@ class QueryServiceTest {
 
         QueryResult plain = service.execute("SELECT 'plain' AS v", null);
         assertEquals("plain", plain.rows().getFirst().getFirst());
+    }
+
+    /**
+     * 行数没到 maxRows，但宽行把字符预算用完时也必须截断：
+     * SSE 的 BUFFER 占用由「行数 × 单行宽度」决定，只断言行数不够。
+     */
+    @Test
+    void 同步与流式结果都受字符预算约束() {
+        HikariConfig hikariConfig = new HikariConfig();
+        hikariConfig.setJdbcUrl("jdbc:h2:mem:char-budget-" + UUID.randomUUID() + ";DB_CLOSE_DELAY=-1");
+        JdbcTemplate jdbc = new JdbcTemplate(new HikariDataSource(hikariConfig));
+        jdbc.execute("CREATE TABLE long_text (v VARCHAR(2000))");
+        for (int i = 0; i < 5; i++) {
+            jdbc.update("INSERT INTO long_text VALUES (?)", "x".repeat(1000));
+        }
+
+        LakeProperties properties = new LakeProperties();
+        properties.getQuery().setMaxResultChars(2500);
+        QueryService service = new QueryService(jdbc, jdbc, properties, PlatformConfig.load(),
+                Schedulers.immediate(), null);
+
+        QueryResult sync = service.execute("SELECT v FROM long_text", null);
+        assertEquals(2, sync.rowCount());
+        assertTrue(sync.truncated());
+
+        List<QueryEvent> events = service.streamQuery("SELECT v FROM long_text", null)
+                .collectList().block();
+        QueryEvent.Done done = (QueryEvent.Done) events.getLast();
+        assertEquals(2, done.rowCount());
+        assertTrue(done.truncated());
     }
 
     /** 成功日志只留指纹与长度：SQL 原文（含字面量）不能借 INFO 日志绕过审计策略。 */
