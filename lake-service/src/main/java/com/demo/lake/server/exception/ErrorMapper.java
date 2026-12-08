@@ -34,7 +34,6 @@ public final class ErrorMapper {
             return new ApiError(
                     code.name(),
                     status.value(),
-                    status.getReasonPhrase(),
                     message,
                     hint,
                     details,

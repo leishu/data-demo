@@ -47,7 +47,6 @@ public final class ApiErrorWriter {
         StringBuilder out = new StringBuilder(192).append('{');
         field(out, "code", quote(error.code()), true);
         field(out, "status", String.valueOf(error.status()), false);
-        field(out, "error", quote(error.error()), false);
         field(out, "message", quote(error.message()), false);
         field(out, "hint", quote(error.hint()), false);
         field(out, "details", details(error.details()), false);

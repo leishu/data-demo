@@ -307,7 +307,6 @@ npm --prefix lake-ui run mock      # 没有 Trino / Docker 时：4173 起个假�
 {
   "code": "BATCH_RUN_NOT_FOUND",
   "status": 404,
-  "error": "Not Found",
   "message": "没有这个运行记录: run-123",
   "hint": "先用 GET /api/batch/runs 确认 runId",
   "details": { "runId": "run-123" },

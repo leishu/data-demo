@@ -89,7 +89,7 @@ export async function login(username, password) {
   const data = await res.json().catch(() => ({}))
   if (!res.ok) {
     // 登录端点自己解析凭据，不走 api.js；但仍带出 code/traceId 供页面按码分支
-    const error = new Error(data.message || data.error || `登录失败（HTTP ${res.status}）`)
+    const error = new Error(data.message || `登录失败（HTTP ${res.status}）`)
     error.code = data.code || ''
     error.status = res.status
     error.traceId = data.traceId || ''

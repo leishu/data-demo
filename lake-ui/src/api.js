@@ -57,7 +57,7 @@ export class ApiError extends Error {
 /** 响应体 → ApiError：401 跳登录只看 code，旧服务没 code 时退回 status */
 function errorFromResponse(res, data, text) {
   const code = (data && data.code) || ''
-  const message = (data && (data.message || data.error)) || text || res.statusText
+  const message = (data && data.message) || text || res.statusText
   const unauthorized = code
     ? code === 'AUTH_MISSING_CREDENTIALS' || code === 'AUTH_BAD_CREDENTIALS'
     : res.status === 401

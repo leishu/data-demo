@@ -12,7 +12,6 @@
 - `details` 给机器用（如 `runId` / `limit` / `sqlState`），空时为 `{}`。
 - `traceId` 与 `X-Request-Id` 响应头、访问日志一致；排障时直接报这个值。
 - 429 / 503 的退避看 HTTP 原生 `Retry-After`，错误体里没有 `retryable` 字段。
-- `error` 字段（HTTP reason phrase）保留兼容，已废弃，不要作为判断依据。
 
 ## HTTP 出口
 

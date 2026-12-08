@@ -42,7 +42,7 @@ public sealed interface QueryEvent {
     /**
      * 失败：SSE 的响应头在第一个事件发出时就已经 200 了，错误只能在流里报。
      *
-     * <p>字段与 JSON 接口的 {@link ApiError} 对齐（不含已废弃的 {@code error}），前端只按 {@code code} 分支；
+     * <p>字段与 JSON 接口的 {@link ApiError} 一致，前端只按 {@code code} 分支；
      * 第一个事件前失败仍由统一异常处理返回真实 HTTP 状态码，不会走到这里。</p>
      */
     record Error(String code, int status, String message, String hint,

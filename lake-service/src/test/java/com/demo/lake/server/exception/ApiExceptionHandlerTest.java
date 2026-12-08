@@ -39,6 +39,7 @@ class ApiExceptionHandlerTest {
         assertTrue(body.contains("\"message\":\"资源不存在\""), body);
         assertFalse(body.contains("No static resource"),
                 "框架的英文原因不能透给调用方：" + body);
+        assertFalse(body.contains("\"error\":"), "错误体不再带冗余的 reason phrase：" + body);
         assertTrue(body.contains("\"details\":{}"), "details 永远不能是 null，没有内容就是空对象");
     }
 

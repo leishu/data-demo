@@ -47,8 +47,7 @@ class ErrorCodeDocsTest {
         out.append("- `message` / `hint` 给人看，随时可改；5xx 的 message 是脱敏后的固定文案。\n");
         out.append("- `details` 给机器用（如 `runId` / `limit` / `sqlState`），空时为 `{}`。\n");
         out.append("- `traceId` 与 `X-Request-Id` 响应头、访问日志一致；排障时直接报这个值。\n");
-        out.append("- 429 / 503 的退避看 HTTP 原生 `Retry-After`，错误体里没有 `retryable` 字段。\n");
-        out.append("- `error` 字段（HTTP reason phrase）保留兼容，已废弃，不要作为判断依据。\n\n");
+        out.append("- 429 / 503 的退避看 HTTP 原生 `Retry-After`，错误体里没有 `retryable` 字段。\n\n");
         out.append("## HTTP 出口\n\n");
         out.append("JSON 异常、鉴权短路、静态资源 404、SSE 首帧前失败都走同一个 "
                 + "`ApiErrorWriter`；SSE 流已提交后只发一条 error 事件，字段与下表一致。\n\n");
