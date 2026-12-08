@@ -7,8 +7,8 @@ import com.demo.lake.server.governance.model.LineageView;
 import com.demo.lake.server.query.model.QueryResult;
 import com.demo.lake.server.query.service.QueryService;
 import org.junit.jupiter.api.Test;
-import org.springframework.http.HttpStatus;
-import org.springframework.web.server.ResponseStatusException;
+import com.demo.lake.server.exception.ApiException;
+import com.demo.lake.server.exception.ErrorCode;
 import reactor.core.scheduler.Schedulers;
 
 import java.util.Arrays;
@@ -49,9 +49,9 @@ class LineageServiceTest {
     @Test
     void 未知表名走400而不是击穿SQL() {
         FakeQueries fakeQueries = new FakeQueries(ROWS);
-        ResponseStatusException error = assertThrows(ResponseStatusException.class,
+        ApiException error = assertThrows(ApiException.class,
                 () -> service(fakeQueries).forTable("gold_daily_revenue; drop table x", 10).block());
-        assertEquals(HttpStatus.BAD_REQUEST.value(), error.getStatusCode().value());
+        assertEquals(ErrorCode.GOV_TABLE_UNKNOWN, error.code());
         assertNull(fakeQueries.lastSql, "非法表名不应触发查询");
     }
 

@@ -55,7 +55,10 @@ public class BatchController {
             """)
     @ApiResponses({
             @ApiResponse(responseCode = "202", description = "作业已接受并排队，返回体含 runId"),
-            @ApiResponse(responseCode = "400", description = "作业名不在白名单或参数不合法")
+            @ApiResponse(responseCode = "400", description = "BATCH_JOB_UNKNOWN / BATCH_KEY_INVALID：作业名或幂等键不合法"),
+            @ApiResponse(responseCode = "403", description = "BATCH_DISABLED：批作业编排已关闭"),
+            @ApiResponse(responseCode = "429", description = "BATCH_QUEUE_FULL：排队作业已达上限"),
+            @ApiResponse(responseCode = "503", description = "BATCH_STATE_DB_UNAVAILABLE：运行状态库不可用")
     })
     @PostMapping("/{job}")
     public Mono<ResponseEntity<BatchRun>> submit(
@@ -128,8 +131,8 @@ public class BatchController {
             """)
     @ApiResponses({
             @ApiResponse(responseCode = "200", description = "已取消，返回中止后的运行记录"),
-            @ApiResponse(responseCode = "404", description = "运行记录不存在"),
-            @ApiResponse(responseCode = "409", description = "本地执行器无法跨实例停止进程，拒绝取消")
+            @ApiResponse(responseCode = "404", description = "BATCH_RUN_NOT_FOUND：运行记录不存在"),
+            @ApiResponse(responseCode = "409", description = "BATCH_CANCEL_CONFLICT：本地执行器无法跨实例停止进程，拒绝取消")
     })
     @PostMapping("/runs/{id}/cancel")
     public Mono<ResponseEntity<BatchRun>> cancel(

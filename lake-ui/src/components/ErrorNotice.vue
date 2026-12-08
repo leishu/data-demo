@@ -8,23 +8,29 @@ const props = defineProps({
 
 defineEmits(['retry'])
 
+const codeText = computed(() => props.error?.code || 'CLIENT_UNKNOWN')
 const statusText = computed(() =>
   props.error && props.error.status ? `HTTP ${props.error.status}` : '网络错误'
 )
+/** 非重试类错误（如 SQL 不合法）不展示重试按钮，避免让人反复点同一个坏请求 */
+const canRetry = computed(() => props.error?.retryable !== false)
 </script>
 
 <template>
   <el-alert v-if="error" type="error" :closable="false" show-icon class="err-box">
     <template #title>
       <span class="err-title">{{ title || '请求失败' }}</span>
-      <el-tag size="small" type="danger" effect="light" class="code-tag">{{ statusText }}</el-tag>
+      <el-tag size="small" type="danger" effect="light" class="code-tag">{{ codeText }}</el-tag>
+      <el-tag size="small" effect="light" class="code-tag">{{ statusText }}</el-tag>
     </template>
 
     <pre class="msg">{{ error.message }}</pre>
     <div v-if="error.hint" class="hint">提示：{{ error.hint }}</div>
+    <div v-if="error.traceId" class="trace">traceId：{{ error.traceId }}</div>
 
-    <div class="actions">
+    <div v-if="canRetry" class="actions">
       <el-button size="small" @click="$emit('retry')">重试</el-button>
+      <span v-if="error.retryAfterSeconds" class="hint">建议 {{ error.retryAfterSeconds }} 秒后重试</span>
     </div>
   </el-alert>
 </template>
@@ -47,13 +53,23 @@ const statusText = computed(() =>
   color: #ffd0d0;
 }
 
-.hint {
+.hint,
+.trace {
   margin-top: 6px;
   font-size: 12px;
   color: var(--muted);
 }
 
+.trace {
+  font-family: var(--mono);
+  word-break: break-all;
+}
+
 .actions {
   margin-top: 8px;
+}
+
+.actions .hint {
+  margin-left: 8px;
 }
 </style>

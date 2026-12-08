@@ -1,29 +1,41 @@
 package com.demo.lake.server.exception;
 
+import com.demo.lake.server.filter.RequestIdFilter;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.http.MediaType;
-import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.server.ServerWebExchange;
+import reactor.core.publisher.Mono;
 
-/** 把异常翻译成有信息量的 JSON，而不是一张 500 堆栈（状态码语义见 {@link ErrorMapper}） */
+/** 把异常翻译成统一错误体（错误码与状态码语义见 {@link ErrorMapper}，序列化见 {@link ApiErrorWriter}） */
 @RestControllerAdvice
 @Slf4j
 public class ApiExceptionHandler {
 
     @ExceptionHandler(Exception.class)
-    public ResponseEntity<ApiError> onError(Exception e) {
+    public Mono<Void> onError(
+            Exception e,
+            ServerWebExchange exchange) {
         ErrorMapper.Mapped mapped = ErrorMapper.map(e);
+        String traceId = RequestIdFilter.requestId(exchange);
         if (mapped.status().is5xxServerError()) {
-            log.error("未处理异常", e);
+            // 5xx：对外只有固定文案 + traceId，异常细节（含 operatorHint）只落日志
+            log.error(
+                    "未处理异常 code={} traceId={} 运维提示={}",
+                    mapped.code(),
+                    traceId,
+                    mapped.operatorHint(),
+                    e);
         } else {
-            // 4xx 不打堆栈：SQL 写错、记录不存在都会走到这里，刷屏没有价值
-            log.debug("请求失败({}): {}", mapped.status().value(), mapped.message());
+            // 4xx 不打堆栈：SQL 写错、记录不存在都会走到这里，刷屏没有价值；
+            // 但原因（框架英文原文 / 被拒绝的路径）要默认可见，否则排障只能靠猜
+            log.info(
+                    "请求失败({}) code={} traceId={} 运维提示={}",
+                    mapped.status().value(),
+                    mapped.code(),
+                    traceId,
+                    mapped.operatorHint());
         }
-        return ResponseEntity.status(mapped.status())
-                // 必须显式指定 JSON：SSE 接口上抛出来的异常也会走到这里，
-                // 不写的话响应会被协商成 text/event-stream 然后 406
-                .contentType(MediaType.APPLICATION_JSON)
-                .body(mapped.body());
+        return ApiErrorWriter.write(exchange, mapped, traceId);
     }
 }

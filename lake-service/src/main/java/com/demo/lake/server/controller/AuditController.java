@@ -1,5 +1,7 @@
 package com.demo.lake.server.controller;
 
+import com.demo.lake.server.exception.ApiException;
+import com.demo.lake.server.exception.ErrorCode;
 import com.demo.lake.server.observability.store.AuditBuffer;
 import com.demo.lake.server.observability.model.AuditEvent;
 import com.demo.lake.server.observability.service.AuditService;
@@ -11,7 +13,6 @@ import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import io.swagger.v3.oas.annotations.responses.ApiResponses;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import lombok.RequiredArgsConstructor;
-import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.CacheControl;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -20,7 +21,6 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
-import org.springframework.web.server.ResponseStatusException;
 import reactor.core.publisher.Mono;
 import reactor.core.scheduler.Scheduler;
 
@@ -51,7 +51,7 @@ public class AuditController {
     @Operation(summary = "按事件取回查询原文", description = "合规调查用；redacted 字段标明是否已脱敏。需要 AUDITOR 角色，每次读取都会再记一条审计")
     @ApiResponses({
             @ApiResponse(responseCode = "200", description = "原文记录"),
-            @ApiResponse(responseCode = "404", description = "没有这条记录，或保险箱未开启")
+            @ApiResponse(responseCode = "404", description = "AUDIT_SQL_TEXT_NOT_FOUND：没有这条记录，或保险箱未开启")
     })
     @GetMapping("/sql/{eventId}")
     public Mono<ResponseEntity<Map<String, Object>>> text(
@@ -61,7 +61,8 @@ public class AuditController {
         // 保险箱是 JDBC 读取 + AES 解密，属于阻塞动作，扔到 blocking 调度器上
         return Mono.fromCallable(() -> {
             AuditTextStore.TextRecord record = auditTextStore.find(eventId).orElseThrow(() ->
-                    new ResponseStatusException(HttpStatus.NOT_FOUND, "没有这条查询原文，或保险箱未开启"));
+                    new ApiException(ErrorCode.AUDIT_SQL_TEXT_NOT_FOUND,
+                            "没有这条查询原文，或保险箱未开启", Map.of("eventId", eventId)));
             auditService.record("audit.text_access", ClientIdentity.actor(principal),
                     Map.of("event_id", eventId, "reason", reason));
 
@@ -83,7 +84,7 @@ public class AuditController {
     @Operation(summary = "法律保全开关", description = "置位后原文不按 TTL 清理。需要 AUDITOR 角色")
     @ApiResponses({
             @ApiResponse(responseCode = "200", description = "操作成功"),
-            @ApiResponse(responseCode = "404", description = "没有这条查询原文")
+            @ApiResponse(responseCode = "404", description = "AUDIT_SQL_TEXT_NOT_FOUND：没有这条查询原文")
     })
     @PostMapping("/sql/{eventId}/hold")
     public Mono<Map<String, Object>> hold(
@@ -96,7 +97,8 @@ public class AuditController {
             auditService.record("audit.text_hold", ClientIdentity.actor(principal),
                     Map.of("event_id", eventId, "hold", String.valueOf(hold)));
             if (!ok) {
-                throw new ResponseStatusException(HttpStatus.NOT_FOUND, "没有这条查询原文");
+                throw new ApiException(ErrorCode.AUDIT_SQL_TEXT_NOT_FOUND,
+                            "没有这条查询原文", Map.of("eventId", eventId));
             }
             return Map.<String, Object>of("event_id", eventId, "legal_hold", hold);
         }).subscribeOn(blocking);

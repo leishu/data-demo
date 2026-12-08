@@ -1,5 +1,7 @@
 package com.demo.lake.server.batch.service;
 
+import com.demo.lake.server.exception.ApiException;
+import com.demo.lake.server.exception.ErrorCode;
 import com.demo.lake.server.batch.store.RunningRunRegistry;
 import com.demo.lake.server.batch.model.BatchIdentity;
 import com.demo.lake.common.batch.BatchRunStatus;
@@ -16,9 +18,7 @@ import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
-import org.springframework.web.server.ResponseStatusException;
 import reactor.core.Disposable;
 import reactor.core.Disposables;
 import reactor.core.publisher.Flux;
@@ -188,15 +188,18 @@ public class BatchJobService {
     public BatchRun submit(String job, String idempotencyKey) {
         LakeProperties.Batch conf = properties.getBatch();
         if (!conf.isEnabled()) {
-            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "批作业编排已关闭（lake.batch.enabled=false）");
+            throw new ApiException(ErrorCode.BATCH_DISABLED, "批作业编排已关闭");
         }
         if (job == null || !conf.getAllowedJobs().contains(job)) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
-                    "不支持的作业: " + job + "，可选: " + conf.getAllowedJobs());
+            throw new ApiException(ErrorCode.BATCH_JOB_UNKNOWN,
+                    "不支持的作业: " + job + "，可选: " + conf.getAllowedJobs(),
+                    Map.of("job", String.valueOf(job), "allowedJobs", conf.getAllowedJobs()));
         }
         String key = idempotencyKey == null || idempotencyKey.isBlank() ? null : idempotencyKey.trim();
         if (key != null && (key.length() > MAX_IDEMPOTENCY_KEY || !IDEMPOTENCY_KEY.matcher(key).matches())) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Idempotency-Key 只能是字母数字与 . _ : -，最长 128 字符");
+            throw new ApiException(ErrorCode.BATCH_KEY_INVALID,
+                    "Idempotency-Key 只能是字母数字与 . _ : -，最长 128 字符",
+                    Map.of("maxLength", MAX_IDEMPOTENCY_KEY));
         }
         if (key != null) {
             BatchRun existing;
@@ -205,7 +208,8 @@ public class BatchJobService {
             } catch (RuntimeException e) {
                 // 提交快路径也必须和 submitQueued 一样映射成 503，不能漏成通用 500
                 log.error("查幂等键失败 {}", key, e);
-                throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "运行状态库不可用，无法提交作业", e);
+                throw new ApiException(ErrorCode.BATCH_STATE_DB_UNAVAILABLE,
+                        "运行状态库不可用，无法提交作业", Map.of(), e);
             }
             if (existing != null) {
                 log.info("幂等命中 {} -> {}", key, existing.id());
@@ -219,7 +223,8 @@ public class BatchJobService {
         try {
             Files.createDirectories(logFile.getParent());
         } catch (IOException e) {
-            throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "无法创建日志目录: " + logFile.getParent(), e);
+            // 5xx 对外只给 SYS_UNEXPECTED，内部路径只进日志
+            throw new IllegalStateException("无法创建日志目录: " + logFile.getParent(), e);
         }
 
         int maxQueued = Math.max(1, conf.getMaxQueuedJobs());
@@ -231,15 +236,17 @@ public class BatchJobService {
             winner = state.submitQueued(run, identity.id(), key, maxQueued);
         } catch (RuntimeException e) {
             log.error("运行态写入失败，拒绝提交作业 {}", job, e);
-            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "运行状态库不可用，无法提交作业", e);
+            throw new ApiException(ErrorCode.BATCH_STATE_DB_UNAVAILABLE,
+                        "运行状态库不可用，无法提交作业", Map.of(), e);
         }
         if (winner == null) {
             metrics.batchQueueRejected(job);
             auditService.record("batch.queue.rejected", "batch-service",
                     java.util.Map.of("job", job, "limit", maxQueued));
             log.warn("排队作业已达上限 {}，拒绝提交 {}", maxQueued, job);
-            throw new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS,
-                    "排队中的作业已达上限 " + maxQueued + "，请等队列消化后再提交");
+            throw new ApiException(ErrorCode.BATCH_QUEUE_FULL,
+                    "排队中的作业已达上限 " + maxQueued + "，请等队列消化后再提交",
+                    Map.of("limit", maxQueued));
         }
         if (!run.id().equals(winner)) {
             log.info("幂等命中 {} -> {}", key, winner);
@@ -248,7 +255,8 @@ public class BatchJobService {
                 existing = state.find(winner).orElse(null);
             } catch (RuntimeException e) {
                 log.error("查幂等命中的运行记录失败 {}", winner, e);
-                throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "运行状态库不可用，无法提交作业", e);
+                throw new ApiException(ErrorCode.BATCH_STATE_DB_UNAVAILABLE,
+                        "运行状态库不可用，无法提交作业", Map.of(), e);
             }
             if (existing == null) {
                 throw new IllegalStateException("幂等键指向的运行记录不存在: " + winner);
@@ -380,7 +388,8 @@ public class BatchJobService {
         } catch (RuntimeException e) {
             log.warn("读湖表历史失败 {}: {}", id, e.getMessage());
         }
-        throw new ResponseStatusException(HttpStatus.NOT_FOUND, "没有这个运行记录: " + id);
+        throw new ApiException(ErrorCode.BATCH_RUN_NOT_FOUND,
+                "没有这个运行记录: " + id, Map.of("runId", id));
     }
 
     private static boolean isTerminal(BatchRunStatus status) {
@@ -418,7 +427,7 @@ public class BatchJobService {
             // 只从文件尾部读一块（最多 256KB），别把整个 spark 日志读进内存
             return LogTailCursor.readTail(file, cappedLimit);
         } catch (IOException e) {
-            throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "读日志失败: " + e.getMessage(), e);
+            throw new IllegalStateException("读日志失败", e);
         }
     }
 

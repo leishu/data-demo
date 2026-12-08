@@ -41,7 +41,7 @@ lakehouse-demo/
 ├── lake-adhoc/               即席查询：官方 trino-jdbc 薄封装 + ${var} 预处理 + 表格输出
 ├── lake-service/             Spring Boot 4 服务（查询/作业 REST + SSE + 控制台）
 │   └── src/main/java/com/demo/lake/server/
-│       ├── controller/                    HTTP 入口（Auth / Audit / Batch / Governance / Query / Semantic）
+│       ├── controller/                    HTTP 入口（Auth / Audit / Batch / Errors / Governance / Query / Semantic）
 │       ├── query/service/{SqlGuard, QueryService, QueryQuotaService, ...}  查询 + 只读守卫（模型在 query/model/）
 │       ├── batch/service/                 作业调度（JobDispatcher / JobExecutor / 完成回调）
 │       ├── batch/store/                   运行态/日志的 JDBC 存储（JdbcRunStateStore / JdbcLogStore）
@@ -49,8 +49,8 @@ lakehouse-demo/
 │       ├── observability/{model,store,service}  审计 / 指标（同 governance 分层；service 里还有 LakeViewDdl 脱敏视图后台建/补建）
 │       ├── support/{StateDbDdl, StateDbTables, DbLocks, ClientIdentity}  状态库 DDL / 表名 / 跨实例锁 / 调用方身份
 │       ├── security/ApiAuthWebFilter.java  HTTP Basic 与路径 → 角色映射
-│       ├── filter/{WebAccessLogFilter, SecurityHeadersFilter}  访问日志 + CSP 等安全响应头
-│       ├── exception/{ApiExceptionHandler, ErrorMapper, ApiError}  统一错误响应
+│       ├── filter/{RequestIdFilter, WebAccessLogFilter, SecurityHeadersFilter}  traceId + 访问日志 + CSP
+│       ├── exception/{ApiErrorWriter, ApiExceptionHandler, ErrorMapper, ApiError, ErrorCode, CodedException, ApiException}  统一错误响应
 │       ├── health/TrinoHealthIndicator.java  /actuator/health（trino 组件）
 │       ├── config/LakeConfiguration.java  运行时配置（conf/platform.properties 回显）
 │   └── src/main/resources/sql/state/     H2/Postgres 状态库 DDL（schema/表/索引/迁移）

@@ -1,6 +1,8 @@
 package com.demo.lake.server.controller;
 
 import com.demo.lake.server.config.LakeProperties;
+import com.demo.lake.server.exception.ApiException;
+import com.demo.lake.server.exception.ErrorCode;
 import com.demo.lake.server.observability.store.AuditBuffer;
 import com.demo.lake.server.observability.model.AuditEvent;
 import com.demo.lake.server.observability.service.AuditService;
@@ -9,8 +11,6 @@ import com.demo.lake.server.security.ApiAuthWebFilter;
 import com.demo.lake.server.security.AuthAttemptGuard;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpHeaders;
-import org.springframework.http.HttpStatus;
-import org.springframework.web.server.ResponseStatusException;
 
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.nio.charset.StandardCharsets;
@@ -53,9 +53,9 @@ class AuthControllerTest {
 
     @Test
     void 口令错误抛401并记审计() {
-        ResponseStatusException e = assertThrows(ResponseStatusException.class,
+        ApiException e = assertThrows(ApiException.class,
                 () -> controller.login(new AuthController.LoginRequest("operator", "wrong"), null).block());
-        assertEquals(HttpStatus.UNAUTHORIZED, e.getStatusCode());
+        assertEquals(ErrorCode.AUTH_BAD_CREDENTIALS, e.code());
 
         List<AuditEvent> events = buffer.recent(10);
         assertEquals(1, events.size());
@@ -66,12 +66,12 @@ class AuthControllerTest {
     @Test
     void 登录页连续失败也会被限速并记审计() {
         for (int i = 0; i < 5; i++) {
-            assertThrows(ResponseStatusException.class,
+            assertThrows(ApiException.class,
                     () -> controller.login(new AuthController.LoginRequest("operator", "wrong"), null).block());
         }
-        ResponseStatusException e = assertThrows(ResponseStatusException.class,
+        ApiException e = assertThrows(ApiException.class,
                 () -> controller.login(new AuthController.LoginRequest("operator", "wrong"), null).block());
-        assertEquals(HttpStatus.TOO_MANY_REQUESTS, e.getStatusCode());
+        assertEquals(ErrorCode.AUTH_RATE_LIMITED, e.code());
         assertTrue(buffer.recent(10).stream().anyMatch(event -> "rate-limited".equals(event.fields().get("reason"))));
     }
 
@@ -131,9 +131,9 @@ class AuthControllerTest {
                 ApiAuthWebFilter.HEADER_FORWARDED_USER, "alice");
         assertFalse(controller.session(wrongSecret, null).block().authenticated());
 
-        ResponseStatusException e = assertThrows(ResponseStatusException.class,
+        ApiException e = assertThrows(ApiException.class,
                 () -> controller.login(new AuthController.LoginRequest("operator", "operator"), null).block());
-        assertEquals(HttpStatus.BAD_REQUEST, e.getStatusCode());
+        assertEquals(ErrorCode.AUTH_LOGIN_UNAVAILABLE, e.code());
     }
 
     private static String basic(String user, String password) {

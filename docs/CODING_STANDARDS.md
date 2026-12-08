@@ -89,7 +89,11 @@ store.append("parallel-1", IntStream.range(0, 100).mapToObj(i -> "a" + i).toList
 
 - 参数非法 → `IllegalArgumentException`，消息中文且带关键上下文（如 `PlatformConfig`：`"缺少必填配置: " + key`）。
 - 运行时状态错误 → `IllegalStateException`。
-- 不要：空 `catch` 吞异常；这里没有对外错误码体系，`IOException` 等标准异常即可。
+- 不要：空 `catch` 吞异常。
+- **对外错误码**：HTTP 入口抛出的异常最终由 `exception/ErrorMapper` 翻译成 `ApiError{code,...}`。新增对外错误时，
+  先在 `ErrorCode` 里加码（域前缀 + 原因），再让领域异常实现 `CodedException`（可带 `details`），
+  不要在 Controller/Service 里抛 `ResponseStatusException` 凑文案；详情与 5xx 的异常原文只进日志
+  （`operatorHint`），不要写进对外 `message`/`hint`。设计见 [ARCHITECTURE.md](ARCHITECTURE.md) 决策 13。
 - **Java 语言级别按模块区分**：`platform-common` / `spark-batch` / `lake-adhoc` 是 `release=17`（Spark 4.1 要求 Java 17+，record、switch 表达式、text blocks 均可用）；`lake-service` 是 `release=21`。改代码前先看所在模块的 pom。跨模块不可变值对象优先用 record（如 `JobMeta` / `QualityCheck`），不要再手写「不可变类 + Lombok getter」。
 
 ## 6. SQL 与方言约定

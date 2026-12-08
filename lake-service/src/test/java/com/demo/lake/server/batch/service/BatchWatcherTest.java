@@ -8,7 +8,8 @@ import com.demo.lake.server.batch.model.BatchRun;
 import com.demo.lake.server.batch.store.LogStore;
 import com.demo.lake.server.config.LakeProperties;
 import org.junit.jupiter.api.Test;
-import org.springframework.web.server.ResponseStatusException;
+import com.demo.lake.server.exception.ApiException;
+import com.demo.lake.server.exception.ErrorCode;
 import reactor.core.Disposable;
 import reactor.core.scheduler.Schedulers;
 
@@ -188,8 +189,9 @@ class BatchWatcherTest {
                 new RunningRunRegistry(), null, null, null, Schedulers.boundedElastic());
         BatchWatcher watcher = new BatchWatcher(jobs, logStore, Schedulers.boundedElastic());
 
-        assertThrows(ResponseStatusException.class,
+        ApiException error = assertThrows(ApiException.class,
                 () -> watcher.watch("missing", 40).collectList().block(Duration.ofSeconds(5)));
+        assertEquals(ErrorCode.BATCH_RUN_NOT_FOUND, error.code());
     }
 
     @Test

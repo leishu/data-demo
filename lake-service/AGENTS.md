@@ -38,8 +38,10 @@ lake-service/src/main/java/com/demo/lake/server/
 │   └── service/                         # AuditService / LakeMetrics / IcebergTableMetrics / GovernanceMetrics
 │                                        # + LakeViewDdl（启动线程只起虚拟线程；异步建/补建脱敏视图，配置见 lake.views.*）
 ├── security/                            # ApiAuthWebFilter（HTTP Basic）/ ApiPrincipal
-├── exception/                           # ApiExceptionHandler / ErrorMapper / ApiError
-├── filter/                              # WebAccessLogFilter / SecurityHeadersFilter（CSP / nosniff / Referrer-Policy）
+├── exception/                           # ApiErrorWriter（唯一错误体出口）/ ApiExceptionHandler / ErrorMapper
+│                                        # + ApiError / ErrorCode / CodedException / ApiException
+├── filter/                              # RequestIdFilter（X-Request-Id + traceId）/ WebAccessLogFilter
+│                                        # + SecurityHeadersFilter（CSP / nosniff / Referrer-Policy）
 ├── health/TrinoHealthIndicator.java     # /actuator/health（trino 组件）
 └── support/                             # StateDbDdl（DDL 模板装载）/ StateDbTables（表名单一事实源）/ DbLocks
                                          # + ClientIdentity（actor / clientIp / clientAddress，控制器与访问日志共用）

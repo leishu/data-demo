@@ -9,14 +9,14 @@ import com.demo.lake.server.batch.model.RunsView;
 import com.demo.lake.server.batch.store.LogStore;
 import com.demo.lake.server.batch.store.RunStateStore;
 import com.demo.lake.server.config.LakeProperties;
+import com.demo.lake.server.exception.ApiException;
+import com.demo.lake.server.exception.ErrorCode;
 import com.demo.lake.server.observability.store.AuditBuffer;
 import com.demo.lake.server.observability.service.AuditService;
 import com.demo.lake.server.observability.store.AuditTextStore;
 import com.demo.lake.server.observability.service.LakeMetrics;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.Test;
-import org.springframework.http.HttpStatus;
-import org.springframework.web.server.ResponseStatusException;
 import reactor.core.Disposable;
 import reactor.core.scheduler.Schedulers;
 
@@ -150,7 +150,7 @@ class BatchJobServiceTest {
         BatchRun secondRun = service.submit(LakeJobs.INIT, "batch-2026-01");
         assertEquals(firstRun.id(), secondRun.id());
         assertEquals(1, store.recent(10).size());
-        assertThrows(ResponseStatusException.class,
+        assertThrows(ApiException.class,
                 () -> service.submit(LakeJobs.INIT, "bad key with spaces"));
     }
 
@@ -166,9 +166,9 @@ class BatchJobServiceTest {
         BatchJobService service = new BatchJobService(properties, noHistory(), brokenLookup,
                 new InMemoryLogStore(), new BatchIdentity(), new RunningRunRegistry(),
                 auditService(), auditTextStore(), metrics(), Schedulers.immediate());
-        ResponseStatusException e = assertThrows(ResponseStatusException.class,
+        ApiException e = assertThrows(ApiException.class,
                 () -> service.submit(LakeJobs.INIT, "lookup-key"));
-        assertEquals(HttpStatus.SERVICE_UNAVAILABLE, e.getStatusCode());
+        assertEquals(ErrorCode.BATCH_STATE_DB_UNAVAILABLE, e.code());
 
         InMemoryRunStateStore brokenFind = new InMemoryRunStateStore() {
             @Override
@@ -193,9 +193,9 @@ class BatchJobServiceTest {
         BatchJobService other = new BatchJobService(properties, noHistory(), brokenFind,
                 new InMemoryLogStore(), new BatchIdentity(), new RunningRunRegistry(),
                 auditService(), auditTextStore(), metrics(), Schedulers.immediate());
-        ResponseStatusException e2 = assertThrows(ResponseStatusException.class,
+        ApiException e2 = assertThrows(ApiException.class,
                 () -> other.submit(LakeJobs.INIT, "winner-key"));
-        assertEquals(HttpStatus.SERVICE_UNAVAILABLE, e2.getStatusCode());
+        assertEquals(ErrorCode.BATCH_STATE_DB_UNAVAILABLE, e2.code());
     }
 
     @Test
@@ -249,18 +249,18 @@ class BatchJobServiceTest {
     @Test
     void 白名单外的作业直接拒绝() {
         BatchJobService service = newService(props("/bin/echo {job}"));
-        ResponseStatusException e = assertThrows(ResponseStatusException.class,
+        ApiException e = assertThrows(ApiException.class,
                 () -> service.submit("drop-everything", null));
-        assertEquals(400, e.getStatusCode().value());
+        assertEquals(ErrorCode.BATCH_JOB_UNKNOWN, e.code());
     }
 
     @Test
     void 关闭时拒绝所有作业() {
         LakeProperties properties = props("/bin/echo {job}");
         properties.getBatch().setEnabled(false);
-        ResponseStatusException e = assertThrows(ResponseStatusException.class,
+        ApiException e = assertThrows(ApiException.class,
                 () -> newService(properties).submit(LakeJobs.SHOW, null));
-        assertEquals(403, e.getStatusCode().value());
+        assertEquals(ErrorCode.BATCH_DISABLED, e.code());
     }
 
     @Test
@@ -298,7 +298,7 @@ class BatchJobServiceTest {
         assertEquals(persisted, service.get("run-1"));
         assertNotEquals(done.id(), persisted.id());
         assertTrue(service.tail("run-1", 10).isEmpty());
-        assertThrows(ResponseStatusException.class, () -> service.get("run-unknown"));
+        assertThrows(ApiException.class, () -> service.get("run-unknown"));
     }
 
     /** 历史脏值会映射成 null 状态，不能拿去 finish（status 列 NOT NULL），必须走 markLost 兜底 */
@@ -326,9 +326,9 @@ class BatchJobServiceTest {
         service.submit(LakeJobs.INIT, null);
         service.submit(LakeJobs.INGEST, null);
 
-        ResponseStatusException rejected = assertThrows(ResponseStatusException.class,
+        ApiException rejected = assertThrows(ApiException.class,
                 () -> service.submit(LakeJobs.SHOW, null));
-        assertEquals(HttpStatus.TOO_MANY_REQUESTS, rejected.getStatusCode());
+        assertEquals(ErrorCode.BATCH_QUEUE_FULL, rejected.code());
         assertEquals(2, store.queuedCount(), "被拒的提交不应落库");
     }
 
@@ -341,7 +341,7 @@ class BatchJobServiceTest {
         BatchRun again = service.submit(LakeJobs.INIT, "queue-key");
         assertEquals(first.id(), again.id());
         assertEquals(1, store.queuedCount());
-        assertThrows(ResponseStatusException.class, () -> service.submit(LakeJobs.SHOW, null));
+        assertThrows(ApiException.class, () -> service.submit(LakeJobs.SHOW, null));
     }
 
     @Test

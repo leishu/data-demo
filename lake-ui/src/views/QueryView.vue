@@ -3,7 +3,7 @@ import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { ElMessage } from 'element-plus/es/components/message/index.mjs'
 import { CaretRight, Loading } from '@element-plus/icons-vue'
-import { ApiError, streamQuery } from '@/api'
+import { streamQuery } from '@/api'
 import { loadConfig, store, tableFqn } from '@/store'
 import ResultTable from '@/components/ResultTable.vue'
 import CopyButton from '@/components/CopyButton.vue'
@@ -110,7 +110,6 @@ async function run() {
 
   // 流式接收：meta 先画表头，rows 每批追加一次，done 补统计
   let live = null
-  let streamError = null
   try {
     await streamQuery(text, Number(maxRows.value), {
       signal: ac.signal,
@@ -135,17 +134,10 @@ async function run() {
           live.elapsedMs = ev.data.elapsedMs ?? 0
           live.stats = ev.data.stats || ''
           result.value = { ...live }
-        } else if (ev.event === 'error') {
-          const d = ev.data || {}
-          streamError = new ApiError(d.message || '查询失败', {
-            status: d.status || 0,
-            hint: d.hint || ''
-          })
         }
       }
     })
 
-    if (streamError) throw streamError
     localStorage.setItem(STORAGE_KEY, sql.value)
     store.draftSql = sql.value
     if (result.value?.truncated) {
@@ -156,8 +148,9 @@ async function run() {
     if (ac.signal.aborted || e.name === 'AbortError') return
     result.value = null
     error.value = e
-    // 503 是「依赖没起」，属于环境问题，不弹红条，页面上已经有说明
-    if (e.status !== 503) ElMessage.error(e.message || '查询失败')
+    // 查询引擎不可用是「依赖没起」，属于环境问题，不弹红条，页面上已经有说明
+    const engineDown = e.code ? e.code === 'QUERY_ENGINE_UNAVAILABLE' : e.status === 503
+    if (!engineDown) ElMessage.error(e.message || '查询失败')
   } finally {
     if (controller === ac) controller = null
     running.value = false

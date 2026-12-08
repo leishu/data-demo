@@ -80,6 +80,23 @@ Iceberg 是存储/表格式层（format-version=2）；catalog：本地为 hadoo
     终态 SSE 在发 `End` 前循环读空日志（上限 100 批），本地执行器在进程退出后无上限 drain，
     K8s 执行器在终态写库前先等日志线程读到 EOF，避免积压超过 4MB / 两批 200 行或终态先到时尾部丢行。
 
+13. **对外错误码是契约，HTTP 状态是传输语义**。`lake-service` 的 `exception/ErrorCode` 枚举是错误码的单一事实源：
+    枚举名即对外 code（域前缀 + 原因，如 `QUERY_SQL_FAILED`、`BATCH_RUN_NOT_FOUND`），每个码同时声明
+    HTTP 状态、默认文案、对外 `hint` 与只写日志的 `operatorHint`。领域异常实现 `CodedException` 自带 code 和
+    结构化 `details`（如 Trino 的 `sqlState`），`ErrorMapper` 沿 cause 链取第一个命中项，统一产出
+    `ApiError{code,status,message,hint,details,traceId}`。两条硬规则：**5xx 一律用固定文案，异常原文只进日志**；
+    **对外 hint 不出现内部命令/路径/主机名**。code 发布后只增不改不删；前端与外部调用方只按 code 分支，
+    不再匹配中文文案。
+
+    所有出口（Controller 异常、鉴权过滤器短路、静态资源 404、SSE 首帧前失败）共用 `ApiErrorWriter` 手写 JSON，
+    429 / 503 由它补 HTTP `Retry-After`；`RequestIdFilter` 在链首写入 `X-Request-Id` 与 exchange attribute，
+    错误体 `traceId`、访问日志和响应头取同一个值。SSE 流已提交后只发一条 `error` 事件，字段与 JSON 错误体一致。
+    业务代码一律抛带码的 `ApiException` 或实现 `CodedException` 的领域异常，不再用 `ResponseStatusException` 凑文案；
+    `ErrorMapper` 里按状态分组的通用码只兜底框架自己抛出的异常。码表由 `GET /api/errors` 对外提供，
+    `docs/ERROR_CODES.md` 由枚举生成并在 CI 比对，前端网络失败用本地伪码 `CLIENT_NETWORK`。
+    日志侧约定：5xx 打 error 带堆栈；4xx 不打堆栈，但用 info 打出 `code / traceId / operatorHint`，
+    保证默认日志级别下就能看到框架给的原始原因（英文 reason 绝不进响应体）。
+
 ## 4. 模块依赖关系
 
 ```

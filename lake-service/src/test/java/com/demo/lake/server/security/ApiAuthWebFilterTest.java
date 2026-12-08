@@ -35,12 +35,6 @@ class ApiAuthWebFilterTest {
     }
 
     @Test
-    void 错误体JSON转义() {
-        assertEquals("\"a\\\"b\"", ApiAuthWebFilter.quote("a\"b"));
-        assertEquals("null", ApiAuthWebFilter.quote(null));
-    }
-
-    @Test
     void 接口按最小权限分角色() {
         assertEquals(List.of("QUERY"), ApiAuthWebFilter.requiredRoles("/api/query/stream", HttpMethod.POST));
         assertEquals(List.of("QUERY"), ApiAuthWebFilter.requiredRoles("/api/config", HttpMethod.GET));

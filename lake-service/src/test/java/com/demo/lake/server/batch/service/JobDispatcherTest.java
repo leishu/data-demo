@@ -6,9 +6,9 @@ import com.demo.lake.server.batch.model.BatchIdentity;
 import com.demo.lake.server.batch.model.BatchRun;
 import com.demo.lake.server.batch.store.RunningRunRegistry;
 import com.demo.lake.server.config.LakeProperties;
+import com.demo.lake.server.exception.ApiException;
+import com.demo.lake.server.exception.ErrorCode;
 import org.junit.jupiter.api.Test;
-import org.springframework.http.HttpStatus;
-import org.springframework.web.server.ResponseStatusException;
 import reactor.core.scheduler.Schedulers;
 
 import java.time.Instant;
@@ -60,10 +60,10 @@ class JobDispatcherTest {
                 Instant.now(), null, null, "pid:123", "执行中");
         store.insert(running, "svc-b");
 
-        ResponseStatusException thrown = assertThrows(ResponseStatusException.class,
+        ApiException thrown = assertThrows(ApiException.class,
                 () -> dispatcher.cancel("running-1"));
 
-        assertEquals(HttpStatus.CONFLICT, thrown.getStatusCode());
+        assertEquals(ErrorCode.BATCH_CANCEL_CONFLICT, thrown.code());
         assertEquals(BatchRunStatus.RUNNING, store.find("running-1").orElseThrow().status(),
                 "拒绝取消时不能写「已中止」的假状态");
     }

@@ -77,7 +77,7 @@ public class SemanticController {
     @Operation(summary = "单个指标定义", description = "口径表达式、来源表与允许的维度")
     @ApiResponses({
             @ApiResponse(responseCode = "200", description = "指标定义"),
-            @ApiResponse(responseCode = "400", description = "没有这个指标")
+            @ApiResponse(responseCode = "400", description = "SEMANTIC_QUERY_INVALID：没有这个指标")
     })
     @GetMapping("/{metric}")
     public Mono<MetricDefinition> definition(

@@ -91,8 +91,36 @@ fi
 step "1. 鉴权"
 code="$(curl -sS -D "${TMP}/unauth.headers" -o "${TMP}/unauth" -w '%{http_code}' "${BASE_URL}/api/config" 2>/dev/null || true)"
 check_code "未认证访问 /api/config 被拒" 401 "${code}"
+if [[ "$(json_field code <"${TMP}/unauth")" == "AUTH_MISSING_CREDENTIALS" ]]; then
+  ok "401 响应带机器可判的 code=AUTH_MISSING_CREDENTIALS"
+else
+  bad "401 错误体缺 code：$(head -c 300 "${TMP}/unauth" || true)"
+fi
+check_header "401 响应带 X-Request-Id" X-Request-Id "" "${TMP}/unauth.headers"
 
-step "1.1 安全响应头（CSP / nosniff / Referrer-Policy）"
+step "1.1 错误码契约（401/403/429/400 各一个代表码）"
+code="$(curl -sS -D "${TMP}/errors.headers" -o "${TMP}/body" -w '%{http_code}' \
+    -u "${SMOKE_USER}:${SMOKE_PASS}" -H 'Accept: application/json' \
+    "${BASE_URL}/api/errors" 2>/dev/null || true)"
+check_code "GET /api/errors" 200 "${code}"
+check_header "200 响应带 X-Request-Id" X-Request-Id "" "${TMP}/errors.headers"
+for expected in AUTH_MISSING_CREDENTIALS AUTH_INSUFFICIENT_ROLE AUTH_RATE_LIMITED QUERY_SQL_INVALID; do
+  if grep -q "\"code\":\"${expected}\"" "${TMP}/body"; then
+    ok "码表含 ${expected}"
+  else
+    bad "码表缺 ${expected}"
+  fi
+done
+code="$(curl -sS -o "${TMP}/forbidden" -w '%{http_code}' -u 'viewer:viewer' \
+    -X POST "${BASE_URL}/api/batch/show" 2>/dev/null || true)"
+check_code "viewer 提交批作业被拒" 403 "${code}"
+if [[ "$(json_field code <"${TMP}/forbidden")" == "AUTH_INSUFFICIENT_ROLE" ]]; then
+  ok "403 响应 code=AUTH_INSUFFICIENT_ROLE"
+else
+  bad "403 错误体缺 code：$(head -c 300 "${TMP}/forbidden" || true)"
+fi
+
+step "1.2 安全响应头（CSP / nosniff / Referrer-Policy）"
 check_header "200 响应带 CSP" Content-Security-Policy "default-src 'self'" "${TMP}/health.headers"
 check_header "200 响应带 X-Content-Type-Options" X-Content-Type-Options nosniff "${TMP}/health.headers"
 check_header "200 响应带 Referrer-Policy" Referrer-Policy no-referrer "${TMP}/health.headers"
@@ -216,6 +244,11 @@ fi
 
 code="$(req POST /api/query '{"sql":"delete from silver_orders","maxRows":1}')"
 check_code "写语句被只读守卫拒绝" 400 "${code}"
+if [[ "$(json_field code <"${TMP}/body")" == "QUERY_SQL_INVALID" ]]; then
+  ok "400 响应 code=QUERY_SQL_INVALID"
+else
+  bad "400 错误体缺 code：$(head -c 300 "${TMP}/body" || true)"
+fi
 
 step "8. Prometheus 指标抓取"
 code="$(curl -sS -o "${TMP}/prom" -w '%{http_code}' -u "${SMOKE_USER}:${SMOKE_PASS}" \

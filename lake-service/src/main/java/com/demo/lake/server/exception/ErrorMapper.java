@@ -1,26 +1,44 @@
 package com.demo.lake.server.exception;
 
-import com.demo.lake.server.query.service.InvalidQueryException;
-import com.demo.lake.server.query.service.InvalidSemanticQueryException;
-import com.demo.lake.server.query.service.QueryFailedException;
-import com.demo.lake.server.query.service.QueryQuotaExceededException;
-import com.demo.lake.server.query.service.TrinoUnavailableException;
+import org.springframework.core.MethodParameter;
 import org.springframework.http.HttpStatus;
+import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.server.ResponseStatusException;
 import org.springframework.web.server.ServerWebInputException;
 
+import java.util.Map;
+
 /**
- * 异常 → (HTTP 状态, 文案, 提示) 的统一映射。
+ * 异常 → (HTTP 状态, 错误码, 文案, 提示, details, 运维提示) 的统一映射。
  *
  * <p>为什么单独抽出来：JSON 接口交给 {@link ApiExceptionHandler}；SSE 接口在第一个事件发出前
  * 仍可走统一异常处理返回真实状态码，但响应头一旦提交就是 200，之后的错误只能自己翻成一条 error 事件。</p>
+ *
+ * <p>两条硬规则：</p>
+ * <ul>
+ *   <li>返回值里的 {@code status} 永远来自 {@link ErrorCode#status()}，同一个 code 不会出现两种状态；</li>
+ *   <li>5xx 的 {@code message} 固定用错误码文案，异常原文只进 {@code operatorHint}（只写日志）。</li>
+ * </ul>
  */
 public final class ErrorMapper {
 
-    public record Mapped(HttpStatus status, String message, String hint) {
+    public record Mapped(
+            HttpStatus status,
+            ErrorCode code,
+            String message,
+            String hint,
+            Map<String, Object> details,
+            String operatorHint) {
 
-        public ApiError body() {
-            return new ApiError(status.value(), status.getReasonPhrase(), message, hint);
+        public ApiError body(String traceId) {
+            return new ApiError(
+                    code.name(),
+                    status.value(),
+                    status.getReasonPhrase(),
+                    message,
+                    hint,
+                    details,
+                    traceId);
         }
     }
 
@@ -28,51 +46,120 @@ public final class ErrorMapper {
     }
 
     public static Mapped map(Throwable error) {
-        for (Throwable current = error; current != null; current = current.getCause() == current ? null : current.getCause()) {
-            Mapped mapped = direct(current);
+        for (Throwable cause = error; cause != null; cause = cause.getCause() == cause ? null : cause.getCause()) {
+            Mapped mapped = direct(cause);
             if (mapped != null) {
                 return mapped;
             }
         }
-        String msg = error.getMessage() == null ? error.toString() : error.getMessage();
-        return new Mapped(HttpStatus.INTERNAL_SERVER_ERROR,
-                error.getClass().getSimpleName() + ": " + msg, "看服务日志定位");
+        return unexpected(error);
     }
 
     private static Mapped direct(Throwable current) {
-        if (current instanceof InvalidQueryException) {
-            return new Mapped(HttpStatus.BAD_REQUEST, current.getMessage(),
-                    "SQL 需为单条只读语句（select/with/show/describe/explain）");
-        }
-        if (current instanceof InvalidSemanticQueryException) {
-            return new Mapped(HttpStatus.BAD_REQUEST, current.getMessage(),
-                    "检查 metric / dimensions / filters 是否在指标目录的白名单内");
-        }
-        if (current instanceof QueryFailedException failed) {
-            String hint = failed.getSqlState() == null
-                    ? null : "sqlState=" + failed.getSqlState() + ", errorCode=" + failed.getErrorCode();
-            return new Mapped(HttpStatus.BAD_REQUEST, failed.getMessage(), hint);
-        }
-        if (current instanceof TrinoUnavailableException) {
-            return new Mapped(HttpStatus.SERVICE_UNAVAILABLE, current.getMessage(),
-                    "先起 Trino：bin/infra.sh up trino；或改用 bin/trino-query.sh 的本地模式校验 SQL");
-        }
-        // 配额是「客户端发太多」，不是依赖挂了，必须 429 而不是 503
-        if (current instanceof QueryQuotaExceededException) {
-            return new Mapped(HttpStatus.TOO_MANY_REQUESTS, current.getMessage(),
-                    "调大 lake.query 下的 max-concurrent-queries / max-queries-per-minute，或稍后重试");
+        // 领域异常自己带码：sqlState 等结构化信息由 details() 提供，不再拼进中文文案
+        if (current instanceof CodedException coded) {
+            return mapped(coded.code(), current.getMessage(), coded.details(), null);
         }
         // ServerWebInputException 是 ResponseStatusException 的子类，必须排在它前面
-        if (current instanceof ServerWebInputException) {
-            return new Mapped(HttpStatus.BAD_REQUEST, "请求体不是合法 JSON",
-                    "期望 {\"sql\":\"select ...\",\"maxRows\":100}");
+        if (current instanceof ServerWebInputException inputException) {
+            ErrorCode code = isBodyDecodeFailure(inputException)
+                    ? ErrorCode.CLIENT_BAD_JSON
+                    : ErrorCode.CLIENT_BAD_REQUEST;
+            return mapped(code, null, Map.of(), text(inputException));
         }
-        // 静态资源缺失 / 作业白名单 / 记录不存在都走这里；WebFlux 下 404 是 NoResourceFoundException(404)
-        if (current instanceof ResponseStatusException rse) {
-            HttpStatus status = HttpStatus.resolve(rse.getStatusCode().value());
-            return new Mapped(status == null ? HttpStatus.INTERNAL_SERVER_ERROR : status,
-                    rse.getReason() == null ? rse.getStatusCode().toString() : rse.getReason(), null);
+        if (current instanceof ResponseStatusException statusException) {
+            return fromStatus(statusException);
         }
         return null;
+    }
+
+    private static Mapped fromStatus(ResponseStatusException statusException) {
+        HttpStatus status = HttpStatus.resolve(statusException.getStatusCode().value());
+        if (status == null) {
+            return unexpected(statusException);
+        }
+        ErrorCode code = genericFor(status);
+        // 框架给的原因是英文，还可能带内部类名、URL；只进日志，对外一律用码表里的固定中文
+        return mapped(code, null, Map.of(), statusException.getReason());
+    }
+
+    /**
+     * 只有 {@code @RequestBody} 解析失败才算 JSON 错误。
+     *
+     * <p>缺参数、查询参数类型不符（{@code ?limit=abc}）同样是 {@link ServerWebInputException}，
+     * 文案不能写成“请求体不是合法 JSON”。</p>
+     */
+    private static boolean isBodyDecodeFailure(ServerWebInputException inputException) {
+        MethodParameter parameter = inputException.getMethodParameter();
+        return parameter != null && parameter.hasParameterAnnotation(RequestBody.class);
+    }
+
+    /** 按状态分组的兜底码；新增业务错误时应直接给具体 code，而不是往这里加分支 */
+    private static ErrorCode genericFor(HttpStatus status) {
+        return switch (status.value()) {
+            case 400 -> ErrorCode.CLIENT_BAD_REQUEST;
+            case 401 -> ErrorCode.AUTH_MISSING_CREDENTIALS;
+            case 403 -> ErrorCode.AUTH_INSUFFICIENT_ROLE;
+            case 404 -> ErrorCode.CLIENT_NOT_FOUND;
+            case 405 -> ErrorCode.CLIENT_METHOD_NOT_ALLOWED;
+            case 409 -> ErrorCode.REQUEST_CONFLICT;
+            case 415 -> ErrorCode.CLIENT_UNSUPPORTED_MEDIA_TYPE;
+            case 429 -> ErrorCode.REQUEST_RATE_LIMITED;
+            case 503 -> ErrorCode.SYS_UNAVAILABLE;
+            default -> status.is5xxServerError() ? ErrorCode.SYS_UNEXPECTED : ErrorCode.CLIENT_BAD_REQUEST;
+        };
+    }
+
+    private static Mapped unexpected(Throwable error) {
+        ErrorCode code = ErrorCode.SYS_UNEXPECTED;
+        String operatorHint = error.getClass().getSimpleName() + ": " + text(error);
+        return new Mapped(
+                code.status(),
+                code,
+                code.message(),
+                code.hint(),
+                Map.of(),
+                operatorHint);
+    }
+
+    private static Mapped mapped(
+            ErrorCode code,
+            String message,
+            Map<String, Object> details,
+            String extraOperatorHint) {
+        boolean isServerError = code.status().is5xxServerError();
+        // 5xx 不把异常原文和内部细节交给调用方，只留固定文案 + traceId
+        String effectiveMessage = isServerError || message == null || message.isBlank()
+                ? code.message()
+                : message;
+        String operatorHint = join(
+                isServerError ? message : null,
+                extraOperatorHint,
+                code.operatorHint());
+        return new Mapped(
+                code.status(),
+                code,
+                effectiveMessage,
+                code.hint(),
+                details,
+                operatorHint);
+    }
+
+    private static String text(Throwable error) {
+        return error.getMessage() == null ? error.toString() : error.getMessage();
+    }
+
+    private static String join(String... parts) {
+        StringBuilder joined = new StringBuilder();
+        for (String part : parts) {
+            if (part == null || part.isBlank()) {
+                continue;
+            }
+            if (joined.length() > 0) {
+                joined.append('；');
+            }
+            joined.append(part);
+        }
+        return joined.length() == 0 ? null : joined.toString();
     }
 }

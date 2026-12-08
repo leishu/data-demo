@@ -6,6 +6,7 @@ import com.demo.lake.common.governance.MaskingCatalog;
 import com.demo.lake.server.batch.model.JobView;
 import com.demo.lake.server.config.LakeProperties;
 import com.demo.lake.server.exception.ErrorMapper;
+import com.demo.lake.server.filter.RequestIdFilter;
 import com.demo.lake.server.observability.service.AuditService;
 import com.demo.lake.server.observability.store.AuditTextStore;
 import com.demo.lake.server.observability.service.LakeMetrics;
@@ -26,6 +27,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.MediaType;
 import org.springframework.http.codec.ServerSentEvent;
 import org.springframework.http.server.reactive.ServerHttpRequest;
+import org.springframework.web.server.ServerWebExchange;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -68,9 +70,9 @@ public class QueryController {
     @Operation(summary = "同步执行 SQL", description = "返回列定义、行、耗时与 truncated 标记。受并发与每分钟配额约束")
     @ApiResponses({
             @ApiResponse(responseCode = "200", description = "查询结果"),
-            @ApiResponse(responseCode = "400", description = "SQL 不合法或未通过只读白名单"),
-            @ApiResponse(responseCode = "429", description = "查询配额超限（并发数或每分钟次数）"),
-            @ApiResponse(responseCode = "503", description = "Trino 暂不可用")
+            @ApiResponse(responseCode = "400", description = "QUERY_SQL_INVALID / QUERY_SQL_FAILED：SQL 不合法或执行失败"),
+            @ApiResponse(responseCode = "429", description = "QUOTA_EXCEEDED：查询配额超限（并发数或每分钟次数）"),
+            @ApiResponse(responseCode = "503", description = "QUERY_ENGINE_UNAVAILABLE：Trino 暂不可用")
     })
     @PostMapping("/query")
     public Mono<QueryResult> query(@RequestBody QueryRequest request,
@@ -150,7 +152,8 @@ public class QueryController {
     @PostMapping(value = "/query/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     public Flux<ServerSentEvent<QueryEvent>> queryStream(@RequestBody QueryRequest request,
                                                          @Parameter(hidden = true) Principal principal,
-                                                         @Parameter(hidden = true) ServerHttpRequest http) {
+                                                         @Parameter(hidden = true) ServerHttpRequest http,
+                                                         @Parameter(hidden = true) ServerWebExchange exchange) {
         String actor = ClientIdentity.actor(principal);
         String ip = ClientIdentity.clientIp(http);
         // 已经发出过事件后响应就提交了，只能降级成 error 事件；
@@ -166,8 +169,9 @@ public class QueryController {
                         return Flux.error(e);
                     }
                     ErrorMapper.Mapped mapped = ErrorMapper.map(e);
-                    return Flux.just(ServerSentEvent.<QueryEvent>builder(
-                                    new QueryEvent.Error(mapped.status().value(), mapped.message(), mapped.hint()))
+                    QueryEvent.Error event = QueryEvent.Error.of(
+                            mapped.body(RequestIdFilter.requestId(exchange)));
+                    return Flux.just(ServerSentEvent.<QueryEvent>builder(event)
                             .event("error")
                             .build());
                 })

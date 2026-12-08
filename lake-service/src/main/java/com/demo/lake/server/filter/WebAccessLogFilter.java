@@ -19,6 +19,8 @@ import reactor.core.publisher.Mono;
 import reactor.core.publisher.SignalType;
 
 import java.util.AbstractMap;
+
+import static com.demo.lake.server.filter.RequestIdFilter.requestId;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -42,9 +44,9 @@ import java.util.function.Consumer;
  */
 @Slf4j
 @Component
-// 排在安全响应头之后、鉴权之前：鉴权拒绝（401/403）也要进访问日志。
-// 三个 WebFilter 不能共用同一个 order，否则相对顺序取决于 bean 扫描顺序。
-@Order(Ordered.HIGHEST_PRECEDENCE + 1)
+// 排在安全响应头与 requestId 之后、鉴权之前：401/403 也要进访问日志，且日志里的 traceId 已就位。
+// 四个 WebFilter 不能共用同一个 order，否则相对顺序取决于 bean 扫描顺序。
+@Order(Ordered.HIGHEST_PRECEDENCE + 2)
 public class WebAccessLogFilter implements WebFilter {
 
     /** 不记录访问日志的路径前缀：监控端点、在线接口文档与静态资源 */
@@ -93,17 +95,19 @@ public class WebAccessLogFilter implements WebFilter {
         long costMs = (System.nanoTime() - startNanos) / 1_000_000;
         String status = status(exchange, signal, error);
         String client = ClientIdentity.clientAddress(exchange.getRequest());
+        // 与错误体、X-Request-Id 同一个值：调用方报 traceId 就能搜到这次请求
+        String traceId = requestId(exchange);
 
         if (error != null) {
-            log.warn("<-- {} {} -> {}, cost={}ms, client={}, 异常: {}",
-                    method, target, status, costMs, client, error.toString());
+            log.warn("<-- {} {} -> {}, cost={}ms, client={}, traceId={}, 异常: {}",
+                    method, target, status, costMs, client, traceId, error.toString());
         } else if (signal == SignalType.CANCEL) {
             // 客户端主动断开（SSE 场景常见），单独标注便于区分正常完成
-            log.info("<-- {} {} -> {}, cost={}ms, client={}, cancelled",
-                    method, target, status, costMs, client);
+            log.info("<-- {} {} -> {}, cost={}ms, client={}, traceId={}, cancelled",
+                    method, target, status, costMs, client, traceId);
         } else {
-            log.info("<-- {} {} -> {}, cost={}ms, client={}",
-                    method, target, status, costMs, client);
+            log.info("<-- {} {} -> {}, cost={}ms, client={}, traceId={}",
+                    method, target, status, costMs, client, traceId);
         }
     }
 

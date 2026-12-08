@@ -1,6 +1,11 @@
 package com.demo.lake.server.security;
 
 import com.demo.lake.server.config.LakeProperties;
+import com.demo.lake.server.exception.ApiException;
+import com.demo.lake.server.exception.ApiErrorWriter;
+import com.demo.lake.server.exception.ErrorCode;
+import com.demo.lake.server.exception.ErrorMapper;
+import com.demo.lake.server.filter.RequestIdFilter;
 import com.demo.lake.server.observability.service.AuditService;
 import com.demo.lake.server.observability.service.LakeMetrics;
 import com.demo.lake.server.support.ClientIdentity;
@@ -10,8 +15,6 @@ import org.springframework.core.Ordered;
 import org.springframework.core.annotation.Order;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
-import org.springframework.http.HttpStatus;
-import org.springframework.http.MediaType;
 import org.springframework.http.server.reactive.ServerHttpResponse;
 import org.springframework.stereotype.Component;
 import org.springframework.web.server.ServerWebExchange;
@@ -24,6 +27,7 @@ import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
+import java.util.Map;
 
 /**
  * API 鉴权：HTTP Basic + 静态账号，无会话（每次请求都带凭据）。
@@ -37,8 +41,8 @@ import java.util.List;
  * 静态页面与健康检查公开，否则 K8s 探针和浏览器入口都会 401。</p>
  */
 @Component
-// 排在安全响应头与访问日志之后：401/403 的响应也要带安全头、也要被访问日志记到
-@Order(Ordered.HIGHEST_PRECEDENCE + 2)
+// 排在安全响应头、requestId 与访问日志之后：401/403 也要带安全头、进访问日志、带 traceId
+@Order(Ordered.HIGHEST_PRECEDENCE + 3)
 @Slf4j
 @RequiredArgsConstructor
 public class ApiAuthWebFilter implements WebFilter {
@@ -74,28 +78,28 @@ public class ApiAuthWebFilter implements WebFilter {
                     || !constantEquals(conf.getSharedSecret(), headers.getFirst(HEADER_SHARED_SECRET))) {
                 log.debug("网关共享密钥校验失败: path={}", path);
                 auditService.record("auth.denied", "anonymous",
-                        java.util.Map.of("path", path, "reason", "bad-shared-secret"));
-                return deny(exchange, HttpStatus.UNAUTHORIZED, "网关凭据无效",
-                        "本服务由网关保护，请经网关访问", "bad-shared-secret");
+                        Map.of("path", path, "reason", "bad-shared-secret"));
+                return deny(exchange, ErrorCode.AUTH_GATEWAY_CREDENTIALS_INVALID, "网关凭据无效",
+                        Map.of("reason", "bad-shared-secret"));
             }
             user = firstNonBlank(headers.getFirst(HEADER_FORWARDED_USER), headers.getFirst(HEADER_OAUTH_USER));
             if (user == null) {
-                return deny(exchange, HttpStatus.UNAUTHORIZED, "缺少身份头",
-                        "网关需要注入 X-Forwarded-User", "missing-identity");
+                return deny(exchange, ErrorCode.AUTH_MISSING_IDENTITY, "缺少身份头",
+                        Map.of("reason", "missing-identity"));
             }
             roles = parseForwardedRoles(headers.getFirst(HEADER_FORWARDED_ROLES));
         } else {
             Credentials credentials = parseBasic(exchange.getRequest().getHeaders().getFirst(HttpHeaders.AUTHORIZATION));
             if (credentials == null) {
-                return deny(exchange, HttpStatus.UNAUTHORIZED, "需要登录",
-                        "用 viewer / operator 账号做 HTTP Basic 认证", "missing-credentials");
+                return deny(exchange, ErrorCode.AUTH_MISSING_CREDENTIALS, "需要登录",
+                        Map.of("reason", "missing-credentials"));
             }
             String ip = ClientIdentity.clientIp(exchange.getRequest());
             if (authAttemptGuard.isLimited(ip)) {
                 auditService.record("auth.denied", credentials.username(),
-                        java.util.Map.of("path", path, "reason", "rate-limited"));
-                return deny(exchange, HttpStatus.TOO_MANY_REQUESTS, "登录失败次数过多，请稍后再试",
-                        "请等待失败计数窗口过期后再试", "rate-limited");
+                        Map.of("path", path, "reason", "rate-limited"));
+                return deny(exchange, ErrorCode.AUTH_RATE_LIMITED, "登录失败次数过多，请稍后再试",
+                        Map.of("reason", "rate-limited"));
             }
             LakeProperties.Security.Account account = conf.getAccounts().stream()
                     .filter(candidate -> constantEquals(candidate.getUsername(), credentials.username()))
@@ -105,8 +109,9 @@ public class ApiAuthWebFilter implements WebFilter {
                 authAttemptGuard.recordFailure(ip);
                 log.debug("认证失败: path={} user={}", path, credentials.username());
                 auditService.record("auth.failed", credentials.username(),
-                        java.util.Map.of("path", path, "reason", "bad-credentials"));
-                return deny(exchange, HttpStatus.UNAUTHORIZED, "用户名或密码错误", null, "bad-credentials");
+                        Map.of("path", path, "reason", "bad-credentials"));
+                return deny(exchange, ErrorCode.AUTH_BAD_CREDENTIALS, "用户名或密码错误",
+                        Map.of("reason", "bad-credentials"));
             }
             authAttemptGuard.clear(ip);
             user = account.getUsername();
@@ -117,9 +122,10 @@ public class ApiAuthWebFilter implements WebFilter {
             String need = String.join("/", required);
             log.debug("权限不足: path={} user={} need={}", path, user, need);
             auditService.record("auth.denied", user,
-                    java.util.Map.of("path", path, "required_role", need));
-            return deny(exchange, HttpStatus.FORBIDDEN, "账号没有 " + String.join(" 或 ", required) + " 权限",
-                    "请联系管理员分配角色", "insufficient-role");
+                    Map.of("path", path, "required_role", need));
+            return deny(exchange, ErrorCode.AUTH_INSUFFICIENT_ROLE,
+                    "账号没有 " + String.join(" 或 ", required) + " 权限",
+                    Map.of("reason", "insufficient-role", "required_roles", need));
         }
 
         ApiPrincipal principal = new ApiPrincipal(user, List.copyOf(roles));
@@ -129,7 +135,7 @@ public class ApiAuthWebFilter implements WebFilter {
                 && !HttpMethod.GET.equals(requestMethod) && !HttpMethod.HEAD.equals(requestMethod)) {
             // 运维写操作成功也留痕；权限不足的尝试已由上面的 auth.denied 记录
             return chainResult.doOnSuccess(ignored -> auditService.record("actuator.write", user,
-                    java.util.Map.of("path", path, "method", requestMethod.name())));
+                    Map.of("path", path, "method", requestMethod.name())));
         }
         return chainResult;
     }
@@ -262,58 +268,35 @@ public class ApiAuthWebFilter implements WebFilter {
         return MessageDigest.isEqual(account.getBytes(StandardCharsets.UTF_8), other.getBytes(StandardCharsets.UTF_8));
     }
 
+    /**
+     * 鉴权失败与 Controller 异常走同一条错误体链路：不再自己拼第二套 JSON。
+     *
+     * <p>{@code details} 里带机器可判的 reason（以及角色拒绝时的 required_roles），
+     * 文案只给人看；429 的 Retry-After 也由 {@link ApiErrorWriter} 统一补上。</p>
+     */
     private Mono<Void> deny(
             ServerWebExchange exchange,
-            HttpStatus status,
+            ErrorCode code,
             String message,
-            String hint,
-            String reason) {
+            Map<String, Object> details) {
+        String reason = String.valueOf(details.getOrDefault("reason", "unknown"));
         metrics.authDenied(reason);
-        if (status == HttpStatus.UNAUTHORIZED && "missing-credentials".equals(reason)) {
+        if (code == ErrorCode.AUTH_MISSING_CREDENTIALS) {
             auditService.record("auth.denied", "anonymous",
-                    java.util.Map.of("path", exchange.getRequest().getPath().value(), "reason", reason));
+                    Map.of("path", exchange.getRequest().getPath().value(), "reason", reason));
         }
         ServerHttpResponse response = exchange.getResponse();
-        response.setStatusCode(status);
-        if (status == HttpStatus.UNAUTHORIZED && "missing-credentials".equals(reason)) {
+        if (code == ErrorCode.AUTH_MISSING_CREDENTIALS) {
             // 只在「根本没带凭据」时挑战：浏览器据此弹原生登录框并缓存凭据。
             // 已经带了 Basic 头但口令错/过期时再挑战只会反复弹框，控制台自己的登录页会接手。
             response.getHeaders().set(HttpHeaders.WWW_AUTHENTICATE,
                     "Basic realm=\"" + properties.getSecurity().getRealm() + "\", charset=\"UTF-8\"");
         }
-        response.getHeaders().setContentType(MediaType.APPLICATION_JSON);
-        // 本项目没引 Jackson（Boot 4 的 WebFlux starter 不带 databind），错误体字段固定，手写 JSON 即可
-        String json = "{\"status\":" + status.value()
-                + ",\"error\":" + quote(status.getReasonPhrase())
-                + ",\"message\":" + quote(message)
-                + ",\"hint\":" + quote(hint) + "}";
-        return response.writeWith(Mono.just(response.bufferFactory().wrap(json.getBytes(StandardCharsets.UTF_8))));
-    }
-
-    /** 错误文案要塞进 JSON，至少把引号/反斜杠/控制字符转义掉 */
-    static String quote(String value) {
-        if (value == null) {
-            return "null";
-        }
-        StringBuilder sb = new StringBuilder(value.length() + 2).append('"');
-        for (int i = 0; i < value.length(); i++) {
-            char ch = value.charAt(i);
-            switch (ch) {
-                case '"' -> sb.append("\\\"");
-                case '\\' -> sb.append("\\\\");
-                case '\n' -> sb.append("\\n");
-                case '\r' -> sb.append("\\r");
-                case '\t' -> sb.append("\\t");
-                default -> {
-                    if (ch < 0x20) {
-                        sb.append(String.format("\\u%04x", (int) ch));
-                    } else {
-                        sb.append(ch);
-                    }
-                }
-            }
-        }
-        return sb.append('"').toString();
+        ApiException rejection = new ApiException(code, message, details);
+        return ApiErrorWriter.write(
+                exchange,
+                ErrorMapper.map(rejection),
+                RequestIdFilter.requestId(exchange));
     }
 
     public record Credentials(String username, String password) {

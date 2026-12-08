@@ -1,6 +1,8 @@
 package com.demo.lake.server.controller;
 
 import com.demo.lake.server.config.LakeProperties;
+import com.demo.lake.server.exception.ApiException;
+import com.demo.lake.server.exception.ErrorCode;
 import com.demo.lake.server.observability.service.AuditService;
 import com.demo.lake.server.security.ApiAuthWebFilter;
 import com.demo.lake.server.security.AuthAttemptGuard;
@@ -10,7 +12,6 @@ import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpHeaders;
-import org.springframework.http.HttpStatus;
 import org.springframework.http.server.reactive.ServerHttpRequest;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestHeader;
@@ -18,7 +19,6 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
-import org.springframework.web.server.ResponseStatusException;
 import reactor.core.publisher.Mono;
 
 import java.util.List;
@@ -96,7 +96,7 @@ public class AuthController {
         if (authAttemptGuard.isLimited(ip)) {
             auditService.record("auth.denied", creds.username(),
                     Map.of("path", "/api/auth/session", "reason", "rate-limited"));
-            throw new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS, "登录失败次数过多，请稍后再试");
+            throw new ApiException(ErrorCode.AUTH_RATE_LIMITED, "登录失败次数过多，请稍后再试");
         }
         LakeProperties.Security.Account account = findAccount(creds);
         if (account == null) {
@@ -121,7 +121,7 @@ public class AuthController {
             return new LoginView("anonymous", allRoles(), mode);
         }
         if (ApiAuthWebFilter.isExternal(conf)) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+            throw new ApiException(ErrorCode.AUTH_LOGIN_UNAVAILABLE,
                     "认证由网关接管，请经网关访问，本页无需登录");
         }
 
@@ -131,7 +131,7 @@ public class AuthController {
         if (authAttemptGuard.isLimited(ip)) {
             auditService.record("auth.denied", username == null ? "anonymous" : username,
                     Map.of("path", "/api/auth/login", "reason", "rate-limited"));
-            throw new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS, "登录失败次数过多，请稍后再试");
+            throw new ApiException(ErrorCode.AUTH_RATE_LIMITED, "登录失败次数过多，请稍后再试");
         }
         LakeProperties.Security.Account account = findAccount(
                 new ApiAuthWebFilter.Credentials(username == null ? "" : username, password == null ? "" : password));
@@ -140,7 +140,7 @@ public class AuthController {
             auditService.record("auth.failed", username == null ? "anonymous" : username,
                     Map.of("path", "/api/auth/login", "reason", "bad-credentials"));
             // 不带 WWW-Authenticate：这里失败不该弹浏览器原生登录框
-            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "用户名或密码错误");
+            throw new ApiException(ErrorCode.AUTH_BAD_CREDENTIALS, "用户名或密码错误");
         }
         authAttemptGuard.clear(ip);
         return new LoginView(account.getUsername(), account.getRoles(), mode);

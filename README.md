@@ -299,6 +299,28 @@ npm --prefix lake-ui run mock      # 没有 Trino / Docker 时：4173 起个假�
 - **深链可分享**：`#/query?sql=select...&run=1` 打开即执行，`#/jobs?run=<runId>` 直达某次作业的日志。
 - SQL 存 localStorage，结果只在内存里，不落盘。
 
+### 错误码与排障
+
+接口的机器可判字段是 `code`（不是中文 message，也不是 HTTP status）。错误体长这样：
+
+```json
+{
+  "code": "BATCH_RUN_NOT_FOUND",
+  "status": 404,
+  "error": "Not Found",
+  "message": "没有这个运行记录: run-123",
+  "hint": "先用 GET /api/batch/runs 确认 runId",
+  "details": { "runId": "run-123" },
+  "traceId": "0af7651916cd43dd"
+}
+```
+
+- 完整码表见 [docs/ERROR_CODES.md](docs/ERROR_CODES.md)，运行时也能从 `GET /api/errors` 取；
+  改了 `ErrorCode` 枚举必须重新生成文档（命令写在文档开头），CI 会比对。
+- `traceId` 与响应的 `X-Request-Id`、访问日志是同一个值；报 5xx 时把它给运维就能串起日志。
+- 429 / 503 看 HTTP `Retry-After` 退避；前端按 `code` 分支（401 跳登录、429 重试），
+  网络失败用本地伪码 `CLIENT_NETWORK`。
+
 ## 接集群（HMS + MinIO + Trino）
 
 ```bash

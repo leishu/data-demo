@@ -64,7 +64,8 @@ async function run() {
   } catch (e) {
     result.value = null
     error.value = e
-    if (e.status !== 503) ElMessage.error(e.message || '查询失败')
+    const engineDown = e.code ? e.code === 'QUERY_ENGINE_UNAVAILABLE' : e.status === 503
+    if (!engineDown) ElMessage.error(e.message || '查询失败')
   } finally {
     running.value = false
   }

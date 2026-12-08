@@ -1,5 +1,7 @@
 package com.demo.lake.server.batch.service;
 
+import com.demo.lake.server.exception.ApiException;
+import com.demo.lake.server.exception.ErrorCode;
 import com.demo.lake.server.batch.store.RunningRunRegistry;
 import com.demo.lake.server.batch.model.BatchIdentity;
 import com.demo.lake.common.batch.BatchRunStatus;
@@ -11,9 +13,7 @@ import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Component;
-import org.springframework.web.server.ResponseStatusException;
 import reactor.core.Disposable;
 import reactor.core.Disposables;
 import reactor.core.publisher.Flux;
@@ -103,7 +103,8 @@ public class JobDispatcher {
      */
     public BatchRun cancel(String id) {
         BatchRun run = state.find(id).orElseThrow(() ->
-                new ResponseStatusException(HttpStatus.NOT_FOUND, "没有这个运行记录: " + id));
+                new ApiException(ErrorCode.BATCH_RUN_NOT_FOUND,
+                        "没有这个运行记录: " + id, Map.of("runId", id)));
         if (run.status() == null || run.status().isTerminal()) {
             return run;
         }
@@ -114,13 +115,14 @@ public class JobDispatcher {
         }
         JobExecutor executor = executors.get(properties.getBatch().getExecutor());
         if (executor == null) {
-            throw new ResponseStatusException(HttpStatus.CONFLICT,
-                    "当前执行器配置不可用，无法取消: " + properties.getBatch().getExecutor());
+            throw new ApiException(ErrorCode.BATCH_CANCEL_CONFLICT,
+                    "当前执行器配置不可用，无法取消", Map.of("reason", "executor-unavailable"));
         }
         String handle = state.findHandle(id).orElse(null);
         if (!executor.cancel(run, handle, completion)) {
-            throw new ResponseStatusException(HttpStatus.CONFLICT,
-                    "作业由其他实例执行，当前实例无法停止本地进程；请等待失联对账或改用 K8s 执行器");
+            throw new ApiException(ErrorCode.BATCH_CANCEL_CONFLICT,
+                    "作业由其他实例执行，当前实例无法停止本地进程；请等待失联对账或改用 K8s 执行器",
+                    Map.of("reason", "executed-elsewhere"));
         }
         return state.find(id).orElse(run.finished(BatchRunStatus.ABORTED, null, "用户取消作业", 0));
     }

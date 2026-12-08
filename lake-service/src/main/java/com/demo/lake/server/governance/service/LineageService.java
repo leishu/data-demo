@@ -4,6 +4,8 @@ import com.demo.lake.common.catalog.LakeTables;
 import com.demo.lake.common.config.PlatformConfig;
 import com.demo.lake.common.lineage.ColumnEdge;
 import com.demo.lake.common.lineage.LineageCatalog;
+import com.demo.lake.server.exception.ApiException;
+import com.demo.lake.server.exception.ErrorCode;
 import com.demo.lake.server.governance.model.LineageView;
 import com.demo.lake.server.governance.model.LineageView.ColumnEdgeView;
 import com.demo.lake.server.governance.model.LineageView.RunView;
@@ -11,13 +13,12 @@ import com.demo.lake.server.query.model.QueryResult;
 import com.demo.lake.server.query.service.QueryService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
-import org.springframework.web.server.ResponseStatusException;
 import reactor.core.publisher.Mono;
 import reactor.core.scheduler.Scheduler;
 
 import java.util.ArrayList;
+import java.util.Map;
 import java.util.List;
 import java.util.regex.Pattern;
 
@@ -45,7 +46,8 @@ public class LineageService {
 
     public Mono<LineageView> forTable(String table, int limit) {
         if (!LineageCatalog.knownTable(table)) {
-            return Mono.error(new ResponseStatusException(HttpStatus.BAD_REQUEST, "未知业务表: " + table));
+            return Mono.error(new ApiException(ErrorCode.GOV_TABLE_UNKNOWN,
+                    "未知业务表: " + table, Map.of("table", table)));
         }
         return Mono.fromCallable(() -> new LineageView(
                 table,

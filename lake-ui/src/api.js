@@ -10,15 +10,68 @@ function authHeaders(extra = {}) {
   return headers
 }
 
-/** 后端统一错误体 {status, error, message, hint}，这里原样带出来给页面用 */
+/** 网络层失败没有服务端 code，用本地伪码让 UI 只有一套分支 */
+export const NETWORK_ERROR_CODE = 'CLIENT_NETWORK'
+/** 极端情况下 SSE error 帧没带 code（老服务），用本地伪码兜底 */
+const STREAM_ERROR_CODE = 'CLIENT_STREAM_ERROR'
+/** 可以原样重试的错误：限流、依赖暂不可用、网络中断 */
+const RETRYABLE_CODES = [
+  NETWORK_ERROR_CODE,
+  'QUOTA_EXCEEDED',
+  'QUERY_ENGINE_UNAVAILABLE',
+  'BATCH_QUEUE_FULL',
+  'BATCH_STATE_DB_UNAVAILABLE',
+  'SYS_UNAVAILABLE'
+]
+
+/**
+ * 后端统一错误体 {code,status,message,hint,details,traceId}。
+ * code 是唯一可编程判断的字段；message/hint 只给人看，不要拿去匹配。
+ */
 export class ApiError extends Error {
-  constructor(message, { status = 0, hint = '', body = null } = {}) {
+  constructor(message, {
+    code = '',
+    status = 0,
+    hint = '',
+    details = {},
+    traceId = '',
+    retryAfterSeconds = 0,
+    body = null
+  } = {}) {
     super(message)
     this.name = 'ApiError'
+    this.code = code
     this.status = status
     this.hint = hint
+    this.details = details || {}
+    this.traceId = traceId
+    this.retryAfterSeconds = retryAfterSeconds
     this.body = body
   }
+
+  get retryable() {
+    return RETRYABLE_CODES.includes(this.code) || this.status === 429 || this.status === 503
+  }
+}
+
+/** 响应体 → ApiError：401 跳登录只看 code，旧服务没 code 时退回 status */
+function errorFromResponse(res, data, text) {
+  const code = (data && data.code) || ''
+  const message = (data && (data.message || data.error)) || text || res.statusText
+  const unauthorized = code
+    ? code === 'AUTH_MISSING_CREDENTIALS' || code === 'AUTH_BAD_CREDENTIALS'
+    : res.status === 401
+  if (unauthorized) onUnauthorized()
+  return new ApiError(message, {
+    code,
+    status: res.status,
+    hint: (data && data.hint) || '',
+    details: (data && data.details) || {},
+    traceId: (data && data.traceId) || '',
+    // 退避用 HTTP 原生 Retry-After，不往 body 里塞 retryable
+    retryAfterSeconds: Number(res.headers.get('Retry-After')) || 0,
+    body: data
+  })
 }
 
 /** GET 的 ETag 缓存：命中 304 时直接复用上次响应，列表轮询不再反复传整份 JSON */
@@ -39,6 +92,7 @@ async function request(path, { method = 'GET', body, headers } = {}) {
     })
   } catch (e) {
     throw new ApiError('请求发不出去：' + e.message, {
+      code: NETWORK_ERROR_CODE,
       status: 0,
       hint: '确认 lake-service 还在运行，以及页面和接口同源'
     })
@@ -60,13 +114,7 @@ async function request(path, { method = 'GET', body, headers } = {}) {
   }
 
   if (!res.ok) {
-    if (res.status === 401) onUnauthorized()
-    const msg = (data && (data.message || data.error)) || text || res.statusText
-    throw new ApiError(msg, {
-      status: res.status,
-      hint: (data && data.hint) || '',
-      body: data
-    })
+    throw errorFromResponse(res, data, text)
   }
   const result = data === null ? text : data
   if (method === 'GET') {
@@ -164,13 +212,13 @@ async function openSse(path, { body, signal, onEvent } = {}) {
   } catch (e) {
     if (e.name === 'AbortError') throw e
     throw new ApiError('请求发不出去：' + e.message, {
+      code: NETWORK_ERROR_CODE,
       status: 0,
       hint: '确认 lake-service 还在运行，以及页面和接口同源'
     })
   }
 
   if (!res.ok) {
-    if (res.status === 401) onUnauthorized()
     // 流没开起来时后端返回的还是统一错误体（JSON）
     const text = await res.text()
     let data = null
@@ -179,11 +227,7 @@ async function openSse(path, { body, signal, onEvent } = {}) {
     } catch {
       data = null
     }
-    throw new ApiError((data && (data.message || data.error)) || text || res.statusText, {
-      status: res.status,
-      hint: (data && data.hint) || '',
-      body: data
-    })
+    throw errorFromResponse(res, data, text)
   }
 
   const reader = res.body.getReader()
@@ -206,7 +250,24 @@ async function openSse(path, { body, signal, onEvent } = {}) {
 
 /** 查询流（SSE）：meta → rows… → done，失败则 error */
 export function streamQuery(sql, maxRows, { onEvent, signal } = {}) {
-  return openSse('/api/query/stream', { body: { sql, maxRows }, onEvent, signal })
+  return openSse('/api/query/stream', {
+    body: { sql, maxRows },
+    signal,
+    onEvent(ev) {
+      // 流已提交后服务端只能发 error 事件；字段与 JSON 错误体一致，这里统一转成 ApiError
+      if (ev.event === 'error') {
+        const data = ev.data || {}
+        throw new ApiError(data.message || '查询失败', {
+          code: data.code || STREAM_ERROR_CODE,
+          status: data.status || 200,
+          hint: data.hint || '',
+          details: data.details || {},
+          traceId: data.traceId || ''
+        })
+      }
+      onEvent?.(ev)
+    }
+  })
 }
 
 /** SSE 帧：`event:rows` + `data:{...}`；冒号后的空格可有可无，注释帧（心跳）直接忽略 */
