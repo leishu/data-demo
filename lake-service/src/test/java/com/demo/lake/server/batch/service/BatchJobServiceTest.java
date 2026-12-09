@@ -127,6 +127,33 @@ class BatchJobServiceTest {
     }
 
     @Test
+    void 页面触发入湖与全链路自动补落地目录() {
+        LakeProperties properties = props("bin/dev-batch.sh --job {job}");
+        properties.getBatch().setIngestSource("data/fixtures/orders");
+        BatchJobService service = newService(properties);
+
+        String ingest = service.submit(LakeJobs.INGEST, null).command();
+        assertTrue(ingest.endsWith("--ingest-source \"data/fixtures/orders\""), ingest);
+        String all = service.submit(LakeJobs.ALL, null).command();
+        assertTrue(all.endsWith("--ingest-source \"data/fixtures/orders\""), all);
+
+        String show = service.submit(LakeJobs.SHOW, null).command();
+        assertFalse(show.contains("--ingest-source"), show);
+    }
+
+    @Test
+    void 命令模板已带落地目录时不重复追加() {
+        LakeProperties properties = props(
+                "bin/dev-batch.sh --job {job} --ingest-source s3a://lake/landing/orders");
+        properties.getBatch().setIngestSource("data/fixtures/orders");
+        BatchJobService service = newService(properties);
+
+        String command = service.submit(LakeJobs.INGEST, null).command();
+        assertTrue(command.contains("s3a://lake/landing/orders"), command);
+        assertEquals(1, command.split("--ingest-source", -1).length - 1, command);
+    }
+
+    @Test
     void 并发闸门让后来的作业排队() throws Exception {
         LakeProperties properties = props("/bin/sh -c \"sleep 1; exit 0\"");
         properties.getBatch().setMaxConcurrentJobs(1);

@@ -42,6 +42,8 @@ class QueryControllerConfigTest {
         assertEquals(JobMeta.PIPELINE, init.group());
         assertFalse(init.cliOnly());
         assertEquals(LakeJobs.CHOICES, (List<String>) batch.get("allowedJobs"));
+        assertTrue(batch.containsKey("commandTemplate"));
+        assertTrue(batch.containsKey("ingestSource"));
     }
 
     @Test
@@ -56,6 +58,7 @@ class QueryControllerConfigTest {
         assertFalse(config.containsKey("trinoUrl"));
         assertFalse(((Map<String, Object>) config.get("query")).containsKey("poolSize"));
         assertFalse(((Map<String, Object>) config.get("batch")).containsKey("commandTemplate"));
+        assertFalse(((Map<String, Object>) config.get("batch")).containsKey("ingestSource"));
         // 页面仍要用的字段保留
         assertEquals("iceberg", config.get("catalog"));
         assertTrue(((Map<String, Object>) config.get("query")).containsKey("maxRows"));

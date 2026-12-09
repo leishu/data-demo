@@ -228,6 +228,8 @@ open http://localhost:8088/swagger-ui.html # 接口文档（OpenAPI 3 / Swagger 
   「先起 Trino」的提示，而不是 500 或起不来。健康检查则如实报 `DOWN`。
 - **批作业用子进程**，不在 Web 容器里养 SparkSession：内存、线程、崩溃隔离都更省心，
   换成 `spark-submit --master yarn ...` 也只改 `lake.batch.command-template`。
+  页面触发 `ingest` / `all` 时服务会自动补 `--ingest-source`（`lake.batch.ingest-source`，
+  默认本地契约夹具 `data/fixtures/orders`；生产改成真实落地区，留空则不追加）。
 - **运行列表用 ETag + SSE，不再每 6 秒轮询**：`GET /api/batch/runs` 返回 ETag（列表内容的 SHA-256），
   带 `If-None-Match` 时按 RFC 9110 精确匹配实体标签（支持列表、`*`；弱标签不算命中），内容没变才回 304，
   避免多标签页/代理缓存下误判导致前端一直拿旧列表。控制台改订阅 `GET /api/batch/runs/events`

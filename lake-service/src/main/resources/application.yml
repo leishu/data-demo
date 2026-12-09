@@ -114,6 +114,10 @@ lake:
     enabled: true
     # 换成集群提交：spark-submit --master yarn --class com.demo.lake.batch.BatchApp <jar> --job {job}
     command-template: bin/dev-batch.sh --job {job}
+    # 页面触发 ingest / all 时自动追加 --ingest-source；命令模板里已写则不重复。
+    # 本地演示读契约夹具（先跑一次 bin/dev-batch.sh --job fixture-source --conf conf/platform.fixture.properties）；
+    # 生产改成真实落地区，如 s3a://lake/landing/orders；留空则完全不追加。
+    ingest-source: data/fixtures/orders
     work-dir: .
     log-dir: logs/batch
     timeout-seconds: 1800

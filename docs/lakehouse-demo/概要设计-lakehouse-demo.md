@@ -670,7 +670,7 @@ sequenceDiagram
 ```
 
 **关键数据节点**：
-1. **提交**：`BatchJobService.submit` 做白名单校验（`lake.batch.allowed-jobs`，默认 `LakeJobs.CHOICES`）、快路径幂等命中查询（状态库异常统一映射 503，不漏成 500）、`RunIds.generate()` 生成 runId、命令模板 `bin/dev-batch.sh --job {job}` 拼命令、建日志目录；提交锁内做「幂等查键 → QUEUED 深度检查 → 插入」，并发重复提交只有一个胜出；深度达 `lake.batch.max-queued-jobs` 直接 429。〔FACT｜BatchJobService.java#submit〕
+1. **提交**：`BatchJobService.submit` 做白名单校验（`lake.batch.allowed-jobs`，默认 `LakeJobs.CHOICES`）、快路径幂等命中查询（状态库异常统一映射 503，不漏成 500）、`RunIds.generate()` 生成 runId、命令模板 `bin/dev-batch.sh --job {job}` 拼命令（`ingest` / `all` 再自动补 `--ingest-source`，取 `lake.batch.ingest-source`；模板已带则不重复）、建日志目录；提交锁内做「幂等查键 → QUEUED 深度检查 → 插入」，并发重复提交只有一个胜出；深度达 `lake.batch.max-queued-jobs` 直接 429。〔FACT｜BatchJobService.java#submit〕
 2. **认领**：Dispatcher 每 1s 扫描，`claimNextIfSlotAvailable` 先在 `lake_batch.batch_counters.running` 上做条件加一（`used < max` 才扣得到名额），再按 `FOR UPDATE SKIP LOCKED` 取队首 QUEUED（H2 退回普通 SELECT + 条件 UPDATE），空队列/抢失败会连同计数一起回滚；多实例既不重复执行也不越过 `max-concurrent-jobs`（默认 2）。认领时把 `started_ms` 改写成真正的执行开始时刻，原入队时刻留在 `queued_ms`。〔FACT｜JobDispatcher.java#dispatch〕〔FACT｜JdbcRunStateStore.java#claimNextIfSlotAvailable〕
 3. **执行**：本地执行器把 stdout/stderr 重定向到 `logs/batch/{id}.log`（CLI 直跑用 `BATCH_RUN_LOG` + `tee`，同一 runId 的日志路径回填到 `ops.batch_runs.log_file`；服务侧只读 `lake.batch.log-dir` 下的文件，外部写入的越界路径直接拒绝），注入 `BATCH_RUN_ID` 与 `BATCH_RUN_LOG`；虚拟线程循环 `waitFor(500ms)` + 每拍把新增日志按 64KB 块全部 flush 到 Postgres，退出/超时前 `flushAll` 循环读空，避免积压日志丢失；退出码 0→SUCCEEDED/非 0→FAILED/超时→TIMEOUT/停机→ABORTED（先落终态再杀子进程）。〔FACT｜LocalProcessJobExecutor.java#start〕〔FACT｜BatchJobService.java#logFile〕〔FACT｜RunRecordWriter.java〕
 4. **终态回流**：`JobCompletionService.completed()` 写终态到运行态库、令湖表历史缓存失效、打指标与审计；`finish` 在**同一事务**里先锁 `batch_counters.running` 行，再落终态并归还名额（第二步失败一起回滚）；QUEUED 取消只改状态不还名额；ABORTED（停机/失联/取消）额外写 `recoverable='Y'`。〔FACT｜JobCompletionService.java#completed〕〔FACT｜JdbcRunStateStore.java#finish〕
@@ -1116,7 +1116,7 @@ erDiagram
 
 ### 7.4 配置管理方式
 
-两套配置分工：`platform.*`（连哪个湖，五级覆盖，全项目唯一来源）与 `lake.*`（服务怎么跑，`application.yml` 绑定）。`/api/config` 回显生效配置（S3 密钥打码）、下发作业卡片与表 FQN。本轮新增的服务配置：`lake.query.max-result-chars`（结果字符预算）、`lake.batch.state.recoverable-window-minutes` / `recoverable-batch`（服务侧终态等湖表覆盖的窗口与每轮上限）。〔FACT｜PlatformConfig.java〕〔FACT｜QueryController.java〕〔FACT｜lake-service/src/main/resources/application.yml〕
+两套配置分工：`platform.*`（连哪个湖，五级覆盖，全项目唯一来源）与 `lake.*`（服务怎么跑，`application.yml` 绑定）。`/api/config` 回显生效配置（S3 密钥打码）、下发作业卡片与表 FQN。本轮新增的服务配置：`lake.query.max-result-chars`（结果字符预算）、`lake.batch.state.recoverable-window-minutes` / `recoverable-batch`（服务侧终态等湖表覆盖的窗口与每轮上限）、`lake.batch.ingest-source`（页面触发 ingest / all 时自动补的落地区；留空不追加）。〔FACT｜PlatformConfig.java〕〔FACT｜QueryController.java〕〔FACT｜lake-service/src/main/resources/application.yml〕
 
 ### 7.5 线程模型
 
@@ -1130,7 +1130,7 @@ WebFlux 请求线程即 Netty 事件循环；所有阻塞 IO（Hikari 取连接�
 
 本文覆盖 8 个业务/技术模块（platform-common、spark-batch、lake-adhoc、lake-service 查询链路、lake-service 编排链路、lake-service 治理链路、lake-ui、§3.8 支撑层）。本轮以当前源码为准重新核对全部 `〔FACT｜路径〕`，修正了以下系统性漂移：
 
-- **入湖链路**：`ingest` 改为只读外部落地目录（`platform.ingest.source.uri` / `mode` / `format` / `allow-fixture`），不再生成 `data/raw`；造数拆到 CLI 专用 `fixture-source`（`fixture` 模式 + `--allow-fixture` + 路径含 `fixtures/`，不进服务白名单）；新增 `IngestSourceGuard` / `IngestSchemaGuard`（缺列/改类型拒绝、V4 自动 `ADD COLUMNS`、并发加列重试）与 `--backfill` 幂等键；回填键与逻辑日在删除前强校验，bronze 重复率进 `ops.dq_results` 观测。
+- **入湖链路**：`ingest` 改为只读外部落地目录（`platform.ingest.source.uri` / `mode` / `format` / `allow-fixture`），不再生成 `data/raw`；造数拆到 CLI 专用 `fixture-source`（`fixture` 模式 + `--allow-fixture` + 路径含 `fixtures/`，不进服务白名单）；新增 `IngestSourceGuard` / `IngestSchemaGuard`（缺列/改类型拒绝、V4 自动 `ADD COLUMNS`、并发加列重试）与 `--backfill` 幂等键；回填键与逻辑日在删除前强校验，bronze 重复率进 `ops.dq_results` 观测；页面触发 `ingest` / `all` 由 `lake.batch.ingest-source` 自动补落地区参数。
 - **查询链路**：结果集新增字符预算（`max-result-chars`）、客户端断开补记 `cancelled` 审计、SSE 首事件前返回真实状态码、配额 LISTEN 改阻塞等通知并补偿丢失通知。
 - **批作业链路**：并发闸门从全局行锁改为 `batch_counters` 条件加一 + `SKIP LOCKED`；新增 `queued_ms` / `recoverable` 列与 36/37 迁移；新增取消 API 与「先落终态再停资源」语义；终态与名额归还同事务；对账新增可恢复终态覆盖与计数重算；本地执行器退出前 drain 日志、K8s 执行器终态前等日志 EOF 且停机先落 ABORTED。
 - **支撑层**：审计文件写入改 `AsyncAppender`，三个 WebFilter 固定 order，后台定时器统一 `onBackpressureLatest + concatMap`，新增 Reactor `onErrorDropped` hook 与格式 Checkstyle 门禁。
@@ -1140,7 +1140,7 @@ WebFlux 请求线程即 Netty 事件循环；所有阻塞 IO（Hikari 取连接�
 
 ### 8.2 历史演进记录
 
-- **入湖契约落地（2026-12-09）**：`ingest` 改为只读外部落地目录，造数拆到 CLI 专用 `fixture-source`；新增 `IngestSourceGuard` / `IngestSchemaGuard`，缺列/改类型拒绝、上游新列 V4 自动 `ADD COLUMNS`（并发冲突重读 schema 重试一次）；`--backfill --logical-date --backfill-key` 提供 `backfill-<key>` 幂等回填，并在删除前校验同一 key 未跨逻辑日复用；`--days` 明确为临时读取窗口而非数据就绪水位线；`quality` 新增 bronze 重复率（WARN 观测）作为 G01.5「重复量可观测」的验收信号。同步 §1.2/§1.4/§2.2/§2.3、§3.1/§3.2/§3.5、§4.3/§4.4a、§8.1。
+- **入湖契约落地（2026-12-09）**：`ingest` 改为只读外部落地目录，造数拆到 CLI 专用 `fixture-source`；新增 `IngestSourceGuard` / `IngestSchemaGuard`，缺列/改类型拒绝、上游新列 V4 自动 `ADD COLUMNS`（并发冲突重读 schema 重试一次）；`--backfill --logical-date --backfill-key` 提供 `backfill-<key>` 幂等回填，并在删除前校验同一 key 未跨逻辑日复用；`--days` 明确为临时读取窗口而非数据就绪水位线；`quality` 新增 bronze 重复率（WARN 观测）作为 G01.5「重复量可观测」的验收信号；页面触发 `ingest` / `all` 自动补 `--ingest-source`，避免每张卡片手填落地区。同步 §1.2/§1.4/§2.2/§2.3、§3.1/§3.2/§3.5、§4.3/§4.4a、§4.12、§7.4、§8.1。
 - **响应式链路与批作业一致性收口（2026-12-02 ~ 12-04，commit `84a3340` / `85bf34c` / `8723c61` / `498bc0c` / `53eeee2` / `82efedc`）**：统一方法签名格式门禁；批作业取消先落 ABORTED 再停资源，终态与名额归还同事务，新增 `queued_ms` / `recoverable` 与对账覆盖；K8s 停机先落终态、终态前等日志 EOF；查询结果加字符预算，客户端断开补 `cancelled` 审计，SSE 首事件前返回真实状态码；配额 LISTEN 改阻塞通知并补偿丢失唤醒。同步 §2.4、§3.4/§3.5/§3.8、§4.7/§4.9/§4.10/§4.11/§4.12/§4.13、§5.2/§5.3、ADR-6/7/10/18–20、§7.1–7.5。
 - **SSE / ETag 与控制台安全（2026-11-30 ~ 12-01，commit `1af746a` / `f0c97ce` / `ebfbc59` / `438d3de`）**：批作业列表改共享轮询 SSE，详情与列表加 ETag；全局安全响应头与 `entry.js` 落地页脚本；Controller 返回值统一 `Mono`/`Flux`。同步 §4.10/§4.12/§7.1。
 - **全量 FACT 校准（2026-11-27）**：按当前源码逐条修正 HLD 的路径与行号，补齐治理/质量/血缘/保留/脱敏/登录审计整条能力线（§3.6、§4.4a、§4.4b、§4.6a、§4.7、§4.12、§4.13、§5.1、ADR-16/17），更新数量与验证摘要。
@@ -1161,7 +1161,7 @@ WebFlux 请求线程即 Netty 事件循环；所有阻塞 IO（Hikari 取连接�
 
 | 项 | 结果 |
 |---|---|
-| surefire 报告 | 本轮实跑：`platform-common` **57 项**、`spark-batch` **37 项**，均 0 失败；`lake-service` 183 项为历史报告（本轮未重跑）。新增覆盖：入湖 schema 契约与 DDL 漂移、decimal/NTZ 兼容、上游自动加列、并发加列重试、回填幂等与回填键跨逻辑日拒绝、bronze 重复率检查落库；此前的配额通知补偿、取消一致性、queued/recoverable、K8s/本地执行器取消与日志 drain、安全响应头、SSE 首事件错误、字符预算等仍以备查报告为准 |
+| surefire 报告 | 本轮实跑：`platform-common` **57 项**、`spark-batch` **37 项**、`lake-service` **211 项**，均 0 失败。新增覆盖：入湖 schema 契约与 DDL 漂移、decimal/NTZ 兼容、上游自动加列、并发加列重试、回填幂等与回填键跨逻辑日拒绝、bronze 重复率检查落库、页面触发 ingest/all 自动补落地区；配额通知补偿、取消一致性、queued/recoverable、K8s/本地执行器取消与日志 drain、安全响应头、SSE 首事件错误、字符预算等沿用既有覆盖 |
 | `mvn -B -ntp validate` | 命名 + 格式两道 Checkstyle 门禁（`naming.xml` / `formatting.xml`），本轮实跑通过，存量豁免清单为空 |
 | `bin/smoke.sh`（宿主机 / 容器） | 每个检查点逐项打 OK/FAIL，末尾打印本次实际项数（容器模式 `SMOKE_BATCH=0` 少一批作业项）；**运行时结果未重跑** |
 | Prometheus | target=up、规则 **8 条**、Grafana 9 个 panel；历史实测 12 条 `lake_iceberg_*` 序列（理论 5 指标×3 表=15，运行时以实际为准） |

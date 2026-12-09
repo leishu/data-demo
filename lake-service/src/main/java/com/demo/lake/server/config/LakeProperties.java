@@ -75,6 +75,12 @@ public class LakeProperties {
         private boolean enabled = true;
         /** {job} 会被替换成作业名；生产可换成 spark-submit --class ... 的完整命令 */
         private String commandTemplate = "bin/dev-batch.sh --job {job}";
+        /**
+         * 页面触发 ingest / all 时自动追加 {@code --ingest-source}；留空不追加。
+         * 本地演示默认读契约夹具（先跑一次 fixture-source），生产改成真实落地区。
+         * 命令模板里已经写了 {@code --ingest-source} 时不重复追加。
+         */
+        private String ingestSource = "";
         /** 子进程工作目录 */
         private String workDir = ".";
         /** 作业日志落盘目录 */

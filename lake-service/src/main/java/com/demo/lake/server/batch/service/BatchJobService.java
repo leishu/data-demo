@@ -5,6 +5,7 @@ import com.demo.lake.server.exception.ErrorCode;
 import com.demo.lake.server.batch.store.RunningRunRegistry;
 import com.demo.lake.server.batch.model.BatchIdentity;
 import com.demo.lake.common.batch.BatchRunStatus;
+import com.demo.lake.common.batch.LakeJobs;
 import com.demo.lake.common.batch.RunIds;
 import com.demo.lake.server.batch.model.BatchRun;
 import com.demo.lake.server.batch.model.RunsView;
@@ -70,6 +71,7 @@ public class BatchJobService {
     /** 子进程从这两个环境变量拿到服务端的运行 ID 与日志路径，写进 ops.batch_runs */
     static final String ENV_RUN_ID = "BATCH_RUN_ID";
     static final String ENV_RUN_LOG = "BATCH_RUN_LOG";
+    private static final String INGEST_SOURCE_ARG = "--ingest-source";
 
     private final LakeProperties properties;
     private final BatchHistoryService history;
@@ -217,7 +219,10 @@ public class BatchJobService {
             }
         }
 
-        String command = conf.getCommandTemplate().replace("{job}", job);
+        String command = withIngestSource(
+                conf.getCommandTemplate().replace("{job}", job),
+                job,
+                conf.getIngestSource());
         String id = RunIds.generate();
         Path logFile = Paths.get(conf.getLogDir()).toAbsolutePath().resolve(id + ".log");
         try {
@@ -452,6 +457,24 @@ public class BatchJobService {
             log.warn("非法日志路径: {}", path);
             return null;
         }
+    }
+
+    /**
+     * 页面触发的 ingest / all 自动补落地区参数，避免每张作业卡片都要手填 {@code --ingest-source}。
+     * 源目录只在服务配置里写一次；命令模板里已带该参数时保持原样。
+     */
+    static String withIngestSource(
+            String command,
+            String job,
+            String ingestSource) {
+        boolean needsSource = LakeJobs.INGEST.equals(job) || LakeJobs.ALL.equals(job);
+        if (!needsSource || ingestSource == null || ingestSource.isBlank()) {
+            return command;
+        }
+        if (tokenize(command).contains(INGEST_SOURCE_ARG)) {
+            return command;
+        }
+        return command + " " + INGEST_SOURCE_ARG + " \"" + ingestSource.trim() + "\"";
     }
 
     /** 空白分词，支持单/双引号包住带空格的参数；local 执行器复用它 */

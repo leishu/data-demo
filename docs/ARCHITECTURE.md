@@ -113,7 +113,7 @@ lake-ui：独立 Vue 前端，构建产物进 lake-service 静态资源，不参
 ```
 
 - `spark-batch`、`lake-adhoc`、`lake-service` 都依赖 `platform-common`。
-- `spark-batch` 与 `lake-service` **互不依赖**：批作业经子进程接入（`BatchController` → `BatchJobService` / `JobDispatcher` → `LocalProcessJobExecutor` / `KubernetesJobExecutor`；本地默认 command-template 是 `bin/dev-batch.sh --job {job}`）；服务侧不养 SparkSession。
+- `spark-batch` 与 `lake-service` **互不依赖**：批作业经子进程接入（`BatchController` → `BatchJobService` / `JobDispatcher` → `LocalProcessJobExecutor` / `KubernetesJobExecutor`；本地默认 command-template 是 `bin/dev-batch.sh --job {job}`，`ingest` / `all` 再按 `lake.batch.ingest-source` 自动补 `--ingest-source`）；服务侧不养 SparkSession。
 - 改动成本预估：改 `platform-common` 影响所有模块；改 `spark-batch` 只动批；改 `lake-service` 只动服务；改 `lake-adhoc` 只动 Trino 封装。
 
 ## 5. 状态与账本（运行数据在哪里）

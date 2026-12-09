@@ -281,6 +281,7 @@ public class QueryController {
         batch.put("jobs", JobView.of(LakeJobs.visible(properties.getBatch().getAllowedJobs())));
         if (internal) {
             batch.put("commandTemplate", properties.getBatch().getCommandTemplate());
+            batch.put("ingestSource", properties.getBatch().getIngestSource());
         }
         out.put("batch", batch);
 

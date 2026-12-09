@@ -62,7 +62,7 @@ lake-service/src/main/resources/static/entry.js     # 落地页跳转脚本：CS
 - **领域包分层**：`batch/governance/query/observability` 下只放 `model/service/store` 三层，根包不放类；领域异常和 `SqlGuard` 归 `query/service`。`controller/config/exception/filter/security/support/health` 是跨切面包，不套这套分层。`NamingArchitectureTest` 会拦违规放置。
 - **阻塞 IO offload**：WebFlux 请求线程就是 Netty 事件循环；Hikari 取连接、`rs.next()`、等子进程都要 `subscribeOn(blocking)` 到虚拟线程。改路径时别破坏这一点。
 - **SSE 流式**：查询结果与作业跟踪都是 `Flux` 推送（`meta` → `rows` → `done`）；客户端断开时服务端 `stmt.cancel()` / 停日志游标，别“白算”。
-- **批作业经子进程**：`JobExecutor`（`LocalProcessJobExecutor` / `KubernetesJobExecutor`）默认 `command-template = bin/dev-batch.sh --job {job}`（`java -cp` 跑 spark-batch）；**本模块不养 SparkSession**。
+- **批作业经子进程**：`JobExecutor`（`LocalProcessJobExecutor` / `KubernetesJobExecutor`）默认 `command-template = bin/dev-batch.sh --job {job}`（`java -cp` 跑 spark-batch）；`ingest` / `all` 会按 `lake.batch.ingest-source` 自动补 `--ingest-source`（模板已带则不重复）；**本模块不养 SparkSession**。
 - **权限**：`/api/**` 走 HTTP Basic（`viewer/viewer` 只读，`analyst/analyst` 带 `ANALYST` 角色采样时保留 merchant_id 明文，`operator/operator` + 批作业，`auditor/auditor` 审计原文，`admin/admin` 持 `OPS` 可写 actuator 改日志级别）；静态页面（`/`、`/index.html`、`/entry.js`、`/ui/**`）、`/actuator/health`、`/actuator/info`、`/api/auth/session|login` 公开。服务无会话，控制台登录页把凭据放进每个请求头（SSE 走 fetch 流，EventSource 带不了头）；过滤器只在「没带凭据」时发挑战头，别让原生弹框盖掉登录页。
 - **状态库语义**：`lake_batch.batch_runs`（共享）+ `ops.batch_runs`（归档）合并读；`history.status` 是兜底，不要编造状态。
 - **OpenAPI/Swagger**：`/v3/api-docs` 公开；网关接管文档时设 `springdoc.api-docs.enabled=false`。
