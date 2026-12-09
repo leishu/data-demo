@@ -1,5 +1,6 @@
 package com.demo.lake.common.sql;
 
+import com.demo.lake.common.catalog.IngestSql;
 import com.demo.lake.common.catalog.LakeTables;
 import com.demo.lake.common.catalog.LakeViews;
 import com.demo.lake.common.catalog.Migrations;
@@ -31,6 +32,7 @@ class SqlResourcesTest {
         vars.put("table_properties", "'format-version' = '2'");
         vars.put("days", "7");
         vars.put("columns", "started_ms BIGINT, finished_ms BIGINT");
+        vars.put("expressions", "order_id, event_time");
         vars.put("bronze_table", TableRef.of(platformConfig, LakeTables.BRONZE_ORDERS).fqn());
         vars.put("silver_table", TableRef.of(platformConfig, LakeTables.SILVER_ORDERS).fqn());
         vars.put("gold_table", TableRef.of(platformConfig, LakeTables.GOLD_DAILY_REVENUE).fqn());
@@ -139,5 +141,26 @@ class SqlResourcesTest {
         assertTrue(Migrations.addSilverChannel(platformConfig).contains("ADD COLUMNS (channel STRING"));
         assertTrue(Migrations.backfillSilverChannel(platformConfig).contains("PMOD(HASH(user_id), 3)"));
         assertTrue(Migrations.addBronzeRunId(platformConfig).contains("ADD COLUMNS (run_id STRING"));
+        assertTrue(Migrations.addBronzeColumns(platformConfig, "`channel` STRING")
+                .contains("ADD COLUMNS (`channel` STRING)"));
+    }
+
+    @Test
+    void ingestInsertRendersExplicitColumnsWithoutStar() {
+        PlatformConfig platformConfig = platformConfig();
+        String sql = IngestSql.insertBronze(platformConfig,
+                List.of(SqlTemplate.quoteIdentifier("order_id"), SqlTemplate.quoteIdentifier("channel")),
+                List.of(SqlTemplate.quoteIdentifier("order_id"), SqlTemplate.quoteIdentifier("channel")));
+        assertTrue(sql.contains("INSERT INTO " + TableRef.of(platformConfig, LakeTables.BRONZE_ORDERS).fqn()));
+        assertTrue(sql.contains("(`order_id`, `channel`)"), sql);
+        assertTrue(sql.contains("SELECT `order_id`, `channel` FROM raw_orders"), sql);
+        assertFalse(sql.contains("*"), "入湖 INSERT 不能用 *");
+        assertFalse(SqlTemplate.hasUnresolved(sql));
+    }
+
+    @Test
+    void identifierQuotingEscapesBackticks() {
+        assertEquals("`channel`", SqlTemplate.quoteIdentifier("channel"));
+        assertEquals("`a``b`", SqlTemplate.quoteIdentifier("a`b"));
     }
 }

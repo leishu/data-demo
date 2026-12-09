@@ -21,7 +21,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * 数据质量检查：跑 common 登记的六个检查项，结果写 {@code ops.dq_results}。
+ * 数据质量检查：跑 common 登记的七个检查项，结果写 {@code ops.dq_results}。
  *
  * <p>每个检查 SQL 都返回 {@code observed / threshold / detail}，observed 越大越差，
  * {@code observed > threshold} 即失败。ERROR 项失败会让作业抛异常（BatchApp 落 FAILED 终态），
@@ -87,11 +87,14 @@ public class QualityJob implements LakeJob {
             SparkSession spark,
             PlatformConfig platformConfig,
             QualityCheck check) {
-        String table = "silver".equals(check.source())
-                ? TableRef.of(platformConfig, LakeTables.SILVER_ORDERS).fqn()
-                : TableRef.of(platformConfig, LakeTables.GOLD_DAILY_REVENUE).fqn();
+        String sourceTable = switch (check.source()) {
+            case "bronze" -> TableRef.of(platformConfig, LakeTables.BRONZE_ORDERS).fqn();
+            case "silver" -> TableRef.of(platformConfig, LakeTables.SILVER_ORDERS).fqn();
+            case "gold" -> TableRef.of(platformConfig, LakeTables.GOLD_DAILY_REVENUE).fqn();
+            default -> throw new IllegalStateException("未知质量检查来源: " + check.source());
+        };
         try {
-            return SparkSnapshots.latestId(spark, table);
+            return SparkSnapshots.latestId(spark, sourceTable);
         } catch (RuntimeException e) {
             // 证据 informational：快照读不到不该让质量检查本身失败
             return null;

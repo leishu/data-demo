@@ -125,8 +125,11 @@ jobs:
       - name: Start Postgres + MinIO + HMS
         run: bin/infra.sh up
 
-      - name: Run batch pipeline
-        run: bin/dev-batch.sh --job all --days 2 --orders-per-day 200
+      - name: Generate contract fixture
+        run: bin/dev-batch.sh --job fixture-source --conf conf/platform.fixture.properties --days 2 --orders-per-day 200
+
+      - name: Run batch pipeline (external source, cluster config)
+        run: bin/dev-batch.sh --job all --days 2 --ingest-source data/fixtures/orders
 
       - name: Start Trino
         run: bin/infra.sh up trino

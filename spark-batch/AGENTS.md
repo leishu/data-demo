@@ -17,13 +17,16 @@ spark-batch/
     ├── LakeJob.java                         # 接口：name() + run(SparkSession, PlatformConfig, Args)
     └── job/
         ├── InitJob.java                     # 建库建表（LakeTables.all）；老表 ADD COLUMNS + UTC 回填
-        ├── IngestJob.java                   # 生成落地文件 → ODS；按事件时间分区
+        ├── IngestSourceGuard.java           # 外部源 / fixture 模式与落地路径校验
+        ├── IngestSchemaGuard.java           # 入湖前 schema 契约：缺列/改类型拒绝，新列自动 ADD COLUMNS
+        ├── IngestJob.java                   # 只读外部落地目录 → ODS；不造数、不创建落地区，上游加列自动扩表
+        ├── FixtureSourceJob.java            # CLI-only 显式契约夹具生成器；不进 LakeJobs 白名单
         ├── TransformJob.java                # MERGE bronze→silver（去重）+ INSERT OVERWRITE silver→gold
         ├── EvolveJob.java                   # 加 channel 列 + 回填（纯元数据变更）
         ├── MaintainJob.java                 # rewrite_data_files / rewrite_manifests / expire_snapshots
         ├── ShowJob.java                     # 只读巡检（快照/分区/小文件）
         ├── VerifySqlJob.java                # Spark 执行 sql/adhoc 脚本（跳过 @trino-only）
-        ├── QualityJob.java                  # 六项质量检查，结果写 ops.dq_results；--inject-faults 注入演示脏数据
+        ├── QualityJob.java                  # 七项质量检查，结果写 ops.dq_results；--inject-faults 注入演示脏数据
         └── RetentionJob.java                # 按资产保留期删旧分区，默认 dry-run；前后写 ops.retention_audit
 ```
 
@@ -35,7 +38,7 @@ spark-batch/
 
 ## 3. 本模块约定
 
-- **作业入口形式**：实现 `LakeJob`；`name()` 必须取自 `platform-common` 的 `LakeJobs` 常量——作业名/文案/白名单是单一事实源在 LakeJobs，不要在 Job 里自定义字符串。
+- **作业入口形式**：实现 `LakeJob`；`name()` 必须取自 `platform-common` 的 `LakeJobs` 常量——作业名/文案/白名单是单一事实源在 LakeJobs，不要在 Job 里自定义字符串。`FixtureSourceJob` 是例外：名字常量在 `LakeJobs`，但不加入 `NAMES/CHOICES/METAS`，服务层不能触发。
 - **写入**：所有 DDL/MERGE/迁移只走 `LakeTables` / `TransformSql` / `Migrations`（不要手写重复 SQL）；SQL 文本在 `platform-common/src/main/resources/sql/`，写模式默认 CoW。
 - **输出**：CLI 风格按 `[job]` 前缀打步骤日志（`[init]`、`[transform]` 等）；结果用 `.show(false)`；不要在批作业里引入服务层依赖（Spring 只在服务侧）。
 - **记账**：每个 job 结束调用 `RunRecordWriter`（流程已统一处理，不要手动绕过）。

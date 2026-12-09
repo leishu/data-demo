@@ -70,13 +70,13 @@ class DqQualityJobTest {
 
     @Test
     @Order(1)
-    void 干净数据下六项检查全部通过并落库() {
+    void 干净数据下七项检查全部通过并落库() {
         Args args = Args.parse(new String[]{"--job", LakeJobs.QUALITY, "--run-id", "dq-clean-run"});
         new QualityJob().run(spark, platformConfig, args);
 
         List<Row> rows = spark.sql("SELECT `check`, severity, observed, threshold FROM " + results.fqn()
                 + " WHERE run_id = 'dq-clean-run'").collectAsList();
-        assertEquals(6, rows.size());
+        assertEquals(7, rows.size());
         for (Row row : rows) {
             assertTrue(row.getDouble(2) <= row.getDouble(3),
                     row.getString(0) + " 应通过: observed=" + row.getDouble(2));
@@ -86,9 +86,12 @@ class DqQualityJobTest {
         List<Row> snapshots = spark.sql("SELECT `check`, snapshot_id FROM " + results.fqn()
                 + " WHERE run_id = 'dq-clean-run'").collectAsList();
         for (Row row : snapshots) {
-            TableRef source = row.getString(0).startsWith("silver_")
-                    ? TableRef.of(platformConfig, LakeTables.SILVER_ORDERS)
-                    : TableRef.of(platformConfig, LakeTables.GOLD_DAILY_REVENUE);
+            TableRef source = switch (row.getString(0).split("_")[0]) {
+                case "bronze" -> TableRef.of(platformConfig, LakeTables.BRONZE_ORDERS);
+                case "silver" -> TableRef.of(platformConfig, LakeTables.SILVER_ORDERS);
+                case "gold" -> TableRef.of(platformConfig, LakeTables.GOLD_DAILY_REVENUE);
+                default -> throw new IllegalStateException("未知检查来源: " + row.getString(0));
+            };
             assertEquals(SparkSnapshots.latestId(spark, source.fqn()), row.getString(1),
                     row.getString(0) + " 的快照应指向最近一次提交");
         }

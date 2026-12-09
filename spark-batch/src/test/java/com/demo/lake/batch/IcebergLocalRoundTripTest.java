@@ -1,7 +1,9 @@
 package com.demo.lake.batch;
 
+import com.demo.lake.batch.job.FixtureSourceJob;
 import com.demo.lake.batch.job.IngestJob;
 import com.demo.lake.common.batch.BatchRunStatus;
+import com.demo.lake.common.batch.RunIds;
 import com.demo.lake.common.catalog.LakeTables;
 import com.demo.lake.common.catalog.TableRef;
 import com.demo.lake.common.catalog.TransformSql;
@@ -9,6 +11,7 @@ import com.demo.lake.common.cli.Args;
 import com.demo.lake.common.config.PlatformConfig;
 import org.apache.spark.sql.Row;
 import org.apache.spark.sql.SparkSession;
+import org.apache.spark.sql.functions;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.MethodOrderer;
@@ -20,12 +23,14 @@ import org.junit.jupiter.api.io.TempDir;
 import java.math.BigDecimal;
 import java.nio.file.Path;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -52,7 +57,9 @@ class IcebergLocalRoundTripTest {
         System.setProperty("platform.catalog.type", "hadoop");
         System.setProperty("platform.database", "lake_test");
         System.setProperty("platform.spark.shuffle.partitions", "2");
-        System.setProperty("platform.raw.dir", tempDir.resolve("raw").toString());
+        System.setProperty("platform.ingest.mode", "fixture");
+        System.setProperty("platform.ingest.allow-fixture", "true");
+        System.setProperty("platform.ingest.source.uri", tempDir.resolve("fixtures/orders").toString());
         platformConfig = PlatformConfig.load();
 
         spark = SparkSessionFactory.create(platformConfig, "iceberg-roundtrip-test");
@@ -187,8 +194,9 @@ class IcebergLocalRoundTripTest {
         spark.sql("INSERT INTO " + bronze.fqn() + " VALUES ('LEGACY','U0','M0','3C',"
                 + " CAST(1.00 AS DECIMAL(12,2)), 'CNY', 'PAID', current_timestamp(), current_timestamp(), 'old')");
 
-        Args args = Args.parse(new String[]{"--days", "1", "--orders-per-day", "20",
-                "--run-id", "run-legacy-upgrade"});
+        Args fixtureArgs = Args.parse(new String[]{"--days", "1", "--orders-per-day", "20"});
+        new FixtureSourceJob().run(spark, platformConfig, fixtureArgs);
+        Args args = Args.parse(new String[]{"--days", "1", "--run-id", "run-legacy-upgrade"});
         new IngestJob().run(spark, platformConfig, args);
 
         assertTrue(List.of(spark.table(bronze.fqn()).columns()).contains("run_id"), "旧表应被补上 run_id 列");
@@ -197,5 +205,130 @@ class IcebergLocalRoundTripTest {
         assertTrue(spark.sql("SELECT count(*) FROM " + bronze.fqn()
                 + " WHERE run_id = 'run-legacy-upgrade'").head().getLong(0) > 0, "本次写入的行应带同一个 run_id");
         assertEquals(0L, spark.table(bronze.fqn()).filter("run_id IS NULL").count(), "表里不应残留无法归属的行");
+    }
+
+    @Test
+    @Order(7)
+    void fixture缺失时明确失败而不是造数冒充() {
+        Args missing = Args.parse(new String[]{
+                "--ingest-source", tempDir.resolve("missing/fixtures/orders").toString(), "--days", "1"});
+        IllegalStateException error = assertThrows(IllegalStateException.class,
+                () -> new IngestJob().run(spark, platformConfig, missing));
+        assertTrue(error.getMessage().contains("外部落地目录不存在"), error.getMessage());
+    }
+
+    @Test
+    @Order(8)
+    void 同一夹具重投两次silver行数一致() throws Exception {
+        // 复用 @Order(6) 生成的夹具：先跑一次 transform 得到基线，再重投 ingest + transform
+        spark.sql(TransformSql.mergeBronzeIntoSilver(platformConfig, 7));
+        long before = spark.table(silver.fqn()).count();
+        long bronzeBefore = spark.table(bronze.fqn()).count();
+
+        Args replay = Args.parse(new String[]{"--days", "1", "--run-id", "run-fixture-replay"});
+        new IngestJob().run(spark, platformConfig, replay);
+        assertTrue(spark.table(bronze.fqn()).count() > bronzeBefore, "bronze 允许重投产生重复行");
+
+        spark.sql(TransformSql.mergeBronzeIntoSilver(platformConfig, 7));
+        assertEquals(before, spark.table(silver.fqn()).count(), "silver 必须靠 MERGE 收敛到同一行数");
+    }
+
+    @Test
+    @Order(9)
+    void 回填同一key重跑不叠数据() throws Exception {
+        String logicalDate = LocalDate.now(ZoneOffset.UTC).toString();
+        Args first = Args.parse(new String[]{"--backfill", "--logical-date", logicalDate,
+                "--backfill-key", "oct-2026"});
+        RunIds.resolveBackfill(first);
+        new IngestJob().run(spark, platformConfig, first);
+
+        long afterFirst = spark.table(bronze.fqn()).count();
+        String backfillRowsSql = "SELECT count(*) FROM " + bronze.fqn() + " WHERE run_id = 'backfill-oct-2026'";
+        long backfillRows = spark.sql(backfillRowsSql).head().getLong(0);
+        assertTrue(backfillRows > 0, "回填应写入带 backfill-<key> 的 run_id");
+
+        Args second = Args.parse(new String[]{"--backfill", "--logical-date", logicalDate,
+                "--backfill-key", "oct-2026"});
+        RunIds.resolveBackfill(second);
+        new IngestJob().run(spark, platformConfig, second);
+
+        assertEquals(afterFirst, spark.table(bronze.fqn()).count(), "同一回填键重跑应先删同键行再写，不叠数据");
+        assertEquals(backfillRows, spark.sql(backfillRowsSql).head().getLong(0));
+    }
+
+    @Test
+    @Order(10)
+    void 上游新增列自动ADDCOLUMNS并当次写入() throws Exception {
+        Path sourceRoot = tempDir.resolve("extra/fixtures/orders");
+        String logicalDate = LocalDate.now(ZoneOffset.UTC).toString();
+        Path dayDir = sourceRoot.resolve("dt=" + logicalDate);
+        spark.read().parquet(tempDir.resolve("fixtures/orders/dt=" + logicalDate).toString())
+                .withColumn("channel", functions.lit("APP"))
+                .write().mode("overwrite").option("compression", "snappy").parquet(dayDir.toString());
+
+        Args args = Args.parse(new String[]{"--ingest-source", sourceRoot.toString(),
+                "--days", "1", "--run-id", "run-extra-column"});
+        new IngestJob().run(spark, platformConfig, args);
+
+        assertTrue(List.of(spark.table(bronze.fqn()).columns()).contains("channel"),
+                "上游额外列应被 ADD COLUMNS 补进 bronze");
+        assertTrue(spark.sql("SELECT count(*) FROM " + bronze.fqn()
+                + " WHERE run_id = 'run-extra-column' AND channel = 'APP'").head().getLong(0) > 0,
+                "加列后的当次 INSERT 应带上新列");
+
+        // 再跑一次：列已存在，不能重复 ADD COLUMNS，也不能丢数据
+        Args replay = Args.parse(new String[]{"--ingest-source", sourceRoot.toString(),
+                "--days", "1", "--run-id", "run-extra-column-replay"});
+        new IngestJob().run(spark, platformConfig, replay);
+        assertEquals(2L, spark.sql("SELECT count(DISTINCT run_id) FROM " + bronze.fqn()
+                + " WHERE channel = 'APP'").head().getLong(0));
+    }
+
+    @Test
+    @Order(12)
+    void 回填key不能跨逻辑日复用() throws Exception {
+        Path sourceRoot = tempDir.resolve("binding/fixtures/orders");
+        LocalDate today = LocalDate.now(ZoneOffset.UTC);
+        LocalDate yesterday = today.minusDays(1);
+        for (LocalDate day : List.of(today, yesterday)) {
+            spark.read().parquet(tempDir.resolve("fixtures/orders/dt=" + today).toString())
+                    .write().mode("overwrite").option("compression", "snappy")
+                    .parquet(sourceRoot.resolve("dt=" + day).toString());
+        }
+
+        Args first = Args.parse(new String[]{"--ingest-source", sourceRoot.toString(),
+                "--backfill", "--logical-date", today.toString(), "--backfill-key", "binding-key"});
+        RunIds.resolveBackfill(first);
+        new IngestJob().run(spark, platformConfig, first);
+        String boundRowsSql = "SELECT count(*) FROM " + bronze.fqn()
+                + " WHERE run_id = 'backfill-binding-key'";
+        long boundRows = spark.sql(boundRowsSql).head().getLong(0);
+        assertTrue(boundRows > 0, "首次回填应写入带 backfill-<key> 的行");
+
+        Args second = Args.parse(new String[]{"--ingest-source", sourceRoot.toString(),
+                "--backfill", "--logical-date", yesterday.toString(), "--backfill-key", "binding-key"});
+        RunIds.resolveBackfill(second);
+        IllegalStateException error = assertThrows(IllegalStateException.class,
+                () -> new IngestJob().run(spark, platformConfig, second));
+        assertTrue(error.getMessage().contains("已绑定其他逻辑日"), error.getMessage());
+        assertEquals(boundRows, spark.sql(boundRowsSql).head().getLong(0),
+                "跨逻辑日复用 key 必须在删除前被拒绝，不能静默删掉上一次回填的数据");
+    }
+
+    @Test
+    @Order(11)
+    void 上游改已有额外列类型被拒绝() throws Exception {
+        Path sourceRoot = tempDir.resolve("bad-type/fixtures/orders");
+        String logicalDate = LocalDate.now(ZoneOffset.UTC).toString();
+        Path dayDir = sourceRoot.resolve("dt=" + logicalDate);
+        spark.read().parquet(tempDir.resolve("fixtures/orders/dt=" + logicalDate).toString())
+                .withColumn("channel", functions.lit(1))
+                .write().mode("overwrite").option("compression", "snappy").parquet(dayDir.toString());
+
+        Args args = Args.parse(new String[]{"--ingest-source", sourceRoot.toString(),
+                "--days", "1", "--run-id", "run-bad-type"});
+        IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+                () -> new IngestJob().run(spark, platformConfig, args));
+        assertTrue(error.getMessage().contains("channel"), error.getMessage());
     }
 }

@@ -29,15 +29,19 @@ lakehouse-demo/
 │   └── src/main/resources/sql/
 │       ├── ddl/                           建库/建表 + 表属性片段（_ 前缀为片段）
 │       ├── transform/                     bronze→silver / silver→gold
-│       ├── migrate/                       V1/V2/V3 迁移 + 列定义片段
-│       ├── quality/                       六项数据质量检查 SQL
+│       ├── ingest/                        入湖 INSERT 模板（显式列清单）
+│       ├── migrate/                       V1–V4 迁移 + 列定义片段
+│       ├── quality/                       七项数据质量检查 SQL
 │       └── view/                          Trino 脱敏视图模板
-├── spark-batch/              批处理：init / ingest / transform / evolve / maintain / show / verify-sql / quality / retention
+├── spark-batch/              批处理：init / ingest / transform / evolve / maintain / show / verify-sql / quality / retention（+ CLI 专用 fixture-source）
 │   └── src/main/java/com/demo/lake/batch/
 │       ├── BatchApp.java                  作业入口
 │       ├── SparkSessionFactory.java       SparkSession 组装
 │       ├── RunRecordWriter.java           写终态到 ops.batch_runs
-│       └── job/{InitJob, IngestJob, TransformJob, EvolveJob, MaintainJob, ShowJob, VerifySqlJob, QualityJob, RetentionJob}.java
+│       ├── IngestSourceGuard.java          入湖来源模式（external / fixture）与落地路径校验
+│       ├── IngestSchemaGuard.java          入湖前 schema 契约：缺列/改类型拒绝，上游新列自动 ADD COLUMNS
+│       └── job/{InitJob, IngestJob, FixtureSourceJob, TransformJob, EvolveJob, MaintainJob, ShowJob, VerifySqlJob, QualityJob, RetentionJob}.java
+│                                          IngestJob 只读外部落地目录；FixtureSourceJob 是显式测试替身，不进服务白名单
 ├── lake-adhoc/               即席查询：官方 trino-jdbc 薄封装 + ${var} 预处理 + 表格输出
 ├── lake-service/             Spring Boot 4 服务（查询/作业 REST + SSE + 控制台）
 │   └── src/main/java/com/demo/lake/server/
@@ -72,8 +76,9 @@ lakehouse-demo/
 bin/build.sh                  # 自动找 JDK 21；可用 export JAVA21_HOME=<dir> 指定
 
 # 批作业快速验证（依赖 bin/build.sh 已生成的 classpath）
-bin/dev-batch.sh --job all                 # init → ingest → transform → quality → maintain → show
-bin/dev-batch.sh --job all --evolve        # 额外跑 schema 演进（加 channel 列 + 回填）
+bin/dev-batch.sh --job fixture-source --conf conf/platform.fixture.properties  # 显式契约夹具（测试替身）
+bin/dev-batch.sh --job all --conf conf/platform.fixture.properties              # init → ingest → transform → quality → maintain → show
+bin/dev-batch.sh --job all --evolve --conf conf/platform.fixture.properties     # 额外跑 schema 演进（加 channel 列 + 回填）
 bin/dev-batch.sh --job verify-sql --sql-file sql/adhoc/01_daily_revenue.sql
 
 # 服务层（JDK 21，默认 8088）
@@ -98,7 +103,7 @@ mvn -pl lake-service package            # 必须 JDK 21（模块内已挂 enforc
 - **Lombok**：注解处理器在父 pom 的 `pluginManagement` 里显式声明（不依赖类路径隐式扫描）；`lombok.config` 里 `config.stopBubbling=true`（只作用于本项目）。
 - **异常风格**：`PlatformConfig` 的约定——配置文件不存在或不可读抛 `IllegalArgumentException`（"配置文件不存在或不可读: ..."），必填配置缺失抛 `IllegalStateException`（"缺少必填配置: ..."）；中文消息。
 - **日志**：CLI 批作业用 `System.out.println` / `System.out.printf("%n")` 打印步骤日志（如 `[transform] silver: 14000 -> 13987 行（新增 0）`）；服务层用 slf4j（logback）。批作业里不要引入服务层依赖（Spring 只在服务侧）。
-- **SQL**：SQL 文本全部外置——湖表侧在 `platform-common/src/main/resources/sql/{ddl,transform,migrate,quality,view}/`（由 `LakeTables` / `TransformSql` / `Migrations` 装载），服务状态库侧在 `lake-service/src/main/resources/sql/state/`（由 `StateDbDdl` 装载、表名以 `StateDbTables` 为准）；不要在任何 Java 类里手写建表/迁移 DDL。新增模板要登记并补守卫单测（`SqlResourcesTest` / `StateDbDdlTest`）。spark-batch 不直接手写 MERGE，走 `TransformSql.mergeBronzeIntoSilver`；`@trino-only` 标记的语句在 Spark 侧跳过，只能在 Trino 侧校验。
+- **SQL**：SQL 文本全部外置——湖表侧在 `platform-common/src/main/resources/sql/{ddl,transform,ingest,migrate,quality,view}/`（由 `LakeTables` / `TransformSql` / `IngestSql` / `Migrations` 装载），服务状态库侧在 `lake-service/src/main/resources/sql/state/`（由 `StateDbDdl` 装载、表名以 `StateDbTables` 为准）；不要在任何 Java 类里手写建表/迁移 DDL。新增模板要登记并补守卫单测（`SqlResourcesTest` / `StateDbDdlTest`）。spark-batch 不直接手写 MERGE，走 `TransformSql.mergeBronzeIntoSilver`；`@trino-only` 标记的语句在 Spark 侧跳过，只能在 Trino 侧校验。
 - **测试**：JUnit 5；`platform-common` 是纯单测；`spark-batch` 集成测试真实建表/MERGE/加列（`IcebergLocalRoundTripTest`、`IcebergConcurrentWriteTest`）；修改共享逻辑时优先补平台级单测。
 
 ### 4.1 命名硬规则（AI 写任何类/变量前先对照）
@@ -131,7 +136,7 @@ mvn -pl lake-service package            # 必须 JDK 21（模块内已挂 enforc
 | 改了什么 | 跑哪条 |
 |---|---|
 | platform-common 代码 | `mvn -pl platform-common test` |
-| platform-common DDL/SQL | 重跑 `bin/dev-batch.sh --job all`（集成测试也覆盖真实建表） |
+| platform-common DDL/SQL | 重跑 `bin/dev-batch.sh --job fixture-source --conf conf/platform.fixture.properties` + `bin/dev-batch.sh --job all --conf conf/platform.fixture.properties`（集成测试也覆盖真实建表） |
 | spark-batch 作业逻辑 | `mvn -pl spark-batch -am test` + `bin/dev-batch.sh --job <job>` |
 | lake-service 行为 | `mvn -pl lake-service package`（JDK 21）+ `bin/smoke.sh` |
 | lake-ui 页面 | `npm --prefix lake-ui run build`；本地联调用 `npm --prefix lake-ui run dev`（5173，/api 代理 8088）或 `npm --prefix lake-ui run mock`（无后端时 4173） |
@@ -142,6 +147,7 @@ mvn -pl lake-service package            # 必须 JDK 21（模块内已挂 enforc
 - [README.md](README.md)：操作手册（快速开始、集群接入、CI、排错）
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)：数据流 + 设计决策（CoW、UTC、语义层、只读守卫）
 - [docs/PRODUCTION_GAP.md](docs/PRODUCTION_GAP.md)：从 demo 到生产的差距分析（已覆盖能力 + P0/P1/P2 gap + 实施顺序）
+- [docs/INGEST_CONTRACT.md](docs/INGEST_CONTRACT.md)：G01 入湖契约登记表 + 没上游数据时的夹具验收边界（external / fixture 两种来源语义）
 - [docs/NAMING.md](docs/NAMING.md)：类名后缀决策树 + 变量黑名单 + 命名门禁（AI 写类/变量前必读）
 - [docs/CODING_STANDARDS.md](docs/CODING_STANDARDS.md)：命名/异常/SQL/测试规范
 - [docs/GLOSSARY.md](docs/GLOSSARY.md)：领域术语

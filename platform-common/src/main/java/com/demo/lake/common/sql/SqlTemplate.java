@@ -42,4 +42,9 @@ public final class SqlTemplate {
     public static boolean hasUnresolved(String sql) {
         return VAR.matcher(sql).find();
     }
+
+    /** 反引号标识符：列名来自上游数据，必须按字面转义后再拼进 SQL。 */
+    public static String quoteIdentifier(String identifier) {
+        return "`" + identifier.replace("`", "``") + "`";
+    }
 }

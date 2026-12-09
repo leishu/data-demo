@@ -64,6 +64,13 @@ public final class Migrations {
         return one(SqlResources.MIGRATE_BRONZE_ADD_RUN_ID, vars(platformConfig));
     }
 
+    /** V4：bronze 按上游新增列自动加列；columnDefinitions 每项形如 {@code `col` TYPE}。 */
+    public static String addBronzeColumns(PlatformConfig platformConfig, String columnDefinitions) {
+        Map<String, String> vars = vars(platformConfig);
+        vars.put("columns", columnDefinitions);
+        return one(SqlResources.MIGRATE_BRONZE_ADD_COLUMNS, vars);
+    }
+
     private static Map<String, String> vars(PlatformConfig platformConfig) {
         Map<String, String> vars = new LinkedHashMap<>(LakeTables.baseVars(platformConfig));
         vars.put("batch_runs_table",

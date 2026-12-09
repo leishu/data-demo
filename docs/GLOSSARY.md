@@ -7,7 +7,7 @@
 | **ODS** | 写入最贴源，稳定不改的数据；对应表 `bronze_orders` |
 | **DWD** | 稳定基础分析层，去重后的事实表；对应表 `silver_orders` |
 | **ADS** | 面向分析的汇总表，一般一个度量一张表；对应表 `gold_daily_revenue`（按 天×商户×品类 聚合的 GMV / 退款 / 净收入） |
-| **bronze_orders** | ODS 层表：带 `run_id` 回溯来源批次，同一天重跑稳定，保留 3% 重复 + 10% 迟到 |
+| **bronze_orders** | ODS 层表：带 `run_id` 回溯来源批次；`INSERT` 纯追加，同一批重投会叠重复行（由 silver 的 MERGE 收敛）；3% 重复 + 10% 迟到是夹具属性，不是表的保证 |
 | **silver_orders** | DWD 层表：`MERGE bronze→silver` 去重，一行一个订单；`WHEN MATCHED AND s.event_time > t.event_time` 只更新变化行 |
 | **gold_daily_revenue** | ADS 层表：`INSERT OVERWRITE` 生成（按 天/商户/品类），口径由语义层维护 |
 | **run_id** | 批作业运行 ID（`ops.batch_runs` 落位），落到 `bronze_orders.run_id` 可直接定位数据来自哪次批次 |
@@ -27,7 +27,7 @@
 | **敏感级别** | L1 公开 → L4 受限（`Sensitivity` 枚举）；页面按级别给徽标着色 |
 | **新鲜度 SLA** | 一张表允许的最大更新间隔（小时）；用 Iceberg 最近快照提交时间判定 OK / WARN(2×SLA 内) / BREACH / UNKNOWN |
 | **治理资产** | `/api/governance/assets` 的一行：`GovernanceCatalog` ∪ `information_schema` ∪ Iceberg 指标；未登记的表也会显示出来 |
-| **质量检查** | `quality` 作业的六项检查：银层唯一性/非空/金额范围、金层退款率/净收入一致性/相邻天行数波动；SQL 在 `sql/quality/` |
+| **质量检查** | `quality` 作业的七项检查：bronze 重复率（WARN 观测）、银层唯一性/非空/金额范围、金层退款率/净收入一致性/相邻天行数波动；SQL 在 `sql/quality/` |
 | **检查级别** | ERROR 失败即作业 FAILED；WARN 只记录不阻断（行数波动用 WARN） |
 | **dq_results** | `ops.dq_results`：一行一次检查，`run_id` 与 `ops.batch_runs` 对齐，`snapshot_id` 定位被检查表的最近快照，observed > threshold 即失败 |
 | **注入故障** | `--inject-faults`：quality 作业演示开关，往 silver 写两条重复订单号 + 一条负金额，稳定产出失败证据 |

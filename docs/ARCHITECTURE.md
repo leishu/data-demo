@@ -6,7 +6,7 @@
 
 ```
 上游落地文件 (Parquet, 按 dt=YYYY-MM-DD 分目录)
-        │   Spark: ingest（生成文件 → 写入 ODS）
+        │   Spark: ingest（只读外部落地 → 入湖 ODS；不造数、不创建落地区）
         ▼
 ODS  bronze_orders      (append, 按 event_time 分区)
         │   Spark: transform — MERGE bronze→silver（去重 + upsert，只更新变化的行）
@@ -21,7 +21,7 @@ Iceberg 是存储/表格式层（format-version=2）；catalog：本地为 hadoo
 
 各接入点：
 
-- 批作业入口：`bin/dev-batch.sh --job all` → `spark-batch/BatchApp` → 各 `job/*Job`（`InitJob` / `IngestJob` / `TransformJob` / `EvolveJob` / `QualityJob` / `MaintainJob` / `ShowJob` / `VerifySqlJob` / `RetentionJob`）；`all` 的顺序是 init → ingest → transform → quality → maintain → show（加 `--evolve` 在 transform 后插入 evolve），`verify-sql` 与 `retention` 只在显式 `--job` 时跑。`ShowJob` 的巡检输出同时给出三张业务表和四张 `ops` 元数据表（`batch_runs` / `dq_results` / `lineage_runs` / `retention_audit`）的行数，运维表没配保留策略，清不清靠这个数判断。
+- 批作业入口：`bin/dev-batch.sh --job all` → `spark-batch/BatchApp` → 各 `job/*Job`（`InitJob` / `IngestJob` / `TransformJob` / `EvolveJob` / `QualityJob` / `MaintainJob` / `ShowJob` / `VerifySqlJob` / `RetentionJob`；另有 CLI 专用 `FixtureSourceJob` 生成显式契约夹具，不进 `all` 与服务白名单）；`all` 的顺序是 init → ingest → transform → quality → maintain → show（加 `--evolve` 在 transform 后插入 evolve），`verify-sql` 与 `retention` 只在显式 `--job` 时跑。`ShowJob` 的巡检输出同时给出三张业务表和四张 `ops` 元数据表（`batch_runs` / `dq_results` / `lineage_runs` / `retention_audit`）的行数，运维表没配保留策略，清不清靠这个数判断。
 - 即席查询：`lake-adhoc`（官方 trino-jdbc 薄封装 + `${var}` 预处理 + 表格输出），`bin/trino-query.sh`。
 - 服务路径：`lake-service`（REST / SSE + 语义层 + 配额 + 审计）。
 
@@ -30,7 +30,7 @@ Iceberg 是存储/表格式层（format-version=2）；catalog：本地为 hadoo
 - 会话时区钉死为 UTC：`spark.sql.session.timeZone=UTC`（PlatformConfig 的 sparkConf 生成）。
 - **运行/元数据时间的权威表示是 epoch 毫秒**（`bigint`），编进 schema，不靠会话时区解释：`ops.batch_runs` 的 `started_ms/finished_ms`、`ops.dq_results.checked_ms`、`ops.lineage_runs.recorded_ms` 都是绝对时刻，由 JVM 侧（`Instant.toEpochMilli()` / `System.currentTimeMillis()`）写入（`unix_millis` 只出现在 V1b 迁移里，用来把旧的 `started_at/finished_at` 墙钟回填成 epoch）。
 - 业务表的 `event_time` 仍是 `TIMESTAMP`，靠上一条的 UTC 会话时区保证解释唯一。
-- ODS/DWD 用 `days(event_time)` **隐藏分区**（不入湖日期）：迟到数据自动落到正确的历史分区；`order_id` 带业务日期，同一天重跑稳定。
+- ODS/DWD 用 `days(event_time)` **隐藏分区**（不入湖日期）：迟到数据自动落到正确的历史分区；落地目录的 `dt=` 与 Iceberg 分区故意不绑定，`ingest` 只按事件时间路由。
 
 ## 3. 关键设计决策（为什么这样选）
 

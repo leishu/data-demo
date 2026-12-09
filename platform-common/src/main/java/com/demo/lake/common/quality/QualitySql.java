@@ -17,6 +17,7 @@ public final class QualitySql {
 
     public static String render(QualityCheck check, PlatformConfig platformConfig) {
         Map<String, String> vars = new LinkedHashMap<>(LakeTables.baseVars(platformConfig));
+        vars.put("bronze_table", TableRef.of(platformConfig, LakeTables.BRONZE_ORDERS).fqn());
         vars.put("silver_table", TableRef.of(platformConfig, LakeTables.SILVER_ORDERS).fqn());
         vars.put("gold_table", TableRef.of(platformConfig, LakeTables.GOLD_DAILY_REVENUE).fqn());
         List<String> statements = SqlScript.split(SqlTemplate.renderResource(check.resource(), vars));

@@ -11,6 +11,10 @@ import java.util.List;
 @UtilityClass
 public final class QualityChecks {
 
+    /** ODS 纯追加，重投必然叠重复行；只观测不阻断，阈值等真实投递规律确认 */
+    public static final QualityCheck BRONZE_DUPLICATE_RATE = new QualityCheck(
+            "bronze_duplicate_rate", "bronze 重复率", QualitySeverity.WARN, "bronze",
+            SqlResources.QUALITY_BRONZE_DUPLICATE_RATE);
     public static final QualityCheck SILVER_UNIQUE = new QualityCheck(
             "silver_unique", "订单号唯一性", QualitySeverity.ERROR, "silver",
             SqlResources.QUALITY_SILVER_UNIQUE);
@@ -31,7 +35,7 @@ public final class QualityChecks {
             SqlResources.QUALITY_GOLD_ROW_COUNT);
 
     public static final List<QualityCheck> ALL = List.of(
-            SILVER_UNIQUE, SILVER_NOT_NULL, SILVER_AMOUNT_RANGE,
+            BRONZE_DUPLICATE_RATE, SILVER_UNIQUE, SILVER_NOT_NULL, SILVER_AMOUNT_RANGE,
             GOLD_REFUND_RATE, GOLD_NET_REVENUE, GOLD_ROW_COUNT);
 
     public static QualityCheck get(String name) {

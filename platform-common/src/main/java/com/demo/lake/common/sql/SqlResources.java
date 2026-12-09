@@ -33,6 +33,8 @@ public final class SqlResources {
     public static final String PROPS_ROW_LEVEL = "sql/ddl/_properties_row_level.sql";
     public static final String PROPS_PLAIN = "sql/ddl/_properties_plain.sql";
 
+    public static final String INGEST_BRONZE_INSERT = "sql/ingest/bronze_orders_insert.sql";
+
     public static final String TRANSFORM_MERGE = "sql/transform/bronze_to_silver.sql";
     public static final String TRANSFORM_GOLD = "sql/transform/silver_to_gold.sql";
 
@@ -43,6 +45,7 @@ public final class SqlResources {
     public static final String MIGRATE_SILVER_ADD_CHANNEL = "sql/migrate/V2a__silver_add_channel.sql";
     public static final String MIGRATE_SILVER_BACKFILL_CHANNEL = "sql/migrate/V2b__silver_backfill_channel.sql";
     public static final String MIGRATE_BRONZE_ADD_RUN_ID = "sql/migrate/V3__bronze_add_run_id.sql";
+    public static final String MIGRATE_BRONZE_ADD_COLUMNS = "sql/migrate/V4__bronze_add_columns.sql";
 
     public static final String QUALITY_SILVER_UNIQUE = "sql/quality/01_silver_unique.sql";
     public static final String QUALITY_SILVER_NOT_NULL = "sql/quality/02_silver_not_null.sql";
@@ -50,19 +53,22 @@ public final class SqlResources {
     public static final String QUALITY_GOLD_REFUND_RATE = "sql/quality/04_gold_refund_rate.sql";
     public static final String QUALITY_GOLD_NET_REVENUE = "sql/quality/05_gold_net_revenue.sql";
     public static final String QUALITY_GOLD_ROW_COUNT = "sql/quality/06_gold_row_count.sql";
+    public static final String QUALITY_BRONZE_DUPLICATE_RATE = "sql/quality/07_bronze_duplicate_rate.sql";
 
     private static final List<String> ALL = Collections.unmodifiableList(Arrays.asList(
             DDL_DATABASES, DDL_BRONZE, DDL_SILVER, DDL_GOLD, DDL_BATCH_RUNS, DDL_DQ_RESULTS,
             DDL_LINEAGE_RUNS, DDL_RETENTION_AUDIT,
             VIEW_BRONZE_MASKED, VIEW_BRONZE_RESTRICTED, VIEW_SILVER_MASKED, VIEW_SILVER_RESTRICTED,
             PROPS_ROW_LEVEL, PROPS_PLAIN,
+            INGEST_BRONZE_INSERT,
             TRANSFORM_MERGE, TRANSFORM_GOLD,
+            QUALITY_BRONZE_DUPLICATE_RATE,
             QUALITY_SILVER_UNIQUE, QUALITY_SILVER_NOT_NULL, QUALITY_SILVER_AMOUNT_RANGE,
             QUALITY_GOLD_REFUND_RATE, QUALITY_GOLD_NET_REVENUE, QUALITY_GOLD_ROW_COUNT,
             MIGRATE_BATCH_RUNS_ADD, MIGRATE_BATCH_RUNS_BACKFILL,
             MIGRATE_COL_STARTED_MS, MIGRATE_COL_FINISHED_MS,
             MIGRATE_SILVER_ADD_CHANNEL, MIGRATE_SILVER_BACKFILL_CHANNEL,
-            MIGRATE_BRONZE_ADD_RUN_ID));
+            MIGRATE_BRONZE_ADD_RUN_ID, MIGRATE_BRONZE_ADD_COLUMNS));
 
     /** 全部模板，含下划线开头的片段；单测遍历它保证没有漏登记、没有残留占位符。 */
     public static List<String> all() {

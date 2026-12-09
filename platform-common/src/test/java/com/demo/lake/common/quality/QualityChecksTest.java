@@ -24,15 +24,15 @@ class QualityChecksTest {
     }
 
     @Test
-    void 六项检查登记完整且名字唯一() {
+    void 七项检查登记完整且名字唯一() {
         Set<String> names = new HashSet<>();
         for (QualityCheck check : QualityChecks.ALL) {
             assertTrue(names.add(check.name()), "检查名重复: " + check.name());
             assertNotNull(check.resource());
             assertNotNull(check.label());
-            assertTrue(List.of("silver", "gold").contains(check.source()));
+            assertTrue(List.of("bronze", "silver", "gold").contains(check.source()));
         }
-        assertEquals(6, names.size());
+        assertEquals(7, names.size());
         assertEquals(QualitySeverity.ERROR, QualityChecks.GOLD_REFUND_RATE.severity());
         assertEquals(QualitySeverity.WARN, QualityChecks.GOLD_ROW_COUNT.severity());
         assertTrue(QualitySeverity.ERROR.failsJob());
@@ -53,11 +53,13 @@ class QualityChecksTest {
             assertFalse(sql.isBlank(), check.name());
             assertFalse(SqlTemplate.hasUnresolved(sql), check.name() + " 残留占位符");
             assertFalse(sql.contains(";"), check.name() + " 应只有一条语句");
-            if ("silver".equals(check.source())) {
-                assertTrue(sql.contains(TableRef.of(platformConfig, LakeTables.SILVER_ORDERS).fqn()), check.name());
-            } else {
-                assertTrue(sql.contains(TableRef.of(platformConfig, LakeTables.GOLD_DAILY_REVENUE).fqn()), check.name());
-            }
+            String expectedTable = switch (check.source()) {
+                case "bronze" -> TableRef.of(platformConfig, LakeTables.BRONZE_ORDERS).fqn();
+                case "silver" -> TableRef.of(platformConfig, LakeTables.SILVER_ORDERS).fqn();
+                case "gold" -> TableRef.of(platformConfig, LakeTables.GOLD_DAILY_REVENUE).fqn();
+                default -> throw new IllegalStateException("未知质量检查来源: " + check.source());
+            };
+            assertTrue(sql.contains(expectedTable), check.name());
         }
     }
 }

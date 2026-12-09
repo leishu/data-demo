@@ -27,7 +27,7 @@
 | 新词条/术语 | [docs/GLOSSARY.md](docs/GLOSSARY.md) |
 | bin 脚本新增/改用法 | [bin/README.md](bin/README.md) |
 | 项目事实更新 | [AGENTS.md](AGENTS.md) |
-| 设计文档里的事实锚点 | 写 `文件名` 或 `文件名#方法名`，**不要写 `文件:行号`**——重构后行号必然漂移。同名文件必须带相对路径（`bin/build.sh`、`platform-common/pom.xml`），同名 SQL 用 `sql/{ddl,transform,quality,migrate,view,state,adhoc}/` 前缀，且方法名必须是真实存在的方法 |
+| 设计文档里的事实锚点 | 写 `文件名` 或 `文件名#方法名`，**不要写 `文件:行号`**——重构后行号必然漂移。同名文件必须带相对路径（`bin/build.sh`、`platform-common/pom.xml`），同名 SQL 用 `sql/{ddl,transform,ingest,quality,migrate,view,state,adhoc}/` 前缀，且方法名必须是真实存在的方法 |
 
 ## 3. 提交信息规范
 

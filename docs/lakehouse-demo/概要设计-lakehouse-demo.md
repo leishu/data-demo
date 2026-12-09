@@ -3,10 +3,10 @@
 > 文档类型：HLD（High-Level Design / 概要设计）
 > 目标读者：架构师、技术负责人、跨团队协作开发者
 > 真相源：本仓库源码。事实锚点写作 `〔FACT｜文件名〕` 或 `〔FACT｜文件名#方法名〕`，**不写行号**（重构后行号必然漂移，写一次就失效）；`〔INFER〕` 为 AI 推断，需人工校准。
-> 锚点消歧：仓库内同名文件必须带路径前缀（`bin/build.sh`、`infra/docker-compose.yml`、`platform-common/pom.xml`），只有文件名在仓库内唯一时才只写文件名，`README.md` / `pom.xml` / `.gitignore` 不带前缀即指仓库根；SQL 锚点用 `sql/{ddl,transform,quality,migrate,view}/`（= `platform-common/src/main/resources/sql/`）、`sql/state/`（= `lake-service/src/main/resources/sql/state/`）、`sql/adhoc/`（仓库根）。
+> 锚点消歧：仓库内同名文件必须带路径前缀（`bin/build.sh`、`infra/docker-compose.yml`、`platform-common/pom.xml`），只有文件名在仓库内唯一时才只写文件名，`README.md` / `pom.xml` / `.gitignore` 不带前缀即指仓库根；SQL 锚点用 `sql/{ddl,transform,ingest,migrate,quality,view}/`（= `platform-common/src/main/resources/sql/`）、`sql/state/`（= `lake-service/src/main/resources/sql/state/`）、`sql/adhoc/`（仓库根）。
 > 本文重点：**每一项功能的数据从哪儿来、到哪儿去、怎么流转**。实现级细节（接口签名、完整错误码、函数级异常分支）不在本文范围，见后续 LLD。
 > 路径缩写：`common/` = `platform-common/src/main/java/com/demo/lake/common/`；`spark-batch/BatchApp.java`、`spark-batch/job/X.java`、`batch/LakeJob.java` = `spark-batch/src/main/java/com/demo/lake/batch/...`；`query/`、`controller/`、`observability/`、`security/`、`support/`、`exception/`、`filter/`、`config/`，以及 `batch/service|store|model/`、`governance/model|service/` = `lake-service/src/main/java/com/demo/lake/server/...`；`lake-ui/src/...` 为前端源码相对路径。
-> 最近反向同步：2026-12-07，以当前源码为真相源校准查询字符预算、取消语义、批作业计数/可恢复终态、审计异步化与格式门禁。
+> 最近反向同步：2026-12-09，以当前源码为真相源校准入湖契约——`ingest` 只读外部落地目录、`fixture-source` 作 CLI 测试替身、schema 契约与上游新列自动 `ADD COLUMNS`、回填幂等键；此前 2026-12-07 校准查询字符预算、取消语义、批作业计数/可恢复终态、审计异步化与格式门禁。
 
 ---
 
@@ -31,13 +31,13 @@ lakehouse-demo 是一个**湖仓一体（Lakehouse）脚手架**：用 Spark 做
 ```mermaid
 graph LR
     subgraph 外部上游
-        RAW["模拟上游落地文件<br/>data/raw/orders/dt=*/ (Parquet)"]
+        RAW["外部上游落地文件<br/>platform.ingest.source.uri/dt=*/ (Parquet)<br/>本地无上游时：data/fixtures/orders（测试替身）"]
     end
     subgraph 人类用户
         USER["浏览器用户 / API 调用方"]
     end
     subgraph 本系统 lakehouse-demo
-        BATCH["spark-batch<br/>9 个 LakeJob（写侧）"]
+        BATCH["spark-batch<br/>9 个 LakeJob + CLI 夹具生成器（写侧）"]
         SERVICE["lake-service<br/>Spring Boot 4 服务层"]
         UI["lake-ui<br/>Vue 3 控制台（7 页 + 登录）"]
         COMMON["platform-common<br/>纯定义层（配置/DDL/SQL/指标/治理）"]
@@ -55,7 +55,8 @@ graph LR
         OBS["Prometheus + Grafana<br/>SLI/SLO + 湖表/治理指标"]
     end
 
-    RAW -->|"生成并读取"| BATCH
+    RAW -->|"只读 dt= 目录"| BATCH
+    BATCH -.->|"fixture-source 仅在 CLI 显式生成测试替身"| RAW
     BATCH -->|"INSERT / MERGE / OVERWRITE / DELETE"| ICE
     COMMON -.->|"DDL/SQL/指标/治理定义"| BATCH
     COMMON -.->|"配置/指标/作业元数据"| SERVICE
@@ -73,7 +74,7 @@ graph LR
     BATCH -->|"run_id→snapshot_id 血缘 + 终态"| ICE
 ```
 
-**关键外部边界**：① 上游落地文件是「模拟」的，由 IngestJob 自己生成；② Trino 是查询侧唯一入口，Spark 是写入侧主力；③ Postgres 只服务 lake-service 的运行态/审计/配额，不是湖仓数据的一部分；④ 外部调度器/网关/监控都只通过服务层接口接入，不直接碰湖表或运行态库。〔FACT｜README.md〕〔FACT｜RunStateStore.java〕〔FACT｜README.md〕
+**关键外部边界**：① 上游落地文件由外部负责，`IngestJob` 只读不造数；本地无上游时用 CLI 专用的 `fixture-source` 生成「显式契约夹具」（测试替身，需 `fixture` 模式 + `--allow-fixture`，生产不启用）；② Trino 是查询侧唯一入口，Spark 是写入侧主力；③ Postgres 只服务 lake-service 的运行态/审计/配额，不是湖仓数据的一部分；④ 外部调度器/网关/监控都只通过服务层接口接入，不直接碰湖表或运行态库。〔FACT｜IngestJob.java〕〔FACT｜FixtureSourceJob.java〕〔FACT｜RunStateStore.java〕
 
 ### 1.3 技术栈摘要
 
@@ -101,9 +102,9 @@ graph LR
 
 | 目录 | 做什么的 | 入库 |
 |---|---|---|
-| `platform-common/` | **公共定义层**：归一化配置、8 个 DDL 模板（2 建库 + 7 建表，含 3 张治理 ops 表）、4 个脱敏视图模板、转换/迁移/质量 SQL、指标目录、作业元数据、治理目录、`SqlParams` 预处理。零框架依赖。 | ✅ |
+| `platform-common/` | **公共定义层**：归一化配置、8 个 DDL 模板（2 建库 + 7 建表，含 3 张治理 ops 表）、4 个脱敏视图模板、转换/入湖/迁移/质量 SQL、指标目录、作业元数据、治理目录、`SqlParams` 预处理。零框架依赖。 | ✅ |
 | `lake-adhoc/` | **即席查询薄封装**：`SqlParams` 预处理 + 官方 `trino-jdbc` 执行 + `TableFormatter` 表格输出；`TrinoViews` 在纯 Trino 环境建脱敏视图。 | ✅ |
-| `spark-batch/` | **批处理写侧**：9 个 Spark 作业（init / ingest / transform / evolve / maintain / show / verify-sql / quality / retention），外加 `LineageWriter` 写写入级血缘。 | ✅ |
+| `spark-batch/` | **批处理写侧**：9 个服务可触发的 Spark 作业（init / ingest / transform / evolve / maintain / show / verify-sql / quality / retention），外加 CLI 专用 `FixtureSourceJob`（显式契约夹具，测试替身，不进服务白名单）与 `LineageWriter` 写写入级血缘。 | ✅ |
 | `lake-service/` | **服务层**：Spring Boot 4 应用，查询/语义/批作业/审计/治理 REST + SSE，内置 Vue 控制台静态资源与状态库 DDL。 | ✅ |
 | `lake-ui/` | **控制台前端**：Vue 3 + Vite 源码（7 个路由页 + 登录页），构建产物写进 `lake-service` 的 `static/ui/`。 | ✅（源码）/ ❌（产物） |
 | `bin/` | **便捷脚本（14 个）**：build、build-ui、dev-batch、infra、init-views、install-docker、lake-service、load-test、scheduled-batch、smoke、stack、storage-lifecycle、submit-batch、trino-query；分类见 §1.5。 | ✅ |
@@ -115,7 +116,7 @@ graph LR
 | `docs/` | **项目文档**：本 HLD（`docs/lakehouse-demo/`）与 `ARCHITECTURE.md` / `CODING_STANDARDS.md` / `GLOSSARY.md` / `NAMING.md` / `OBSERVABILITY.md` / `SECURITY.md` / `CONCURRENCY.md` / `STORAGE.md` / `PRODUCTION_GAP.md` / `REACTIVE.md` / `QUERY_ENGINE_SELECTION.md`。 | ✅ |
 | `config/` | **静态门禁配置**：Checkstyle 命名规则（`naming.xml` / `naming-suppressions.xml`）与格式规则（`formatting.xml` / `formatting-suppressions.xml`），均绑定 `mvn validate`。 | ✅ |
 | `warehouse/` | **Iceberg 本地存储根**：Hadoop catalog 模式下 `warehouse/<database>.db/<table>/metadata\|data/`；集群模式走 `s3a://lake/warehouse`。 | ❌ |
-| `data/` | **模拟上游落地文件**：`data/raw/orders/dt=*/` 的 Parquet，由 IngestJob 生成。 | ❌ |
+| `data/` | **本地显式契约夹具**：`data/fixtures/orders/dt=*/` 的 Parquet，由 CLI 专用 `fixture-source` 生成（测试替身，非生产数据）；生产 `ingest` 只读外部 `platform.ingest.source.uri`。 | ❌ |
 | `logs/` | **运行日志**：`audit.log`、批作业 `batch/`、`lake-service.log`。 | ❌ |
 | `spark-warehouse/` | Spark SQL 默认本地临时仓库，当前为空。 | ❌ |
 | `.mvn/` | `jvm.config`：JDK 17+ 反射所需 `--add-opens`。 | ✅ |
@@ -138,7 +139,7 @@ graph LR
 
 | 脚本 | 作用 | 说明 |
 |---|---|---|
-| `bin/dev-batch.sh` | 用预构建 classpath 起 Spark 作业：`--job all/ingest/transform/evolve/quality/maintain/retention/show/verify-sql` | 必须先 `bin/build.sh`；CLI 直跑自动 `tee` 到 `logs/batch/{runId}.log` |
+| `bin/dev-batch.sh` | 用预构建 classpath 起 Spark 作业：`--job all/ingest/transform/evolve/quality/maintain/retention/show/verify-sql`；本地夹具生成用 `--job fixture-source --conf conf/platform.fixture.properties` | 必须先 `bin/build.sh`；CLI 直跑自动 `tee` 到 `logs/batch/{runId}.log` |
 | `bin/lake-service.sh` | 服务层 `build / run / start / stop` | 默认 8088；后台日志 `logs/lake-service.out`；需要 JDK 21 |
 
 #### 1.5.3 环境与全栈（运维）
@@ -215,7 +216,7 @@ graph TD
         INFRA["基础设施<br/>Hikari(Trino/PG) / spring-jdbc / Scheduler / AuditTextStore / AuditBuffer"]
     end
     subgraph L2["执行层"]
-        SPARK["spark-batch (JDK 17)<br/>9 个 LakeJob + LineageWriter"]
+        SPARK["spark-batch (JDK 17)<br/>9 个 LakeJob + CLI 夹具生成器 + LineageWriter"]
     end
     subgraph L1["定义层"]
         COMMON["platform-common<br/>Config / DDL / SQL / 指标 / 治理 / 作业元数据 / SqlParams"]
@@ -256,7 +257,8 @@ flowchart LR
     PC -->|"sparkConf()"| SS["SparkSession"]
     PC -->|"trinoJdbcUrl()"| DS["Hikari 连接池"]
 
-    RAW["模拟上游 Parquet<br/>data/raw/orders/dt=*"] -->|"① 生成+读取"| ING["IngestJob"]
+    FIX["fixture-source<br/>CLI 测试替身"] -.->|"仅本地/CI 显式生成"| RAW["外部落地 Parquet<br/>platform.ingest.source.uri/dt=*<br/>（本地默认 data/fixtures/orders）"]
+    RAW -->|"① 只读 dt 窗口"| ING["IngestJob"]
     ING -->|"② INSERT 追加"| BRONZE[("bronze_orders<br/>ODS")]
     BRONZE -->|"③ MERGE 去重"| SILVER[("silver_orders<br/>DWD")]
     SILVER -->|"④ INSERT OVERWRITE 聚合"| GOLD[("gold_daily_revenue<br/>ADS")]
@@ -323,7 +325,7 @@ sequenceDiagram
 - **职责**：产出「配置对象、表 DDL、SQL 模板、指标定义、治理目录、作业元数据、runId」，自身不搬运数据。〔FACT｜platform-common/pom.xml〕
 - **对外接口（数据视角）**：
   - 输入：配置文件 / 环境变量 / JVM 参数；输出：`PlatformConfig` 对象。〔FACT｜PlatformConfig.java〕
-  - 输入：`PlatformConfig`；输出：2 条建库 + 7 条建表 DDL、4 条脱敏视图模板、2 条转换 SQL、5 条迁移模板、6 条质量 SQL、指标目录、作业清单（SQL 文本来自外置模板）。〔FACT｜LakeTables.java〕〔FACT｜SqlResources.java〕
+  - 输入：`PlatformConfig`；输出：2 条建库 + 7 条建表 DDL、4 条脱敏视图模板、2 条转换 SQL、1 条入湖 INSERT 模板、6 条迁移模板、6 条质量 SQL、指标目录、作业清单（SQL 文本来自外置模板）。〔FACT｜LakeTables.java〕〔FACT｜SqlResources.java〕〔FACT｜IngestSql.java〕
 - **依赖**：仅 lombok / slf4j / junit，零框架依赖。
 - **关键约束**：指标目录是**编译期硬编码**（`SemanticCatalog.METRICS`，5 个指标），新增指标需改代码重新构建；治理资产定义同样编译期硬编码（`GovernanceCatalog.ASSETS`）。〔FACT｜SemanticCatalog.java〕
 
@@ -332,7 +334,7 @@ sequenceDiagram
 - **职责**：跑 DDL、入湖、去重加工、质量检查、schema 演进、表维护、保留治理、巡检、SQL 校验，并把每次运行终态归档到湖表，同时写写入级血缘。〔FACT｜BatchApp.java〕
 - **对外接口**：`BatchApp` 命令行入口（`--job` / `--days` / `--evolve` / `--run-id` / `--inject-faults` / `--execute` / `--retention-days` …）；内部统一 `LakeJob.run(SparkSession, PlatformConfig, Args)`。〔FACT｜BatchApp.java〕〔FACT｜LakeJob.java〕
 - **依赖**：`platform-common`（配置/DDL/SQL/作业名/治理目录）。
-- **关键约束**：9 个作业复用同一个 SparkSession；记账（终态 + 血缘）必须在 `spark.stop()` 之前完成；`--job all` = init → ingest → transform → [evolve] → quality → maintain → show。〔FACT｜BatchApp.java〕
+- **关键约束**：9 个服务可触发的作业复用同一个 SparkSession；`fixture-source` 是 CLI 专用测试替身，不进 `all` 与服务白名单；记账（终态 + 血缘）必须在 `spark.stop()` 之前完成；`--job all` = init → ingest → transform → [evolve] → quality → maintain → show。〔FACT｜BatchApp.java〕〔FACT｜LakeJobs.java〕
 
 ### 3.3 lake-adhoc —— 即席查询薄封装
 
@@ -355,7 +357,7 @@ sequenceDiagram
 - **职责**：把 batch 作业包装成可提交、可排队、可跟踪、可取消、可恢复、跨实例共享状态的 HTTP 作业。
 - **对外接口**：`POST /api/batch/{job}`、`GET /api/batch/runs[/{id}]`、`POST /api/batch/runs/{id}/cancel`、`GET /api/batch/runs/events`（列表 SSE）、`GET /api/batch/runs/{id}/events`（日志 SSE）。〔FACT｜BatchController.java〕
 - **依赖**：`platform-common`（runId / 作业白名单）；Postgres（运行态+日志+锁）、Trino（读湖表历史）、本地进程或 K8s（执行）。数据库访问统一用 `spring-jdbc` 的 `JdbcTemplate` / `TransactionTemplate`（`LakeConfiguration.stateJdbc` / `stateTx`）。〔FACT｜pom.xml〕〔FACT｜LakeConfiguration.java#stateTx〕
-- **关键约束**：请求线程不直接 fork 子进程，只落 QUEUED；白名单取 `lake.batch.allowed-jobs`（默认 `LakeJobs.CHOICES`，10 个 = 9 个作业 + `all`）；幂等键、QUEUED 深度与插入在同一提交锁内完成；Dispatcher 用 `batch_counters` 条件加一 + `FOR UPDATE SKIP LOCKED` 认领，多实例共享并发上限（默认 2）；取消先落 ABORTED 再停真实资源，本地执行器跨实例无法停进程时返回 409；服务侧终态（失联/停机/取消）带 `recoverable` 标记，等湖表终态覆盖。〔FACT｜BatchJobService.java〕〔FACT｜JdbcRunStateStore.java#claimNextIfSlotAvailable〕〔FACT｜JobDispatcher.java#cancel〕
+- **关键约束**：请求线程不直接 fork 子进程，只落 QUEUED；白名单取 `lake.batch.allowed-jobs`（默认 `LakeJobs.CHOICES`，10 个 = 9 个作业 + `all`；CLI 专用 `fixture-source` 不在白名单）；幂等键、QUEUED 深度与插入在同一提交锁内完成；Dispatcher 用 `batch_counters` 条件加一 + `FOR UPDATE SKIP LOCKED` 认领，多实例共享并发上限（默认 2）；取消先落 ABORTED 再停真实资源，本地执行器跨实例无法停进程时返回 409；服务侧终态（失联/停机/取消）带 `recoverable` 标记，等湖表终态覆盖。〔FACT｜BatchJobService.java〕〔FACT｜JdbcRunStateStore.java#claimNextIfSlotAvailable〕〔FACT｜JobDispatcher.java#cancel〕
 
 ### 3.6 lake-service · 数据治理链路
 
@@ -425,12 +427,12 @@ flowchart TD
 
 ### 4.3 入湖流（ingest）：落地文件 → ODS
 
-这是数据「进系统」的入口，分两个阶段。
+这是数据「进系统」的入口。**`ingest` 本身只读外部落地目录，不造数、不创建落地区**；本地没有真实上游时，另有一个显式的测试替身作业 `fixture-source` 生成契约夹具，两者刻意分开。入湖契约与验收边界见 `docs/INGEST_CONTRACT.md`。
 
-**阶段一：生成模拟上游落地文件**
-- 从哪儿来：无真实上游，IngestJob 按 `days`（默认 7）× `orders-per-day`（默认 2000）用**业务日期作随机种子**生成，保证同一天重跑数据可复现。〔FACT｜IngestJob.java〕
-- 到哪儿去：`data/raw/orders/dt=YYYY-MM-DD/`，每天一个目录，Parquet + snappy，`mode("overwrite")` 整目录覆盖。〔FACT｜IngestJob.java〕
-- 字段生成映射〔FACT｜IngestJob.java〕：
+**阶段一：上游落地（外部负责，fixture 仅是替身）**
+- 生产：上游把 Parquet 落到 `platform.ingest.source.uri` 下按 `dt=YYYY-MM-DD/` 分目录，`IngestJob` 只按窗口读取，不负责生成。〔FACT｜PlatformConfig.java〕〔FACT｜IngestSourceGuard.java〕
+- 本地/CI：没有上游时，显式运行 `fixture-source` 生成「显式契约夹具」到 `data/fixtures/orders/dt=*/`（默认 `--days 7` × `--orders-per-day 2000`）。这是测试替身，不是生产数据；需要 `platform.ingest.mode=fixture` + `--allow-fixture`，路径必须包含 `fixtures/` 段，且不进服务白名单。〔FACT｜FixtureSourceJob.java〕〔FACT｜IngestSourceGuard.java〕
+- 夹具生成规则（确定性：业务日期作随机种子，同一天重跑可复现）〔FACT｜FixtureSourceJob.java〕：
 
 | 字段 | 生成规则 |
 |---|---|
@@ -444,20 +446,25 @@ flowchart TD
 | **重复单 ~3%** | PAID 单再造一条 event_time+2h、status=REFUNDED 的记录 |
 
 **阶段二：落地文件 → bronze_orders**
-- 从哪儿来：只读本次生成的 dt 目录（`mergeSchema=true`）。〔FACT｜IngestJob.java〕
-- 怎么流转：`INSERT INTO bronze SELECT 原字段 + current_timestamp() AS ingest_time + input_file_name() AS source_file + <runId> AS run_id`——**纯追加，不做更新**。〔FACT｜IngestJob.java〕
-- 到哪儿去：`iceberg.lake.bronze_orders`。分区**不在 SQL 里指定**，由 Iceberg 依表定义 `days(event_time)` 自动按事件时间路由——迟到数据进正确的历史分区，与上游 dt 目录解耦。〔FACT｜sql/ddl/10_bronze_orders.sql〕〔FACT｜IngestJob.java〕
+- 从哪儿来：按 `--days`（默认 7）窗口列出 `dt=` 目录下的 Parquet，`mergeSchema=true` 读取；`--backfill --logical-date ... --backfill-key ...` 走单日回填。窗口是临时读取范围，不是数据就绪水位线。〔FACT｜IngestJob.java〕
+- 失败语义：落地根目录不存在、窗口内没有任何 Parquet、schema 与契约不兼容 → 直接失败，不生成空数据假装成功；窗口内个别 `dt=` 分区缺失会跳过并打日志。〔FACT｜IngestJob.java〕
+- schema 契约：缺列 / 改类型拒绝；上游新增列走 V4 迁移自动 `ADD COLUMNS`（纯元数据）并在当次写入；已存在的额外列被改类型则拒绝；加列撞上并发提交时重读 schema 重试一次。入湖生成列（`ingest_time` / `source_file` / `run_id`）不接受上游同名列。〔FACT｜IngestSchemaGuard.java〕〔FACT｜sql/migrate/V4__bronze_add_columns.sql〕
+- 怎么流转：`INSERT INTO bronze (显式列清单) SELECT 原字段 + current_timestamp() AS ingest_time + input_file_name() AS source_file + <runId> AS run_id FROM raw_orders`——**纯追加，不做更新**；列清单必须显式，不能用 `*` 或位置匹配。〔FACT｜sql/ingest/bronze_orders_insert.sql〕
+- 回填：run_id 形如 `backfill-<key>`，同键重跑先删同键行再写，保证幂等；同一把 key 只能对应同一个逻辑日——删除前按历史同键行的 `source_file`（含 `dt=` 段）核对，跨日复用直接拒绝。〔FACT｜IngestJob.java〕〔FACT｜RunIds.java〕
+- 到哪儿去：`iceberg.lake.bronze_orders`。分区**不在 SQL 里指定**，由 Iceberg 依表定义 `days(event_time)` 自动按事件时间路由——迟到数据进正确的历史分区，与上游 dt 目录解耦。〔FACT｜sql/ddl/10_bronze_orders.sql〕
 - 老表升级：缺 run_id 列则 `ADD COLUMNS`，并删掉 run_id 为空的历史行；走迁移模板 `V3__bronze_add_run_id.sql`，由 `Migrations.addBronzeRunId` 装载。〔FACT｜IngestJob.java〕〔FACT｜Migrations.java〕
 
 ```mermaid
 flowchart LR
-    GEN["按业务日期生成<br/>含3%重复/10%迟到"] -->|"overwrite 写 Parquet"| RAW["data/raw/orders/dt=*/"]
-    RAW -->|"只读本次 dt 目录"| RD["spark.read"]
-    RD --> TV["temp view raw_orders<br/>+run_id"]
-    TV -->|"INSERT INTO 追加"| BR[("bronze_orders<br/>按 days(event_time) 自动分区")]
+    EXT["外部落地区<br/>platform.ingest.source.uri/dt=*"] -->|"只读 dt 窗口"| RD["spark.read<br/>mergeSchema=true"]
+    FIX["fixture-source（CLI 测试替身）<br/>fixture 模式 + allow-fixture"] -.->|"仅本地/CI 显式生成"| EXT
+    RD --> GUARD["IngestSchemaGuard<br/>缺列/改类型拒绝"]
+    GUARD --> EVO["V4 ADD COLUMNS<br/>上游新列自动扩表"]
+    EVO --> TV["temp view raw_orders<br/>+run_id"]
+    TV -->|"INSERT INTO 显式列清单"| BR[("bronze_orders<br/>按 days(event_time) 自动分区")]
 ```
 
-> 设计取舍：ODS 只追加、不幂等；幂等收敛交给 DWD 的 MERGE。〔FACT｜IngestJob.java〕
+> 设计取舍：ODS 只追加、不幂等；幂等收敛交给 DWD 的 MERGE。造数只留在 CLI 专用的 `fixture-source`，生产 `ingest` 不生成任何数据。〔FACT｜IngestJob.java〕〔FACT｜FixtureSourceJob.java〕
 
 ### 4.4 分层加工流（transform）：ODS → DWD → ADS
 
@@ -493,7 +500,7 @@ flowchart LR
 
 ### 4.4a 数据质量流（quality）
 
-- 从哪儿来：`common/quality/QualityChecks` 登记的 6 项检查（silver 唯一性 / 非空 / 金额范围，gold 退款率 0~1 / 净收入一致性 / 行数波动），SQL 外置在 `sql/quality/01..06_*.sql`。〔FACT｜SqlResources.java〕
+- 从哪儿来：`common/quality/QualityChecks` 登记的 7 项检查（bronze 重复率（WARN 观测）、silver 唯一性 / 非空 / 金额范围、gold 退款率 0~1 / 净收入一致性 / 行数波动），SQL 外置在 `sql/quality/01..07_*.sql`。bronze 重复率把「纯追加重投会叠多少重复行」按整表累计落进 `ops.dq_results`，阈值是等真实投递规律确认的占位值。〔FACT｜SqlResources.java〕
 - 怎么流转：`QualityJob.run()` 逐项 `spark.sql()` 得到 observed / threshold / detail，`observed > threshold` 即失败；`snapshot_id` 按来源表 `committed_at` 最新快照取，让结果能定位数据版本；`--inject-faults` 用于演示注入脏数据。ERROR 失败会抛异常让作业落 FAILED，WARN 只记录。〔FACT｜QualityJob.java〕
 - 到哪儿去：`ops.dq_results` 一行一检查（run_id 与 `ops.batch_runs` 对齐）；`GET /api/governance/dq` 展示证据并可点 run_id 跳作业日志；`GovernanceMetrics.collectQuality()` 读同一份结果打 gauge 并触发告警。〔FACT｜sql/ddl/50_ops_dq_results.sql〕〔FACT｜GovernanceMetrics.java#gauge〕
 
@@ -1123,15 +1130,17 @@ WebFlux 请求线程即 Netty 事件循环；所有阻塞 IO（Hikari 取连接�
 
 本文覆盖 8 个业务/技术模块（platform-common、spark-batch、lake-adhoc、lake-service 查询链路、lake-service 编排链路、lake-service 治理链路、lake-ui、§3.8 支撑层）。本轮以当前源码为准重新核对全部 `〔FACT｜路径〕`，修正了以下系统性漂移：
 
+- **入湖链路**：`ingest` 改为只读外部落地目录（`platform.ingest.source.uri` / `mode` / `format` / `allow-fixture`），不再生成 `data/raw`；造数拆到 CLI 专用 `fixture-source`（`fixture` 模式 + `--allow-fixture` + 路径含 `fixtures/`，不进服务白名单）；新增 `IngestSourceGuard` / `IngestSchemaGuard`（缺列/改类型拒绝、V4 自动 `ADD COLUMNS`、并发加列重试）与 `--backfill` 幂等键；回填键与逻辑日在删除前强校验，bronze 重复率进 `ops.dq_results` 观测。
 - **查询链路**：结果集新增字符预算（`max-result-chars`）、客户端断开补记 `cancelled` 审计、SSE 首事件前返回真实状态码、配额 LISTEN 改阻塞等通知并补偿丢失通知。
 - **批作业链路**：并发闸门从全局行锁改为 `batch_counters` 条件加一 + `SKIP LOCKED`；新增 `queued_ms` / `recoverable` 列与 36/37 迁移；新增取消 API 与「先落终态再停资源」语义；终态与名额归还同事务；对账新增可恢复终态覆盖与计数重算；本地执行器退出前 drain 日志、K8s 执行器终态前等日志 EOF 且停机先落 ABORTED。
 - **支撑层**：审计文件写入改 `AsyncAppender`，三个 WebFilter 固定 order，后台定时器统一 `onBackpressureLatest + concatMap`，新增 Reactor `onErrorDropped` hook 与格式 Checkstyle 门禁。
-- **数量**：Swagger path 23→24（新增取消端点）；状态库迁移链补齐 31–37；新增 `docs/REACTIVE.md` 与 `docs/QUERY_ENGINE_SELECTION.md`。
+- **数量**：Swagger path 23→24（新增取消端点）；状态库迁移链补齐 31–37；新增 `docs/REACTIVE.md`、`docs/QUERY_ENGINE_SELECTION.md` 与 `docs/INGEST_CONTRACT.md`；`platform-common` 迁移模板 5→6（V4 自动加列）、新增 1 条入湖 INSERT 模板。
 
-已核对的外部文档：`README.md`、`infra/README.md`、`docs/ARCHITECTURE.md`、`docs/OBSERVABILITY.md`、`docs/SECURITY.md`、`docs/CONCURRENCY.md`、`docs/STORAGE.md`、`docs/NAMING.md`、`docs/REACTIVE.md`、`scheduler/README.md`。指标名、告警规则、角色映射、幂等键、取消语义与目录结构均与当前实现一致；仍未运行时验证的项目见 §8.3。
+已核对的外部文档：`README.md`、`infra/README.md`、`docs/ARCHITECTURE.md`、`docs/INGEST_CONTRACT.md`、`docs/OBSERVABILITY.md`、`docs/SECURITY.md`、`docs/CONCURRENCY.md`、`docs/STORAGE.md`、`docs/NAMING.md`、`docs/REACTIVE.md`、`scheduler/README.md`。指标名、告警规则、角色映射、幂等键、取消语义与目录结构均与当前实现一致；仍未运行时验证的项目见 §8.3。
 
 ### 8.2 历史演进记录
 
+- **入湖契约落地（2026-12-09）**：`ingest` 改为只读外部落地目录，造数拆到 CLI 专用 `fixture-source`；新增 `IngestSourceGuard` / `IngestSchemaGuard`，缺列/改类型拒绝、上游新列 V4 自动 `ADD COLUMNS`（并发冲突重读 schema 重试一次）；`--backfill --logical-date --backfill-key` 提供 `backfill-<key>` 幂等回填，并在删除前校验同一 key 未跨逻辑日复用；`--days` 明确为临时读取窗口而非数据就绪水位线；`quality` 新增 bronze 重复率（WARN 观测）作为 G01.5「重复量可观测」的验收信号。同步 §1.2/§1.4/§2.2/§2.3、§3.1/§3.2/§3.5、§4.3/§4.4a、§8.1。
 - **响应式链路与批作业一致性收口（2026-12-02 ~ 12-04，commit `84a3340` / `85bf34c` / `8723c61` / `498bc0c` / `53eeee2` / `82efedc`）**：统一方法签名格式门禁；批作业取消先落 ABORTED 再停资源，终态与名额归还同事务，新增 `queued_ms` / `recoverable` 与对账覆盖；K8s 停机先落终态、终态前等日志 EOF；查询结果加字符预算，客户端断开补 `cancelled` 审计，SSE 首事件前返回真实状态码；配额 LISTEN 改阻塞通知并补偿丢失唤醒。同步 §2.4、§3.4/§3.5/§3.8、§4.7/§4.9/§4.10/§4.11/§4.12/§4.13、§5.2/§5.3、ADR-6/7/10/18–20、§7.1–7.5。
 - **SSE / ETag 与控制台安全（2026-11-30 ~ 12-01，commit `1af746a` / `f0c97ce` / `ebfbc59` / `438d3de`）**：批作业列表改共享轮询 SSE，详情与列表加 ETag；全局安全响应头与 `entry.js` 落地页脚本；Controller 返回值统一 `Mono`/`Flux`。同步 §4.10/§4.12/§7.1。
 - **全量 FACT 校准（2026-11-27）**：按当前源码逐条修正 HLD 的路径与行号，补齐治理/质量/血缘/保留/脱敏/登录审计整条能力线（§3.6、§4.4a、§4.4b、§4.6a、§4.7、§4.12、§4.13、§5.1、ADR-16/17），更新数量与验证摘要。
@@ -1152,8 +1161,8 @@ WebFlux 请求线程即 Netty 事件循环；所有阻塞 IO（Hikari 取连接�
 
 | 项 | 结果 |
 |---|---|
-| surefire 报告 | 现有报告（platform-common 53 + lake-service 183）合计 **236 项、0 失败**；spark-batch 报告本轮未生成。新增覆盖：配额通知补偿、取消一致性、queued/recoverable 字段、K8s/本地执行器取消与日志 drain、安全响应头、SSE 首事件错误、字符预算等（**未重跑**，以实际执行为准） |
-| `mvn -B -ntp validate` | 命名 + 格式两道 Checkstyle 门禁（`naming.xml` / `formatting.xml`），存量豁免清单为空（历史记录） |
+| surefire 报告 | 本轮实跑：`platform-common` **57 项**、`spark-batch` **37 项**，均 0 失败；`lake-service` 183 项为历史报告（本轮未重跑）。新增覆盖：入湖 schema 契约与 DDL 漂移、decimal/NTZ 兼容、上游自动加列、并发加列重试、回填幂等与回填键跨逻辑日拒绝、bronze 重复率检查落库；此前的配额通知补偿、取消一致性、queued/recoverable、K8s/本地执行器取消与日志 drain、安全响应头、SSE 首事件错误、字符预算等仍以备查报告为准 |
+| `mvn -B -ntp validate` | 命名 + 格式两道 Checkstyle 门禁（`naming.xml` / `formatting.xml`），本轮实跑通过，存量豁免清单为空 |
 | `bin/smoke.sh`（宿主机 / 容器） | 每个检查点逐项打 OK/FAIL，末尾打印本次实际项数（容器模式 `SMOKE_BATCH=0` 少一批作业项）；**运行时结果未重跑** |
 | Prometheus | target=up、规则 **8 条**、Grafana 9 个 panel；历史实测 12 条 `lake_iceberg_*` 序列（理论 5 指标×3 表=15，运行时以实际为准） |
 | `/v3/api-docs` | **24 个 path**（新增取消端点 `/api/batch/runs/{id}/cancel`），swagger-ui 可访问 |

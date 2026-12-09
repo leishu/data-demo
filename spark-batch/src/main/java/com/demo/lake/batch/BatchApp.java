@@ -2,6 +2,7 @@ package com.demo.lake.batch;
 
 import com.demo.lake.common.batch.BatchRunStatus;
 import com.demo.lake.batch.job.EvolveJob;
+import com.demo.lake.batch.job.FixtureSourceJob;
 import com.demo.lake.batch.job.IngestJob;
 import com.demo.lake.batch.job.InitJob;
 import com.demo.lake.batch.job.MaintainJob;
@@ -30,7 +31,7 @@ import java.util.Map;
  *
  * <pre>
  * mvn -pl spark-batch -am exec:java -Dexec.args="--job init"
- * mvn -pl spark-batch -am exec:java -Dexec.args="--job ingest --days 7 --orders-per-day 2000"
+ * mvn -pl spark-batch -am exec:java -Dexec.args="--job ingest --ingest-source data/fixtures/orders --ingest-mode fixture --allow-fixture"
  * mvn -pl spark-batch -am exec:java -Dexec.args="--job transform"
  * mvn -pl spark-batch -am exec:java -Dexec.args="--job maintain"
  * mvn -pl spark-batch -am exec:java -Dexec.args="--job show"
@@ -46,6 +47,7 @@ public final class BatchApp {
     static {
         register(new InitJob());
         register(new IngestJob());
+        register(new FixtureSourceJob());
         register(new TransformJob());
         register(new EvolveJob());
         register(new MaintainJob());
@@ -81,7 +83,7 @@ public final class BatchApp {
         PlatformConfig platformConfig = PlatformConfig.load(conf);
 
         List<String> plan = resolvePlan(args);
-        String runId = RunIds.resolve(args);
+        String runId = args.flag("backfill") ? RunIds.resolveBackfill(args) : RunIds.resolve(args);
         // 回填：作业内部（如 ingest 往 bronze 写 run_id）读到的必须是同一个 ID
         args.put(RunIds.ARG, runId);
         Instant startedAt = Instant.now();
@@ -151,8 +153,19 @@ public final class BatchApp {
         System.out.println("  --no-record           不往 ops.batch_runs 写运行记录");
         System.out.println();
         System.out.println("ingest:");
-        System.out.println("  --days <n>            生成最近 n 天数据，默认 7");
-        System.out.println("  --orders-per-day <n>  每天订单数，默认 2000");
+        System.out.println("  --backfill            回填模式：只读 --logical-date，按 --backfill-key 幂等");
+        System.out.println("  --logical-date <date> 回填逻辑日 YYYY-MM-DD（回填时必填）");
+        System.out.println("  --backfill-key <key>  回填幂等键：run_id = backfill-<key>（回填时必填）");
+        System.out.println("  --days <n>            读取外部落地目录最近 n 个 UTC 自然日，默认 7");
+        System.out.println("  --ingest-source <uri> 覆盖 platform.ingest.source.uri（必填）");
+        System.out.println("  --ingest-mode <m>     external(默认) | fixture（需 --allow-fixture）");
+        System.out.println("  --ingest-format <f>   落地格式，当前只支持 parquet");
+        System.out.println();
+        System.out.println("fixture-source（显式测试替身，不进服务白名单）:");
+        System.out.println("  --ingest-mode fixture 必须显式声明 fixture 模式（配置文件里写 platform.ingest.mode=fixture 也可以）");
+        System.out.println("  --allow-fixture       必须显式带上，且 source.uri 里要有 fixtures/ 路径段");
+        System.out.println("  --days <n>            生成最近 n 天夹具，默认 7");
+        System.out.println("  --orders-per-day <n>  夹具每天订单数，默认 2000");
         System.out.println();
         System.out.println("maintain:");
         System.out.println("  --retain-last <n>     过期快照时保留最近 n 个，默认 5");
@@ -168,7 +181,9 @@ public final class BatchApp {
         System.out.println("  --execute             真正删除旧分区；默认 dry-run 只列出待删分区");
         System.out.println();
         System.out.println("示例:");
-        System.out.println("  --job all --days 7 --orders-per-day 3000");
+        System.out.println("  --job fixture-source --ingest-mode fixture --allow-fixture --ingest-source data/fixtures/orders --days 7 --orders-per-day 3000");
+        System.out.println("  --job ingest --ingest-source s3a://lake/landing/orders");
+        System.out.println("  --job all --ingest-mode fixture --ingest-source data/fixtures/orders --allow-fixture");
     }
 
     private BatchApp() {

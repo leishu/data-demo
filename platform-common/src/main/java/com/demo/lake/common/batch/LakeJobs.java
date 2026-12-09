@@ -21,6 +21,8 @@ public final class LakeJobs {
 
     public static final String INIT = "init";
     public static final String INGEST = "ingest";
+    /** 显式契约夹具生成器：只在 CLI 可用，不进 NAMES/CHOICES，服务层不能触发 */
+    public static final String FIXTURE_SOURCE = "fixture-source";
     public static final String TRANSFORM = "transform";
     public static final String EVOLVE = "evolve";
     public static final String MAINTAIN = "maintain";
@@ -50,8 +52,8 @@ public final class LakeJobs {
                     "建业务库、三层 Iceberg 表（bronze/silver/gold）与 ops.batch_runs；"
                             + "全部 IF NOT EXISTS，幂等可重跑，不改已有表结构"),
             JobMeta.pipeline(INGEST, "数据入湖",
-                    "按 --days(默认 7) × --orders-per-day(默认 2000) 生成 Parquet 落地文件到 data/raw/orders，"
-                            + "再写入 bronze；内含约 3% 重复单与 10% 迟到数据"),
+                    "只读外部落地目录（--ingest-source，dt=YYYY-MM-DD/ 分区）写入 bronze；"
+                            + "不再造数，目录缺失或 schema 与契约不兼容即失败"),
             JobMeta.pipeline(TRANSFORM, "加工汇总",
                     "bronze 近 N 天按 order_id 取最新事件 MERGE 进 silver（只更新变化的行），"
                             + "再 INSERT OVERWRITE 重算 gold 的 GMV / 退款 / 净收入"),
@@ -68,7 +70,7 @@ public final class LakeJobs {
                     "用 Spark 执行 --sql-file 指定的 ad-hoc 脚本（默认 01_daily_revenue.sql）；"
                             + "跳过 @trino-only 语句，其余做最小方言适配，有失败即作业失败").withCliOnly(),
             JobMeta.other(QUALITY, "数据质量",
-                    "跑唯一性/非空/金额范围/退款率/净收入一致性/行数波动六项检查，结果写 ops.dq_results；"
+                    "跑 bronze 重复率/唯一性/非空/金额范围/退款率/净收入一致性/行数波动七项检查，结果写 ops.dq_results；"
                             + "ERROR 项失败即作业失败（--inject-faults 可注入重复单与负金额演示）"),
             JobMeta.other(RETENTION, "保留治理",
                     "按 GovernanceCatalog 的保留期列出/删除业务表的旧分区，默认 dry-run 只列不删；"

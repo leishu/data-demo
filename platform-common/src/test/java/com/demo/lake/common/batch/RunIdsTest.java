@@ -12,6 +12,7 @@ import java.util.HashSet;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class RunIdsTest {
@@ -42,5 +43,20 @@ class RunIdsTest {
     @Test
     void resolve优先用命令行传入的ID() {
         assertEquals("given-id", RunIds.resolve(Args.parse(new String[]{"--run-id", "given-id"})));
+    }
+
+    @Test
+    void resolveBackfill同一把key得到同一个runId() {
+        Args first = Args.parse(new String[]{"--backfill-key", "oct-2026"});
+        Args second = Args.parse(new String[]{"--backfill-key", "oct-2026"});
+        assertEquals("backfill-oct-2026", RunIds.resolveBackfill(first));
+        assertEquals("backfill-oct-2026", RunIds.resolveBackfill(second));
+        assertEquals("backfill-oct-2026", first.get(RunIds.ARG));
+    }
+
+    @Test
+    void resolveBackfill拒绝与日常runId混用() {
+        Args args = Args.parse(new String[]{"--backfill-key", "oct-2026", "--run-id", "run-daily"});
+        assertThrows(IllegalArgumentException.class, () -> RunIds.resolveBackfill(args));
     }
 }

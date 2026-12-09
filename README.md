@@ -86,25 +86,28 @@ lakehouse-demo/
 bin/build.sh          # 自动找 ~/soft/jdk-21* / /usr/lib/jvm/java-21*；也可 export JAVA21_HOME 指定
                       # 整个 reactor 用 JDK 21 构建，spark 模块编译目标是 Java 17
 
-# 2. 一条命令跑完 init → ingest → transform → quality → maintain → show
-bin/dev-batch.sh --job all
+# 2. 生成显式契约夹具（测试替身，不是生产数据；生产用外部落地目录）
+bin/dev-batch.sh --job fixture-source --conf conf/platform.fixture.properties
+
+# 3. 一条命令跑完 init → ingest → transform → quality → maintain → show
+bin/dev-batch.sh --job all --conf conf/platform.fixture.properties
 #    日志同时留在终端并落到 logs/batch/<runId>.log；ops.batch_runs.log_file 会记下路径，
 #    控制台「日志尾部」可直接回放。想换目录用 LAKE_BATCH_LOG_DIR。
 
-# 3. 想连 schema 演进一起看（加 channel 列 + 回填 + 时间旅行前的快照对比）
-bin/dev-batch.sh --job all --evolve
+# 4. 想连 schema 演进一起看（加 channel 列 + 回填 + 时间旅行前的快照对比）
+bin/dev-batch.sh --job all --evolve --conf conf/platform.fixture.properties
 
-# 4. 没有 Trino 也能校验 SQL（用 Spark 执行同一份脚本）
+# 5. 没有 Trino 也能校验 SQL（用 Spark 执行同一份脚本）
 bin/dev-batch.sh --job verify-sql --sql-file sql/adhoc/01_daily_revenue.sql
 
-# 5. 起服务层（查询 REST + 作业编排 + 控制台）
+# 6. 起服务层（查询 REST + 作业编排 + 控制台）
 bin/lake-service.sh build && bin/lake-service.sh start   # http://localhost:8088/
 
-# 6. 或者：一键全栈（Docker infra + Trino + 容器化服务），再跑端到端冒烟
-bin/stack.sh up          # 首次会构建 jar、起 infra、跑一遍批处理、起服务
+# 7. 或者：一键全栈（Docker infra + Trino + 容器化服务），再跑端到端冒烟
+bin/stack.sh up          # 首次会构建 jar、起 infra、生成夹具、跑一遍批处理、起服务
 bin/stack.sh smoke       # 端到端冒烟（容器模式自动跳过批作业项）
 
-# 7. 可选：起 Prometheus + Grafana（指标/SLO 面板在 docs/OBSERVABILITY.md）
+# 8. 可选：起 Prometheus + Grafana（指标/SLO 面板在 docs/OBSERVABILITY.md）
 bin/infra.sh up monitoring     # Prometheus http://localhost:9090 / Grafana http://localhost:3000
 ```
 
@@ -113,7 +116,10 @@ bin/infra.sh up monitoring     # Prometheus http://localhost:9090 / Grafana http
 > 要求 JDK 21（模块内已挂 enforcer，版本不对会直接给出提示而不是 javac 的晦涩报错）。
 
 本地模式用 **Hadoop catalog**：元数据就是 `warehouse/lake/*/metadata/*.metadata.json`，
-数据是 Parquet，`data/raw/orders/dt=*/` 是模拟的上游落地文件。全程不需要任何外部服务。
+数据是 Parquet。`data/fixtures/orders/dt=*/` 是**显式契约夹具**（测试替身，不是生产数据），
+由 `fixture-source` 作业生成；`ingest` 只读外部落地目录，不再造数、不创建落地区。
+真实接入只需把 `--ingest-source` 指向上游落地根目录（如 `s3a://lake/landing/orders`），
+生产配置固定 `platform.ingest.mode=external + allow-fixture=false`。全程不需要任何外部服务。
 
 跑完之后你会看到（默认 7 天 × 2000 单）：
 
@@ -123,14 +129,16 @@ silver_orders         14,000 行   ← MERGE 去重后，一行一个订单
 gold_daily_revenue       783 行   ← 按 天 × 商户 × 品类 聚合
 ```
 
-再跑一次 `--job ingest --days 3` 然后 `--job maintain`，就能看到小文件治理的效果：
+契约登记表、schema 契约与 G01 拆分状态见 [docs/INGEST_CONTRACT.md](docs/INGEST_CONTRACT.md)。
+再跑一次 `--job ingest --days 3 --conf conf/platform.fixture.properties` 然后 `--job maintain`，就能看到小文件治理的效果：
 bronze 从 18 个文件（每分区 2 个）合并回 9 个（每分区 1 个，平均 30KB → 更大文件）。
 
 单独跑某一步：
 
 ```bash
 bin/dev-batch.sh --job init
-bin/dev-batch.sh --job ingest --days 7 --orders-per-day 2000
+bin/dev-batch.sh --job fixture-source --conf conf/platform.fixture.properties --days 7 --orders-per-day 2000
+bin/dev-batch.sh --job ingest --days 7 --conf conf/platform.fixture.properties
 bin/dev-batch.sh --job transform
 bin/dev-batch.sh --job maintain --retain-last 5
 bin/dev-batch.sh --job show
@@ -193,7 +201,7 @@ open http://localhost:8088/swagger-ui.html # 接口文档（OpenAPI 3 / Swagger 
 - **有资产目录，责任人/级别只维护一份**。`platform-common` 的 `GovernanceCatalog` 用 Java 常量登记
   每张湖表的 owner / 业务域 / 分层 / 敏感级别 / 保留天数 / 新鲜度 SLA，`GovernanceCatalogTest` 守卫；
   服务把目录与 `information_schema`、Iceberg 快照指标合并成 `/api/governance/assets`，表浏览页直接渲染徽标。
-- **有数据质量作业**。`quality` 跑唯一性 / 非空 / 金额范围 / 退款率 0~1 / 净收入一致性 / 行数波动六项检查，
+- **有数据质量作业**。`quality` 跑 bronze 重复率（观测）/ 唯一性 / 非空 / 金额范围 / 退款率 0~1 / 净收入一致性 / 行数波动七项检查，
   SQL 在 `sql/quality/`，结果写 `ops.dq_results`（observed / threshold / 证据 / run_id / snapshot_id）；
   ERROR 项失败即作业 FAILED，WARN 只记录。`bin/dev-batch.sh --job quality --inject-faults` 可注入重复单与负金额，
   治理页 `#/governance` 能看到失败证据并点 run_id 跳回作业日志。
@@ -333,7 +341,8 @@ bin/infra.sh doctor               # 端口 / HTTP 自检（Trino 未起时自动
 # 2. 用集群配置跑批（Hive catalog + s3a 仓库）
 cp conf/platform.properties.example conf/platform.properties
 bin/build.sh                     # 预生成 classpath（含 -Ps3 的 iceberg-aws-bundle + hadoop-aws）
-bin/dev-batch.sh --job all       # 运行时只做 java -cp，不再每次 mvn package
+bin/dev-batch.sh --job fixture-source --conf conf/platform.fixture.properties  # 本地夹具
+bin/dev-batch.sh --job all --ingest-source data/fixtures/orders  # 运行时只做 java -cp
 
 # 3. Trino 即席查询（默认不起 Trino，常驻约 0.8 GB，用完 bin/infra.sh stop trino 回收）
 bin/infra.sh up trino
@@ -400,8 +409,8 @@ bin/stack.sh down        # 停服务与 infra，保留数据卷
 
 - **CI（`.github/workflows/ci.yml`）**：PR / push 跑 JDK 21 + Node 22 的 `mvn verify`
   （含 Spark 真实建表/MERGE/加列/清理快照的集成测试），并归档 surefire 报告与 jar；
-  `master/main` 和手动触发额外跑 E2E：先起 Postgres/MinIO/HMS、跑
-  `bin/dev-batch.sh --job all`（init → ingest → transform → quality → maintain → show）、再起 Trino、
+  `master/main` 和手动触发额外跑 E2E：先起 Postgres/MinIO/HMS、生成本地契约夹具，再以外部源模式跑
+  `bin/dev-batch.sh --job all --ingest-source data/fixtures/orders`（init → ingest → transform → quality → maintain → show）、再起 Trino、
   启动服务、执行 `bin/smoke.sh`。
 - **CodeQL（`.github/workflows/codeql.yml`）**：PR / push（master/main）与每周一用 JDK 21
   构建整个 Maven reactor 后做 Java/Kotlin 安全扫描，用 `security-extended` 查询集，
@@ -441,13 +450,14 @@ bin/stack.sh down        # 停服务与 infra，保留数据卷
 | job | 做什么 | 关键点 |
 |---|---|---|
 | `init` | 建库 + 三层表 + `ops.batch_runs` | 幂等；表属性含 `format-version=2`、CoW 写模式；运行历史表放独立 `ops` namespace，不进业务表清单 |
-| `ingest` | 生成落地文件 → 写入 ODS | 只读本次生成的 `dt=` 目录；`order_id` 带业务日期，同一天重跑数据稳定；每行带 `run_id` 可回溯批次；故意的重复单(3%)和迟到数据(10%)验证按事件时间入分区 |
+| `ingest` | 只读外部落地目录 → 写入 ODS | 按 `--days` 窗口列 `dt=` 目录下的 parquet，不造数、不创建落地区；目录缺失/窗口内无文件/schema 与契约不兼容即失败；上游新增列自动 `ADD COLUMNS` 后当次写入，改类型/缺列拒绝；每行带 `run_id` 可回溯批次 |
+| `fixture-source` | 生成显式契约夹具（CLI 专用） | 测试替身，不是生产数据；需 `--allow-fixture` + 路径含 `fixtures/`，不进服务白名单；含 3% 重复单 + 10% 迟到，用于验重投收敛与按事件时间入分区 |
 | `transform` | ODS→DWD `MERGE`，DWD→ADS `INSERT OVERWRITE` | 只扫近 N 天分区；只更新变化的行 |
 | `evolve` | 加 `channel` 列并回填 | 纯元数据变更 + CoW 重写，用来演示 schema 演进 |
 | `maintain` | `rewrite_data_files` / `rewrite_manifests` / `expire_snapshots` | 建议按天调度 |
 | `show` | 快照、历史、分区布局、数据抽样 | 只读巡检 |
 | `verify-sql` | 用 Spark 执行 ad-hoc 脚本 | 跳过 `@trino-only` 语句，其余做最小方言适配 |
-| `quality` | 跑六项数据质量检查 | 结果写 `ops.dq_results`；ERROR 失败即作业 FAILED，`--inject-faults` 可注入脏数据 |
+| `quality` | 跑七项数据质量检查 | 结果写 `ops.dq_results`；ERROR 失败即作业 FAILED，`--inject-faults` 可注入脏数据 |
 | `retention` | 按保留期列/删旧分区 | 默认 dry-run，`--execute` 才真删；前后写 `ops.retention_audit` |
 
 每个 job 跑完（无论成功失败）都会往 `ops.batch_runs` 落一行终态：`run_id / job / status / 耗时 / 日志路径`。

@@ -49,6 +49,23 @@ public final class RunIds {
         return generate();
     }
 
+    /**
+     * 回填 run_id：用 --backfill-key 编成 backfill-&lt;key&gt;，同一把 key 重跑得到同一个 ID，
+     * 作业侧据此先删旧行再写新行；不接受 --run-id，避免和日常增量混用命名空间。
+     */
+    public static String resolveBackfill(Args args) {
+        if (args.has(ARG)) {
+            throw new IllegalArgumentException("回填不能同时指定 --run-id，请用 --backfill-key 作为幂等键");
+        }
+        String backfillKey = args.get("backfill-key");
+        if (backfillKey == null || !backfillKey.matches("[A-Za-z0-9][A-Za-z0-9_-]{0,127}")) {
+            throw new IllegalArgumentException("--backfill-key 只允许字母/数字/下划线/连字符，长度 1-128");
+        }
+        String runId = "backfill-" + backfillKey;
+        args.put(ARG, runId);
+        return runId;
+    }
+
     /** 按 {@code run-uuuu-MM-dd-HH-mm-xxxxxxxxxxxx} 生成一个新 ID：本地时区的分钟级时间戳 + 12 位随机后缀 */
     public static String generate() {
         return "run-" + TIME.format(Instant.now()) + "-"

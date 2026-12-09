@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # 本地跑批处理：用预构建的 spark-batch jar 直接起 JVM（mvn/package 只在 bin/build.sh 里做一次）
 #   先构建：bin/build.sh
-#   再运行：bin/dev-batch.sh --job all
-#           bin/dev-batch.sh --job ingest --days 3 --orders-per-day 1000
-#           bin/dev-batch.sh --job all --evolve
+#   再运行：bin/dev-batch.sh --job all --conf conf/platform.fixture.properties
+#           （本地需要先跑一次 --job fixture-source 生成显式契约夹具）
+#           bin/dev-batch.sh --job all --ingest-source s3a://lake/landing/orders
+#           bin/dev-batch.sh --job all --evolve --conf conf/platform.fixture.properties
 #
 # 数据写到哪不在这里定，由 conf/platform.properties（或 LAKE_* / --warehouse）决定：
 #   catalog.type=hive + warehouse=s3a://lake/warehouse -> 元数据进 HMS，数据文件进 MinIO

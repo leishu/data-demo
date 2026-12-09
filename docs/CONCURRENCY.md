@@ -32,6 +32,9 @@ HMS catalog 把「当前 metadata 文件位置」当作表的版本指针。提�
 需要注意的边界：
 
 - 并发 **schema 演进**（`ADD COLUMNS`）与数据写入同时进行时，建议串行：schema 变更先做完再放写任务。
+  当前 `ingest` 对「多实例同时首次遇到同一新列」做了最小兜底：`ADD COLUMNS` 失败后重读 schema，
+  若另一个实例已把列补齐且类型兼容就继续；重试后仍缺列（例如两实例要加的列集合不同）则作业失败，
+  不会带着不完整 schema 入湖。
 - `rewrite_data_files` / `expire_snapshots` 是表维护，本身也走乐观提交，但和写入并发会放大重试次数；
   这也是 `maintain` 要单独调度的原因之一。
 - Flink 侧用 Iceberg Sink 时开 `write.distribution-mode=hash` 并保证同一个 checkpoint 周期只有
@@ -46,8 +49,9 @@ HMS catalog 把「当前 metadata 文件位置」当作表的版本指针。提�
 bin/infra.sh up trino
 
 # 2. 两次写入同时打同一张表；用不同的 run-id 便于在审计里区分
-bin/dev-batch.sh --job ingest --orders-per-day 200 --run-id conc-a &
-bin/dev-batch.sh --job ingest --orders-per-day 200 --run-id conc-b &
+bin/dev-batch.sh --job fixture-source --conf conf/platform.fixture.properties --days 1 --orders-per-day 200
+bin/dev-batch.sh --job ingest --days 1 --conf conf/platform.fixture.properties --run-id conc-a &
+bin/dev-batch.sh --job ingest --days 1 --conf conf/platform.fixture.properties --run-id conc-b &
 wait
 
 # 3. 看两次运行记录与表行数

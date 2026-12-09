@@ -23,6 +23,13 @@ platform.s3.path-style-access=true
 platform.format-version=2
 platform.write-mode=copy-on-write
 
+# ---- 入湖来源（生产固定 external；fixture 是显式测试替身，禁止在集群配置里打开） ----
+platform.ingest.mode=external
+platform.ingest.format=parquet
+platform.ingest.allow-fixture=false
+# 必填：上游落地根目录，按契约写成 dt=YYYY-MM-DD/ 分区目录
+# platform.ingest.source.uri=s3a://lake/landing/orders
+
 platform.spark.master=local[*]
 platform.spark.shuffle.partitions=8
 platform.spark.timezone=UTC

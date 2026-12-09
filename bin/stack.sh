@@ -102,8 +102,10 @@ cmd_up() {
   bin/infra.sh up "${infra_args[@]}"
 
   if [[ "${skip_data}" != "1" ]]; then
-    log "用集群配置跑初始批处理（${STACK_CONF}）"
-    bin/dev-batch.sh --job all --conf "${STACK_CONF}"
+    log "生成显式契约夹具（本地 hadoop，测试替身）"
+    bin/dev-batch.sh --job fixture-source --conf conf/platform.fixture.properties --days 7 --orders-per-day 2000
+    log "用集群配置跑初始批处理（${STACK_CONF}）；ingest 只读本地夹具目录"
+    bin/dev-batch.sh --job all --conf "${STACK_CONF}" --ingest-source data/fixtures/orders
   else
     warn "跳过初始批处理（--no-data），查询可能没有数据"
   fi

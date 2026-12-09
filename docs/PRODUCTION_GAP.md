@@ -20,7 +20,7 @@
 | 批处理 | init / ingest / transform / evolve / quality / maintain / show / verify-sql / retention，作业注册表单一事实源，幂等键 |
 | 查询 | Trino JDBC（即席 + 服务）、SQL 只读守卫、语义层双方言渲染、配额（租约 + 滑动窗口 + LISTEN 唤醒） |
 | 服务 | WebFlux、SSE 流式查询与作业跟踪、无状态 + Postgres 运行态、子进程 / K8s 两种执行器、429 / 503 语义 |
-| 治理 | 资产目录、6 项质量检查、声明式 + 运行级血缘、保留 dry-run 与审计、敏感列分级 |
+| 治理 | 资产目录、7 项质量检查、声明式 + 运行级血缘、保留 dry-run 与审计、敏感列分级 |
 | 安全 | Basic Auth 五个账号 / 五种角色、脱敏视图 + 列掩码兜底、`external` 网关注入身份模式、LDAP / Ranger 模板、审计事件 + 可选加密原文保险箱 |
 | 观测 | Micrometer / Prometheus、SLO 告警规则、Grafana 面板、Iceberg 表指标采集 |
 | 工程 | CI（单测 + 集成 + E2E）、CodeQL、Dependabot / dependency-review、冒烟脚本、调度器接入示例、并发写测试 |
@@ -43,7 +43,7 @@
 
 #### G01 — 真实数据接入与摄取（最高优先级）
 
-**现状（代码锚点）**：`spark-batch/.../job/IngestJob.java` 自己生成 `data/raw/orders/dt=YYYY-MM-DD/` 的 Parquet（`overwrite` 写整目录），再只读本次生成的目录追加进 bronze。类注释明确写了两层语义：「raw 目录是覆盖，bronze 是 INSERT INTO 纯追加；ODS 自身只追加、不保证幂等」，去重交给 DWD 的 MERGE。故意注入 3% 重复 + 10% 迟到，固定窗口 `--days 7`。
+**现状（代码锚点，本文写作时的旧实现）**：旧版 `spark-batch/.../job/IngestJob.java` 自己生成 `data/raw/orders/dt=YYYY-MM-DD/` 的 Parquet（`overwrite` 写整目录），再只读本次生成的目录追加进 bronze。旧注释明确写了两层语义：「raw 目录是覆盖，bronze 是 INSERT INTO 纯追加；ODS 自身只追加、不保证幂等」，去重交给 DWD 的 MERGE；故意注入 3% 重复 + 10% 迟到，固定窗口 `--days 7`。**当前已改造**为只读外部落地目录，造数迁到显式 `FixtureSourceJob`（见 [INGEST_CONTRACT.md](INGEST_CONTRACT.md)）。
 
 **不做会怎样**：造数绕过了接入的全部难点。上线后第一波数据事故几乎都出在这里，而且会一路污染到 gold，等报表被发现时已经很难回溯。
 
@@ -57,6 +57,17 @@
 | G01.6 | 回填（backfill）独立路径 | 单独参数/作业处理历史回填，与日常增量的 `run_id` 语义隔离，复用 `Idempotency-Key` 思路 | 回填某历史天后不改动当日口径；重复执行回填不叠数据 | G02.4 | 2–3 |
 
 **可直接复用的 demo 能力**：隐藏分区（`days(event_time)`）让迟到数据自动归位、BRONZE 的 `run_id` 溯源、DWD 的 MERGE 去重逻辑。**不要重造这三件事。**
+
+**按真实数据依赖拆分（当前状态，详见 [INGEST_CONTRACT.md](INGEST_CONTRACT.md)）**：
+
+| 子任务 | 数据依赖 | 当前可执行结论 |
+|---|---|---|
+| G01.1 / G01.3 / G01.6 | 不需要真实数据 | 登记表、schema 守卫（缺列/改类型拒绝 + 新列自动 `ADD COLUMNS`）、回填幂等键与「同 key 不跨逻辑日」校验均已落地；真实字段值待上游评审 |
+| G01.2 | 实现不需要，验收需要 | `IngestJob` 已改为只读外部目录，缺目录/无文件/schema 不兼容都明确失败；用显式契约夹具验收接口 |
+| G01.4 / G01.5 | 需要真实到达规律 / 真实重投场景 | 机制可先做，阈值与真实验收挂起；不把 `--days` 临时窗口冒充水位线。G01.5 的 bronze 重复量已进 `ops.dq_results`（WARN 观测，阈值占位） |
+
+> 没有上游数据时，允许用**显式契约夹具**（`fixture` 模式 + `allow-fixture=true`）验收接入边界；
+> 不允许把生成逻辑藏进 `IngestJob` 假装上游。夹具是测试替身，生产配置固定 `external + allow-fixture=false`。
 
 ---
 
@@ -151,14 +162,14 @@
 
 #### G07 — 数据质量体系化
 
-**现状**：`sql/quality/*.sql` 六项检查，`QualityChecks` 注册表，`ops.dq_results` 存 observed / threshold / 证据 / run_id / snapshot_id；ERROR → 作业 FAILED，WARN 记录；`--inject-faults` 稳定注入重复单 + 负金额。
+**现状**：`sql/quality/*.sql` 七项检查（含 bronze 重复率观测），`QualityChecks` 注册表，`ops.dq_results` 存 observed / threshold / 证据 / run_id / snapshot_id；ERROR → 作业 FAILED，WARN 记录；`--inject-faults` 稳定注入重复单 + 负金额。
 
-**不做会怎样**：六项固定检查发现不了「上游悄悄少了一半」这类问题；没有趋势和告警路由，靠人盯看板。
+**不做会怎样**：这七项固定检查发现不了「上游悄悄少了一半」这类问题；没有趋势和告警路由，靠人盯看板。
 
 | # | 子任务 | 做什么 | 验收信号（Done 定义） | 依赖 | 估时 |
 |---|---|---|---|---|---|
 | G07.1 | 数据契约 | 与上游约定 schema + 质量阈值，入湖前校验；沿用 `SqlResourcesTest` 守卫模板登记的思路 | 上游字段/阈值变更需双方确认，破坏性变更被拒 | G01.3 | 3–5 |
-| G07.2 | 检查项扩展 | 在现有六项外加跨源行数/金额对账、引用完整性、分布异常检测（SQL 继续外置到 `sql/quality/`） | 上游数据少一半能被对账检查发现并留证据 | G01.2 | 5–8 |
+| G07.2 | 检查项扩展 | 在现有七项外加跨源行数/金额对账、引用完整性、分布异常检测（SQL 继续外置到 `sql/quality/`） | 上游数据少一半能被对账检查发现并留证据 | G01.2 | 5–8 |
 | G07.3 | 质量趋势 | 基于 `ops.dq_results` 的 snapshot 序列做趋势与看板 | 能看某检查项过去 30 天的 observed 曲线 | — | 3–5 |
 | G07.4 | 告警路由 + 阻断 | ERROR 按责任人路由告警并阻断下游（与 G02.3 对接） | 注入脏数据后责任人收到告警、下游 DAG 不运行 | G02.1 | 2–4 |
 
@@ -223,6 +234,7 @@
 不要一次全上。按「暴露真实问题 → 兜住底线 → 再规模化」的顺序，每阶段有明确出口（gate），没达到不进下一阶段：
 
 1. **第一阶段 — 接真实数据 + 真实 DAG**（G01.1–G01.5、G02.1–G02.3）
+   - 顺序是先做 G01.1 / G01.3 / G01.6，再做 G01.2 的接口与失败语义；G01.4 / G01.5 等真实样本到了再定阈值与验收。
    - 哪怕先只读同步一条源。这一步会暴露造数掩盖的所有问题，是整个列表里信息量最大的一步。
    - **出口 gate**：一条真实源连续跑一周；一次 schema 变更 + 一次迟到数据按既定策略处理并告警；上游缺失时下游不产数。
 2. **第二阶段 — 兜底线**（G03.1–G03.5、G04.1–G04.4、G04.8 → G04.7）
@@ -240,7 +252,8 @@
 
 - 具体业务指标 / 看板：demo 用 GMV / 净收入做教学，业务方要什么指标属于业务层，不是平台 gap。
 - 前端 UI 的丰富度：控制台是演示与运维入口，不是完整 BI 产品。
-- 把 demo 的造数逻辑换成「更真实的假数据」：这不解决 G01，别用这种方式自我安慰。
+- 把 demo 的造数逻辑换成「更真实的假数据」并伪装成上游：这不解决 G01，别用这种方式自我安慰。
+  显式标记、生产配置拒绝的契约夹具只用于验接口与失败语义，不算「接入完成」。
 - 单纯追版本升级（Spark / Iceberg / Spring Boot）：demo 的版本矩阵已经过验证，升级是独立维护议题。
 
 ## 6. 一句话总结

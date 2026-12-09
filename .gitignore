@@ -6,6 +6,8 @@ target/
 # 本地仓库与落地数据（跑起来就会生成，不入库）
 warehouse/
 data/raw/
+# 契约夹具的 parquet 由 fixture-source 生成；README 里的 schema 声明入库
+data/fixtures/orders/dt=*/
 spark-warehouse/
 logs/
 metastore_db/

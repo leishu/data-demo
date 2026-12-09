@@ -1,79 +1,67 @@
 package com.demo.lake.batch.job;
 
+import com.demo.lake.batch.IngestSchemaGuard;
+import com.demo.lake.batch.IngestSourceGuard;
 import com.demo.lake.common.batch.LakeJobs;
 import com.demo.lake.common.batch.RunIds;
 import com.demo.lake.common.cli.Args;
 import com.demo.lake.batch.LakeJob;
+import com.demo.lake.common.catalog.IngestSql;
 import com.demo.lake.common.catalog.TableRef;
 import com.demo.lake.common.catalog.LakeTables;
 import com.demo.lake.common.catalog.Migrations;
 import com.demo.lake.common.config.PlatformConfig;
+import com.demo.lake.common.sql.SqlTemplate;
+import org.apache.hadoop.fs.FileStatus;
+import org.apache.hadoop.fs.FileSystem;
+import org.apache.hadoop.fs.LocatedFileStatus;
+import org.apache.hadoop.fs.Path;
+import org.apache.hadoop.fs.RemoteIterator;
 import org.apache.spark.sql.Dataset;
 import org.apache.spark.sql.Row;
 import org.apache.spark.sql.SparkSession;
 import org.apache.spark.sql.functions;
+import org.apache.spark.sql.types.DataType;
+import org.apache.spark.sql.types.StructField;
+import org.apache.spark.sql.types.StructType;
 
-import java.nio.file.Files;
-import java.nio.file.Path;
-import java.nio.file.Paths;
+import java.io.IOException;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 /**
- * ODS 入湖：
- * 1) 先在 platform.raw.dir（默认 data/raw）/orders/dt=YYYY-MM-DD/ 生成"上游落地文件"（Parquet），
- *    模拟数据到达；每个 dt 目录是整目录覆盖写，窗口以运行当天为终点往前推 --days 天（含今天），
- *    所以隔天再跑会与上一次重叠 days-1 天；
- * 2) 只读取本次生成的那些 dt 目录，按 event_time 写入 Iceberg bronze 表 —— 分区由 Iceberg
- *    自己路由，上游文件目录和 Iceberg 分区不一致也没关系（这正是表格式层带来的解耦）。
+ * ODS 入湖：只读外部落地目录，不造数、不创建落地区。
  *
- * <p>注意两层语义不同：raw 目录是覆盖，bronze 是 INSERT INTO 纯追加。同一批日期重跑（或每天调度
- * 时窗口重叠）会在 bronze 里叠出重复行，去重靠 DWD 的 MERGE 按 order_id 收敛；ODS 自身只追加、
- * 不保证幂等。</p>
+ * <p>外部落地区由上游（或显式标记的 fixture）负责写入，本作业只按 dt 窗口列出文件并追加进 bronze。
+ * 落地区不存在、窗口内没有 parquet 文件、schema 与契约不兼容时都明确失败，绝不生成空数据假装成功。
+ * 分区仍由 Iceberg 按 days(event_time) 路由，与上游文件目录解耦。</p>
  *
- * <p>order_id 里带业务日期、随机种子也按日期取，保证同一批落地数据在 --orders-per-day 不变时重跑
- * 得到相同的 ID 和数据。</p>
+ * <p>bronze 是 INSERT INTO 纯追加；同一批日期重投会在 bronze 里叠出重复行，去重交给 DWD 的 MERGE。
+ * 每行带 run_id（与 {@code ops.batch_runs.run_id} 同一个值），老仓库首次跑本作业会 ADD COLUMNS 补列，
+ * 并删掉无法归属批次的旧行（run_id 为空）。</p>
  *
- * <p>每行带 run_id（与 {@code ops.batch_runs.run_id} 同一个值），可据此判断数据是哪次任务导入的。
- * 老仓库首次跑本作业时会先 ADD COLUMNS 补列，并删掉无法归属批次的旧行（run_id 为空）。</p>
- *
- * 故意注入两类脏数据：
- * - 约 3% 的 PAID 单（约占总行数 2.7%）有"重复记录"（先 PAID 后 REFUNDED），
- *   交给 DWD 的 MERGE 收敛；
- * - 约 10% 记录 event_time 落在前一天（迟到数据），验证按事件时间分区而非按文件分区。
+ * <p>上游加列走兼容路径：schema 守卫确认契约列没缺没改类型后，额外列先 ADD COLUMNS（纯元数据），
+ * 当次 INSERT 就按「源 ∩ bronze」的显式列清单写入；已存在的额外列被改类型则直接拒绝。</p>
  */
 public class IngestJob implements LakeJob {
 
-    private static final String INSERT_BRONZE =
-            "INSERT INTO %s "
-            + "(order_id, user_id, merchant_id, category, amount, currency, status, "
-            + " event_time, ingest_time, source_file, run_id) "
-            + "SELECT order_id, user_id, merchant_id, category, amount, currency, status, "
-            + "       event_time, CURRENT_TIMESTAMP() AS ingest_time, INPUT_FILE_NAME() AS source_file, run_id "
-            + "FROM raw_orders";
     private static final String BRONZE_DAILY_STATS =
             "SELECT CAST(event_time AS DATE) AS dt, COUNT(*) AS cnt, COUNT(DISTINCT order_id) AS distinct_orders "
             + "FROM %s GROUP BY 1 ORDER BY 1";
     private static final String DELETE_LEGACY = "DELETE FROM %s WHERE run_id IS NULL";
-    /** ? 绑定业务日期，%s 是当天临时视图名；每天一个视图互不覆盖 */
-    private static final String BUILD_DAY_SQL =
-            "SELECT concat('ORD-', ?, '-', lpad(cast(id AS string), 7, '0')) AS order_id,"
-            + " concat('U', lpad(cast(cast(r_user * 5000 AS int) AS string), 5, '0')) AS user_id,"
-            + " concat('M', lpad(cast(cast(r_merchant * 20 AS int) AS string), 3, '0')) AS merchant_id,"
-            + " element_at(array('3C','FASHION','GROCERY','HOME','BEAUTY'), "
-            + "cast(r_category * 5 AS int) + 1) AS category,"
-            + " cast(round(10 + r_amount * 990, 2) AS decimal(12,2)) AS amount,"
-            + " 'CNY' AS currency,"
-            + " CASE WHEN r_status < 0.06 THEN 'REFUNDED' "
-            + "WHEN r_status < 0.10 THEN 'CANCELLED' ELSE 'PAID' END AS status,"
-            + " to_timestamp(concat(cast(date_sub(CAST(? AS DATE), "
-            + "CASE WHEN r_late < 0.10 THEN 1 ELSE 0 END) AS string), ' ', "
-            + "lpad(cast(cast(r_hour * 24 AS int) AS string), 2, '0'), ':00:00')) AS event_time,"
-            + " r_dup"
-            + " FROM %s";
+    private static final String DELETE_BACKFILL = "DELETE FROM %s WHERE run_id = '%s'";
+    private static final String DT_PREFIX = "dt=";
+    private static final String PARQUET_SUFFIX = ".parquet";
+    /** 并发加列的重试次数：多实例同时首次遇到同一新列时，后提交的 ALTER 会失败，重读一次即可 */
+    private static final int ADD_COLUMNS_ATTEMPTS = 2;
 
     @Override
     public String name() {
@@ -85,40 +73,194 @@ public class IngestJob implements LakeJob {
             SparkSession spark,
             PlatformConfig platformConfig,
             Args args) throws Exception {
+        String mode = IngestSourceGuard.mode(args, platformConfig);
+        String sourceUri = IngestSourceGuard.sourceUri(args, platformConfig);
+        String format = IngestSourceGuard.format(args, platformConfig);
+        IngestSourceGuard.validateFixture(mode, sourceUri,
+                IngestSourceGuard.allowFixture(args, platformConfig), platformConfig);
+
         int days = args.getInt("days", 7);
-        int perDay = args.getInt("orders-per-day", 2000);
+        if (days < 1) {
+            throw new IllegalArgumentException("--days 必须大于 0，当前值: " + days);
+        }
+        boolean backfill = args.flag("backfill");
+        LocalDate logicalDate = null;
+        if (backfill) {
+            String value = args.get("logical-date");
+            if (value == null || value.isBlank()) {
+                throw new IllegalArgumentException("回填必须提供 --logical-date YYYY-MM-DD");
+            }
+            try {
+                logicalDate = LocalDate.parse(value.trim());
+            } catch (RuntimeException e) {
+                throw new IllegalArgumentException("--logical-date 必须是 YYYY-MM-DD: " + value, e);
+            }
+        } else if (args.has("logical-date")) {
+            throw new IllegalArgumentException("--logical-date 只在回填模式（--backfill）下使用");
+        }
         String runId = RunIds.resolve(args);
-        Path rawRoot = Paths.get(platformConfig.get("platform.raw.dir", "data/raw"), "orders").toAbsolutePath();
-        Files.createDirectories(rawRoot);
-
-        System.out.println("[ingest] 落地目录: " + rawRoot);
+        System.out.println("[ingest] 模式=" + mode + " 格式=" + format + " 外部落地目录=" + sourceUri);
         System.out.println("[ingest] run_id=" + runId);
-        System.out.println("[ingest] 生成 " + days + " 天 x " + perDay + " 单的模拟落地文件");
-
-        List<String> generated = new ArrayList<>();
-        for (int offset = days - 1; offset >= 0; offset--) {
-            // Spark 会话固定 UTC（PlatformConfig 的 spark.sql.session.timeZone），业务日期也必须用 UTC，
-            // 否则非 UTC 机器在跨零点时会给 dt 打上本地日期，和 event_time / CURRENT_DATE 错位
-            LocalDate dt = LocalDate.now(ZoneOffset.UTC).minusDays(offset);
-            Dataset<Row> df = buildDay(spark, dt, perDay);
-            Path dir = rawRoot.resolve("dt=" + dt);
-            df.write().mode("overwrite").option("compression", "snappy").parquet(dir.toString());
-            generated.add(dir.toString());
-            System.out.printf("  dt=%s  行数=%d  -> %s%n", dt, df.count(), dir);
+        if (backfill) {
+            System.out.println("[ingest] 回填逻辑日=" + logicalDate + "（独立 run_id 命名空间，重复执行幂等）");
+        } else {
+            System.out.println("[ingest] 读取窗口: 最近 " + days + " 个 UTC 自然日（临时窗口，不是数据就绪水位线）");
         }
 
-        System.out.println("[ingest] 读取本次落地文件并写入 Iceberg（按 event_time 重新分区）");
-        TableRef bronze = TableRef.of(platformConfig, LakeTables.BRONZE_ORDERS);
-        prepareBronze(spark, platformConfig, bronze);
+        List<String> files = listParquetFiles(spark, sourceUri, backfill ? null : days, logicalDate);
         Dataset<Row> raw = spark.read().option("mergeSchema", "true")
-                .parquet(generated.toArray(new String[0]));
+                .parquet(files.toArray(new String[0]));
+        IngestSchemaGuard.validate(raw.schema());
+
+        System.out.println("[ingest] 窗口内文件 " + files.size() + " 个，写入 Iceberg bronze（按 event_time 重新分区）");
+        TableRef bronze = TableRef.of(platformConfig, LakeTables.BRONZE_ORDERS);
+        // 先做非破坏性的加列，再清理旧行；任何 schema 不兼容都在写数据之前失败
+        evolveBronzeSchema(spark, platformConfig, bronze, raw.schema());
+        prepareBronze(spark, platformConfig, bronze);
+        if (backfill) {
+            assertBackfillKeyMatchesDate(spark, bronze, runId, logicalDate);
+            long oldRows = spark.table(bronze.fqn()).filter("run_id = '" + runId + "'").count();
+            if (oldRows > 0) {
+                System.out.println("[ingest] 清理同一回填键的历史行 " + oldRows + " 行，避免重复叠数");
+                spark.sql(String.format(DELETE_BACKFILL, bronze.fqn(), runId.replace("'", "''")));
+            }
+        }
         raw.withColumn("run_id", functions.lit(runId)).createOrReplaceTempView("raw_orders");
 
         // 纯追加：重跑会把同一批日期再叠一份，幂等去重交给 DWD 的 MERGE
-        spark.sql(String.format(INSERT_BRONZE, bronze.fqn()));
+        spark.sql(insertBronzeSql(spark, platformConfig, bronze, raw.schema()));
 
         System.out.println("[ingest] bronze 总行数 = " + spark.table(bronze.fqn()).count());
         spark.sql(String.format(BRONZE_DAILY_STATS, bronze.fqn())).show(false);
+    }
+
+    /**
+     * 上游加列：bronze 已有的额外列只校验类型不变，新列走 V4 迁移 ADD COLUMNS（纯元数据变更）。
+     * 当次 INSERT 会按新的 bronze schema 重新拼列清单，不需要重跑一次。
+     *
+     * <p>多个实例同时首次遇到同一新列时，后提交的 ALTER 会失败；这里重读 schema，
+     * 只要另一个实例已经把列补齐（且类型兼容）就继续，不重复加列。</p>
+     */
+    private void evolveBronzeSchema(
+            SparkSession spark,
+            PlatformConfig platformConfig,
+            TableRef bronze,
+            StructType sourceSchema) {
+        if (!spark.catalog().tableExists(bronze.fqn())) {
+            return; // 表还没建：init 会按最新 DDL 建好，这里不越权
+        }
+        StructType bronzeSchema = spark.table(bronze.fqn()).schema();
+        IngestSchemaGuard.validateEvolution(bronzeSchema, sourceSchema);
+        List<String> additions = missingColumnDefinitions(bronzeSchema, sourceSchema);
+        if (additions.isEmpty()) {
+            return;
+        }
+        System.out.println("[ingest] 上游新增列，ADD COLUMNS 补进 bronze（纯元数据变更）: "
+                + String.join(", ", additions));
+        retryAddColumns(
+                additions,
+                definitions -> spark.sql(Migrations.addBronzeColumns(platformConfig, String.join(", ", definitions))),
+                () -> {
+                    spark.catalog().refreshTable(bronze.fqn());
+                    StructType latestSchema = spark.table(bronze.fqn()).schema();
+                    IngestSchemaGuard.validateEvolution(latestSchema, sourceSchema);
+                    return missingColumnDefinitions(latestSchema, sourceSchema);
+                });
+        spark.catalog().refreshTable(bronze.fqn());
+    }
+
+    /** 源里有、bronze 里没有的额外列，转成 ADD COLUMNS 需要的 {@code `col` TYPE} 片段。 */
+    private List<String> missingColumnDefinitions(
+            StructType bronzeSchema,
+            StructType sourceSchema) {
+        List<String> bronzeColumns = Arrays.asList(bronzeSchema.fieldNames());
+        Map<String, DataType> sourceTypes = new LinkedHashMap<>();
+        for (StructField field : sourceSchema.fields()) {
+            sourceTypes.put(field.name(), field.dataType());
+        }
+        List<String> definitions = new ArrayList<>();
+        for (String column : IngestSchemaGuard.extraColumns(sourceSchema)) {
+            if (!bronzeColumns.contains(column)) {
+                definitions.add(SqlTemplate.quoteIdentifier(column) + " " + sourceTypes.get(column).catalogString());
+            }
+        }
+        return definitions;
+    }
+
+    /**
+     * 并发加列的乐观重试：ADD COLUMNS 失败后重读 schema，目标列已齐全就视为成功。
+     *
+     * @param initialDefinitions 首次缺失的列定义（{@code `col` TYPE}）
+     * @param alterAction        执行 ADD COLUMNS，入参为本次要加的列定义
+     * @param missingDefinitions 重读 schema 后仍缺失的列定义（每次调用都刷新表元数据）
+     */
+    static void retryAddColumns(
+            List<String> initialDefinitions,
+            Consumer<List<String>> alterAction,
+            Supplier<List<String>> missingDefinitions) {
+        List<String> definitions = initialDefinitions;
+        if (definitions.isEmpty()) {
+            return;
+        }
+        RuntimeException lastError = null;
+        for (int attempt = 1; attempt <= ADD_COLUMNS_ATTEMPTS; attempt++) {
+            try {
+                alterAction.accept(definitions);
+                return;
+            } catch (RuntimeException alterError) {
+                lastError = alterError;
+                definitions = missingDefinitions.get();
+                if (definitions.isEmpty()) {
+                    System.out.println("[ingest] 另一实例已完成 ADD COLUMNS，跳过本次加列");
+                    return;
+                }
+                System.out.println("[ingest] ADD COLUMNS 失败，重读 schema 后仍缺 " + definitions.size()
+                        + " 列，准备重试: " + alterError.getMessage());
+            }
+        }
+        throw new IllegalStateException("ADD COLUMNS 重试后仍失败: " + definitions, lastError);
+    }
+
+    /**
+     * 按「源 schema ∩ bronze schema」拼显式列清单：上游新列加进 bronze 后当次就写入；
+     * 上游不再提供的 bronze 列不出现在 INSERT 里，Iceberg 读成 NULL。
+     */
+    private String insertBronzeSql(
+            SparkSession spark,
+            PlatformConfig platformConfig,
+            TableRef bronze,
+            StructType sourceSchema) {
+        StructType targetSchema = spark.catalog().tableExists(bronze.fqn())
+                ? spark.table(bronze.fqn()).schema() : null;
+        List<String> existingColumns = targetSchema == null
+                ? List.of() : Arrays.asList(targetSchema.fieldNames());
+        List<String> targetColumns = new ArrayList<>();
+        List<String> sourceExpressions = new ArrayList<>();
+        for (StructField field : sourceSchema.fields()) {
+            if (IngestSchemaGuard.isGeneratedColumn(field.name())) {
+                continue; // 入湖时生成，忽略上游同名列，避免污染溯源
+            }
+            if (!existingColumns.isEmpty() && !existingColumns.contains(field.name())) {
+                continue;
+            }
+            targetColumns.add(SqlTemplate.quoteIdentifier(field.name()));
+            sourceExpressions.add(SqlTemplate.quoteIdentifier(field.name()));
+        }
+        for (String generated : IngestSchemaGuard.generatedColumns()) {
+            targetColumns.add(SqlTemplate.quoteIdentifier(generated));
+            sourceExpressions.add(generatedExpression(generated));
+        }
+        return IngestSql.insertBronze(platformConfig, targetColumns, sourceExpressions);
+    }
+
+    /** 入湖生成列的取值来源；新增生成列必须在这里补齐，否则直接失败而不是悄悄写错。 */
+    private String generatedExpression(String column) {
+        return switch (column) {
+            case "ingest_time" -> "CURRENT_TIMESTAMP()";
+            case "source_file" -> "INPUT_FILE_NAME()";
+            case "run_id" -> "run_id";
+            default -> throw new IllegalStateException("未定义的入湖生成列: " + column);
+        };
     }
 
     /**
@@ -134,7 +276,11 @@ public class IngestJob implements LakeJob {
         }
         if (!Arrays.asList(spark.table(bronze.fqn()).columns()).contains("run_id")) {
             System.out.println("[ingest] 旧表结构缺少 run_id，ADD COLUMNS 补列（仅元数据变更）");
-            spark.sql(Migrations.addBronzeRunId(platformConfig));
+            retryAddColumns(
+                    List.of("run_id STRING"),
+                    definitions -> spark.sql(Migrations.addBronzeRunId(platformConfig)),
+                    () -> hasRunIdColumn(spark, bronze) ? List.of() : List.of("run_id STRING"));
+            spark.catalog().refreshTable(bronze.fqn());
         }
         long legacy = spark.table(bronze.fqn()).filter("run_id IS NULL").count();
         if (legacy > 0) {
@@ -143,40 +289,102 @@ public class IngestJob implements LakeJob {
         }
     }
 
-    /** 生成单天落地数据（含重复与迟到记录）；同一天重跑必须得到同一份数据 */
-    private Dataset<Row> buildDay(
+    /**
+     * 回填键与逻辑日绑定：同一把 key 只能对应一个 dt。
+     *
+     * <p>回填行带生成列 {@code source_file}，里面是本次读取的落地文件路径（含 {@code dt=YYYY-MM-DD} 段）。
+     * 删除同键行之前先核对它：若历史同键行来自别的逻辑日，直接拒绝，避免「换日期复用 key」
+     * 把上一次回填的数据静默删掉。没有历史行（首次回填，或上次失败在写入前）则无从冲突。</p>
+     */
+    private void assertBackfillKeyMatchesDate(
             SparkSession spark,
-            LocalDate dt,
-            int rows) {
-        // 种子按业务日期取，保证不同天分布不同、同一天（哪怕隔天重跑）可复现
-        int seed = 100 + (int) (Math.floorMod(dt.toEpochDay(), 100_000L) * 10);
-        Dataset<Row> base = spark.range(rows).selectExpr(
-                "id",
-                "rand(" + seed + ") AS r_user",
-                "rand(" + (seed + 1) + ") AS r_merchant",
-                "rand(" + (seed + 2) + ") AS r_category",
-                "rand(" + (seed + 3) + ") AS r_amount",
-                "rand(" + (seed + 4) + ") AS r_status",
-                "rand(" + (seed + 5) + ") AS r_late",
-                "rand(" + (seed + 6) + ") AS r_hour",
-                "rand(" + (seed + 7) + ") AS r_dup");
+            TableRef bronze,
+            String runId,
+            LocalDate logicalDate) {
+        List<String> sourceFiles = new ArrayList<>();
+        for (Row row : spark.table(bronze.fqn())
+                .filter(functions.col("run_id").equalTo(runId))
+                .select("source_file")
+                .distinct()
+                .collectAsList()) {
+            String sourceFile = row.getString(0);
+            if (sourceFile != null && !sourceFile.isBlank()) {
+                sourceFiles.add(sourceFile);
+            }
+        }
+        String expectedSegment = "/" + DT_PREFIX + logicalDate + "/";
+        for (String sourceFile : sourceFiles) {
+            if (!sourceFile.contains(expectedSegment)) {
+                throw new IllegalStateException("回填键 " + runId + " 已绑定其他逻辑日（来源文件: "
+                        + sourceFile + "），与本次 --logical-date=" + logicalDate
+                        + " 不一致；换日期请换 --backfill-key，避免删掉上一次回填的数据");
+            }
+        }
+    }
 
-        // 值走 ? 绑定：selectExpr 没有带参重载，先把 base 挂成按日期命名的临时视图，
-        // 再用 spark.sql(sql, args) 绑 dt；每天一个视图互不覆盖（下游 Dataset 是懒执行的）。
-        String view = "ingest_base_" + dt.toString().replace("-", "");
-        base.createOrReplaceTempView(view);
+    /** 重读表元数据后判断 run_id 是否已存在（并发实例可能刚补上）。 */
+    private boolean hasRunIdColumn(
+            SparkSession spark,
+            TableRef bronze) {
+        spark.catalog().refreshTable(bronze.fqn());
+        return Arrays.asList(spark.table(bronze.fqn()).columns()).contains("run_id");
+    }
 
-        // 10% 的记录 event_time 落在前一天（迟到数据）
-        Dataset<Row> clean = spark.sql(String.format(BUILD_DAY_SQL, view),
-                new Object[]{dt.toString(), dt.toString()});
+    /**
+     * 列出窗口内每个 dt 目录下的 parquet 文件；根目录缺失或窗口内无文件都直接失败。
+     * 用 Hadoop FileSystem 而不是 java.nio，才能同时支持 file:// 与 s3a:// 落地区。
+     */
+    private List<String> listParquetFiles(
+            SparkSession spark,
+            String sourceUri,
+            Integer days,
+            LocalDate logicalDate) throws IOException {
+        Path root = new Path(hadoopUri(sourceUri));
+        FileSystem fileSystem = root.getFileSystem(spark.sparkContext().hadoopConfiguration());
+        if (!fileSystem.exists(root) || !fileSystem.getFileStatus(root).isDirectory()) {
+            throw new IllegalStateException("外部落地目录不存在或不是目录: " + sourceUri);
+        }
 
-        // 约 3% 的 PAID 单再造一条 2 小时后的 REFUNDED 记录，制造重复
-        Dataset<Row> refunded = clean
-                .where("r_dup < 0.03 AND status = 'PAID'")
-                .drop("r_dup")
-                .withColumn("status", functions.lit("REFUNDED"))
-                .withColumn("event_time", functions.expr("event_time + INTERVAL 2 HOURS"));
+        List<String> expected = new ArrayList<>();
+        if (logicalDate != null) {
+            expected.add(DT_PREFIX + logicalDate);
+        } else {
+            LocalDate today = LocalDate.now(ZoneOffset.UTC);
+            for (int offset = days - 1; offset >= 0; offset--) {
+                expected.add(DT_PREFIX + today.minusDays(offset));
+            }
+        }
+        List<String> files = new ArrayList<>();
+        for (String directoryName : expected) {
+            Path directory = new Path(root, directoryName);
+            if (!fileSystem.exists(directory)) {
+                System.out.println("[ingest] 窗口内缺少落地分区 " + directoryName + "（跳过，不生成空数据）");
+                continue;
+            }
+            if (!fileSystem.getFileStatus(directory).isDirectory()) {
+                throw new IllegalStateException("落地分区不是目录: " + directory);
+            }
+            RemoteIterator<LocatedFileStatus> iterator = fileSystem.listFiles(directory, true);
+            while (iterator.hasNext()) {
+                FileStatus status = iterator.next();
+                String fileName = status.getPath().getName();
+                if (status.isFile() && fileName.endsWith(PARQUET_SUFFIX) && !fileName.startsWith("_")) {
+                    files.add(status.getPath().toString());
+                }
+            }
+        }
+        if (files.isEmpty()) {
+            throw new IllegalStateException("外部落地目录在本次窗口内没有 parquet 文件: " + sourceUri);
+        }
+        Collections.sort(files);
+        return files;
+    }
 
-        return clean.drop("r_dup").unionByName(refunded);
+    /** 相对本地路径按当前工作目录解析成绝对 file:// URI；s3a:// 等原样交给 Hadoop */
+    private String hadoopUri(String sourceUri) {
+        if (sourceUri.contains("://")) {
+            return sourceUri;
+        }
+        return java.nio.file.Paths.get(sourceUri).toAbsolutePath().normalize().toUri().toString();
     }
 }

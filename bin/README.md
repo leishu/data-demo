@@ -6,7 +6,7 @@ AI 助手改代码后需要重跑的命令见 [AGENTS.md「修改前的校验思
 | 脚本 | 作用 | 典型用法 |
 |---|---|---|
 | `build.sh` | 全量构建（含测试）+ 预生成批处理/即席查询运行时 classpath | `bin/build.sh`；只构建一个模块 `bin/build.sh -pl spark-batch -am` |
-| `dev-batch.sh` | 一键批作业（`java -cp`，依赖 build.sh 已生成 classpath） | `bin/dev-batch.sh --job all`；`--job all --evolve`（加 schema 演进）；`--job verify-sql --sql-file sql/adhoc/01_daily_revenue.sql` |
+| `dev-batch.sh` | 一键批作业（`java -cp`，依赖 build.sh 已生成 classpath） | 本地夹具：`bin/dev-batch.sh --job fixture-source --conf conf/platform.fixture.properties` + `bin/dev-batch.sh --job all --conf conf/platform.fixture.properties`；真实源：`--job all --ingest-source s3a://lake/landing/orders` |
 | `lake-service.sh` | 服务层打包/启动（JDK 21，默认 8088） | `bin/lake-service.sh build && bin/lake-service.sh start` |
 | `smoke.sh` | 端到端冒烟（健康/鉴权/配置/查询/SSE/指标……） | `bin/smoke.sh` |
 | `stack.sh` | 全栈模式（Docker infra + Trino + 服务容器） | `bin/stack.sh up` / `up --monitoring` / `smoke` / `batch --job all` / `down` |
@@ -28,7 +28,7 @@ AI 助手改代码后需要重跑的命令见 [AGENTS.md「修改前的校验思
 |---|---|
 | 改了 Java 规则/工具 | `mvn -pl <模块> test`；改 `platform-common` 顺带 `bin/dev-batch.sh --job all` 再跑一轮 |
 | 运行报 `NoClassDefFoundError` | 先跑 `bin/build.sh` 确认 classpath 已生成 |
-| 跑批报错/卡 | `bin/dev-batch.sh --job all` 逐 job 归位：`init → ingest → transform → quality → maintain → show` |
+| 跑批报错/卡 | `bin/dev-batch.sh --job all --conf conf/platform.fixture.properties` 逐 job 归位：`init → ingest → transform → quality → maintain → show`；先看 `ingest` 的外部落地目录与 schema 契约 |
 | 想看三层表/数据 | `bin/dev-batch.sh --job show`（同时打印四张 `ops` 元数据表行数）；`bin/trino-query.sh --list` 查表清单 |
 | 语义层/审计异常 | `curl -u operator:operator http://localhost:8088/api/config` |
 | 怀疑查询被拒 | `curl -u viewer:viewer -H 'Content-Type: application/json' -d '{"sql":"update t set x=1"}' http://localhost:8088/api/query` 应报只读拦截；注意 `bin/trino-query.sh` 直连 Trino，不经过 SqlGuard |
