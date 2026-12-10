@@ -32,7 +32,7 @@ spark-batch/
 
 ## 2. 工作流
 
-- 改作业代码 → `mvn -pl spark-batch -am test`；然后 `bin/dev-batch.sh --job <job>` 验实际行为
+- 改作业代码 → `bin/test.sh -pl spark-batch`（自动补 `-am`）；然后 `bin/dev-batch.sh --job <job>` 验实际行为
 - 改 `LakeTables` / `TransformSql`（platform-common）→ 重跑 `bin/dev-batch.sh --job all`（真实建表/MERGE/加列）
 - 改 SQL 方言/`@trino-only` → `bin/dev-batch.sh --job verify-sql --sql-file sql/adhoc/<script>.sql` 用 Spark 校验
 

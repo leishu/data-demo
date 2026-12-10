@@ -6,14 +6,18 @@
 
 | 改了什么 | 跑哪条 |
 |---|---|
-| platform-common 代码/DDL/SQL | `mvn -pl platform-common test`，并重跑 `bin/dev-batch.sh --job all` 确认三层表仍可建 |
-| lake-service 状态库 DDL | `bin/build.sh -pl lake-service -am`（JDK 21，含 `StateDbDdlTest`）+ `bin/smoke.sh` |
-| spark-batch 作业/SQL 逻辑 | `mvn -pl spark-batch -am test`；`bin/dev-batch.sh --job <job>` 验实际行为 |
-| lake-service 接口/配额/审计 | `mvn -pl lake-service package`（JDK 21）+ `bin/smoke.sh`（宿主机全量；容器模式 `SMOKE_BATCH=0`，项数以脚本输出为准） |
-| 语义层（口径/维度/渲染） | `mvn -pl platform-common test` + 重跑 `bin/dev-batch.sh --job all --evolve` |
+| platform-common 代码/DDL/SQL | `bin/test.sh -pl platform-common`，并重跑 `bin/dev-batch.sh --job all` 确认三层表仍可建 |
+| lake-service 状态库 DDL | `bin/test.sh -pl lake-service`（JDK 21，含 `StateDbDdlTest`）+ `bin/smoke.sh` |
+| spark-batch 作业/SQL 逻辑 | `bin/test.sh -pl spark-batch`；`bin/dev-batch.sh --job <job>` 验实际行为 |
+| lake-service 接口/配额/审计 | `bin/test.sh -pl lake-service`（JDK 21）+ `bin/smoke.sh`（宿主机全量；容器模式 `SMOKE_BATCH=0`，项数以脚本输出为准）；要产物用 `bin/build.sh -pl lake-service -am` |
+| 语义层（口径/维度/渲染） | `bin/test.sh -pl platform-common` + 重跑 `bin/dev-batch.sh --job all --evolve` |
 | lake-ui 控制台页面 | `npm --prefix lake-ui run build`（前端编译基线） |
 | bin/ 脚本本身 | 跑一遍对应脚本，见 [bin/README.md](bin/README.md) 的 AI 排查表 |
-| 新增/修改类名、变量名 | `mvn -B -ntp validate`（Checkstyle 命名门禁）+ `mvn -pl lake-service test`（ArchUnit）；规则见 [docs/NAMING.md](docs/NAMING.md) |
+| 新增/修改类名、变量名 | `mvn -B -ntp validate`（Checkstyle 命名门禁）+ `bin/test.sh -pl lake-service`（ArchUnit）；规则见 [docs/NAMING.md](docs/NAMING.md) |
+
+`bin/test.sh` 只要看到 `-pl` 就自动补 `-am`：少了它，上游模块会从 `~/.m2` 取旧快照，
+表现为「找不到新增的类/方法」，更糟的是编译通过却跑着上一次 install 的行为。手工敲
+`mvn -pl <模块> -am test` 也等价，但别漏 `-am`。
 
 完整引擎基线：`bin/build.sh`（全 reactor + 全测试，JDK 21）。
 

@@ -506,8 +506,8 @@ lake.batch.state.stale-cycles=3
 
 ```bash
 mvn -B -ntp validate
-mvn -pl platform-common test
-mvn -pl lake-service -am package            # JDK 21
+bin/test.sh -pl platform-common
+bin/test.sh -pl lake-service                # JDK 21；自动补 -am，不吃 ~/.m2 的旧快照
 bin/build.sh
 bin/dev-batch.sh --job all --conf conf/platform.fixture.properties
 bin/smoke.sh

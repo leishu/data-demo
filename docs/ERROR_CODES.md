@@ -1,7 +1,7 @@
 # 对外错误码
 
 > 本文件由 `lake-service/src/main/java/com/demo/lake/server/exception/ErrorCode.java` 生成，不要手工编辑。
-> 重新生成（仓库根目录）：`ERROR_CODES_GENERATE=true mvn -pl lake-service test -Dtest=ErrorCodeDocsTest`。
+> 重新生成（仓库根目录）：`ERROR_CODES_GENERATE=true bin/test.sh -pl lake-service -Dtest=ErrorCodeDocsTest`。
 > CI 会比对枚举与本文，不一致即失败。
 
 ## 契约

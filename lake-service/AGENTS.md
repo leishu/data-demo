@@ -53,8 +53,9 @@ lake-service/src/main/resources/static/entry.js     # 落地页跳转脚本：CS
 
 ## 2. 工作流
 
-- 改接口/配额/审计/批作业编排 → `mvn -pl lake-service -am package`（JDK 21）+ `bin/smoke.sh`；**带 `-am`**，否则用的是 `~/.m2` 里的旧 `platform-common` 快照
-- 只动 `platform-common` → `mvn -pl platform-common test`，然后 `mvn -pl lake-service -am package`
+- 改接口/配额/审计/批作业编排 → `bin/test.sh -pl lake-service`（JDK 21）+ `bin/smoke.sh`；要产物用 `bin/build.sh -pl lake-service -am`
+- 只动 `platform-common` → `bin/test.sh -pl platform-common`，然后 `bin/test.sh -pl lake-service`
+- **单模块跑测试一律带 `-am`**（`bin/test.sh` 自动补）：少了它用的是 `~/.m2` 里的旧 `platform-common` 快照，表现为「找不到新增类/方法」或跑着旧行为
 - 服务行为验收用 `bin/smoke.sh`（健康/鉴权/安全响应头/配置回显/查询/SSE/语义层/审计/配额/指标，项数以脚本输出为准）
 
 ## 3. 本模块约定（重点项）

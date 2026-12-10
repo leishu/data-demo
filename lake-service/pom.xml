@@ -122,7 +122,7 @@
               <rules>
                 <requireJavaVersion>
                   <version>[21,)</version>
-                  <message>lake-service 需要 JDK 21：用 bin/build.sh 构建，或 export JAVA21_HOME 后 mvn -pl lake-service</message>
+                  <message>lake-service 需要 JDK 21：用 bin/build.sh 构建，或 export JAVA21_HOME 后 mvn -pl lake-service -am</message>
                 </requireJavaVersion>
               </rules>
             </configuration>

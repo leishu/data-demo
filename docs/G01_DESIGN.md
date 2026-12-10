@@ -368,9 +368,9 @@ detail = total=..., distinct=..., duplicate_rows=...
 ```bash
 # 门禁与单测
 mvn -B -ntp validate
-mvn -pl platform-common test
-mvn -pl spark-batch -am test              # JDK 17+ 可
-mvn -pl lake-service package              # 必须 JDK 21
+bin/test.sh -pl platform-common
+bin/test.sh -pl spark-batch               # JDK 17+ 可
+bin/test.sh -pl lake-service              # 必须 JDK 21；自动补 -am
 
 # 真实建表链路（本地）
 bin/build.sh

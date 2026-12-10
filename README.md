@@ -114,6 +114,10 @@ bin/infra.sh up monitoring     # Prometheus http://localhost:9090 / Grafana http
 > `bin/build.sh` 只收到 `-DskipTests` / `-pl ...` 这类参数时会自动补 `install`，不用手写生命周期目标。
 > 只动批处理时 `mvn -pl spark-batch -am package` 用 JDK 17+ 也能构建；只有 `lake-service`
 > 要求 JDK 21（模块内已挂 enforcer，版本不对会直接给出提示而不是 javac 的晦涩报错）。
+>
+> **单模块跑测试用 `bin/test.sh`**（`bin/test.sh -pl lake-service`）：它会自动补 `-am`，
+> 否则上游 `platform-common` 会从 `~/.m2` 取旧快照——轻则「找不到新增类」，重则编译通过但跑的是
+> 上一次 install 的行为。手工敲 `mvn -pl <模块> -am test` 也行，别漏 `-am`。
 
 本地模式用 **Hadoop catalog**：元数据就是 `warehouse/lake/*/metadata/*.metadata.json`，
 数据是 Parquet。`data/fixtures/orders/dt=*/` 是**显式契约夹具**（测试替身，不是生产数据），

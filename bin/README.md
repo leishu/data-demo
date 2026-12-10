@@ -6,6 +6,7 @@ AI 助手改代码后需要重跑的命令见 [AGENTS.md「修改前的校验思
 | 脚本 | 作用 | 典型用法 |
 |---|---|---|
 | `build.sh` | 全量构建（含测试）+ 预生成批处理/即席查询运行时 classpath | `bin/build.sh`；只构建一个模块 `bin/build.sh -pl spark-batch -am` |
+| `test.sh` | 单模块跑测试（**自动补 `-am`**，`-Dtest=<类>` 时再补 `-Dsurefire.failIfNoSpecifiedTests=false`） | `bin/test.sh -pl platform-common`；`bin/test.sh -pl lake-service -Dtest=BatchJobServiceTest` |
 | `dev-batch.sh` | 一键批作业（`java -cp`，依赖 build.sh 已生成 classpath） | 本地夹具：`bin/dev-batch.sh --job fixture-source --conf conf/platform.fixture.properties` + `bin/dev-batch.sh --job all --conf conf/platform.fixture.properties`；真实源：`--job all --ingest-source s3a://lake/landing/orders` |
 | `lake-service.sh` | 服务层打包/启动（JDK 21，默认 8088） | `bin/lake-service.sh build && bin/lake-service.sh start` |
 | `smoke.sh` | 端到端冒烟（健康/鉴权/配置/查询/SSE/指标……） | `bin/smoke.sh` |
@@ -26,7 +27,8 @@ AI 助手改代码后需要重跑的命令见 [AGENTS.md「修改前的校验思
 
 | 现象/改动 | 应对命令 |
 |---|---|
-| 改了 Java 规则/工具 | `mvn -pl <模块> test`；改 `platform-common` 顺带 `bin/dev-batch.sh --job all` 再跑一轮 |
+| 改了 Java 规则/工具 | `bin/test.sh -pl <模块>`（自动补 `-am`，不吃 `~/.m2` 里的旧快照）；改 `platform-common` 顺带 `bin/dev-batch.sh --job all` 再跑一轮 |
+| 单模块测试报「找不到新增的类/方法」 | 八成是漏了 `-am`：用 `bin/test.sh -pl <模块>` 重跑；手工敲则 `mvn -pl <模块> -am test` |
 | 运行报 `NoClassDefFoundError` | 先跑 `bin/build.sh` 确认 classpath 已生成 |
 | 跑批报错/卡 | `bin/dev-batch.sh --job all --conf conf/platform.fixture.properties` 逐 job 归位：`init → ingest → transform → quality → maintain → show`；先看 `ingest` 的外部落地目录与 schema 契约 |
 | 想看三层表/数据 | `bin/dev-batch.sh --job show`（同时打印四张 `ops` 元数据表行数）；`bin/trino-query.sh --list` 查表清单 |

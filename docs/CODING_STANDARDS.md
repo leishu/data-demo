@@ -124,9 +124,10 @@ store.append("parallel-1", IntStream.range(0, 100).mapToObj(i -> "a" + i).toList
 
 引用 [AGENTS.md「修改前的校验思路」表](../AGENTS.md#6-修改前的校验思路最小可粘性)，改哪个模块跑哪条；最低要求：
 
-- 改 `platform-common` → `mvn -pl platform-common test`，且跑一轮 `bin/dev-batch.sh --job all --conf conf/platform.fixture.properties`（先跑 `fixture-source`）确认三层表仍可建。
-- 改 `spark-batch` → `mvn -pl spark-batch -am test`。
-- 改 `lake-service` → `mvn -pl lake-service package`（JDK 21）+ `bin/smoke.sh`。
+- 改 `platform-common` → `bin/test.sh -pl platform-common`，且跑一轮 `bin/dev-batch.sh --job all --conf conf/platform.fixture.properties`（先跑 `fixture-source`）确认三层表仍可建。
+- 改 `spark-batch` → `bin/test.sh -pl spark-batch`。
+- 改 `lake-service` → `bin/test.sh -pl lake-service`（JDK 21）+ `bin/smoke.sh`；要产物用 `bin/build.sh -pl lake-service -am`。
+- **单模块跑测试一律带 `-am`**：少了它，上游模块会从 `~/.m2` 取旧快照，编译报「找不到新增类」或更隐蔽地跑旧行为。`bin/test.sh` 会自动补。
 - 改 SQL 口径（语义层/`TransformSql`）→ 重跑 `bin/dev-batch.sh --job all --evolve --conf conf/platform.fixture.properties` 并确认 gold/silver 结果。
 
 ## 11. AI 协作纪律（AI 助手改代码时按此做）

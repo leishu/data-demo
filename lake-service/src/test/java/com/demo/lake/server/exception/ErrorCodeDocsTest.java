@@ -13,7 +13,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * docs/ERROR_CODES.md 由枚举生成，CI 比对不一致即失败。
  *
  * <p>新增/修改 code 后先在仓库根目录跑
- * {@code ERROR_CODES_GENERATE=true mvn -pl lake-service test -Dtest=ErrorCodeDocsTest}
+ * {@code ERROR_CODES_GENERATE=true bin/test.sh -pl lake-service -Dtest=ErrorCodeDocsTest}
  * 重新生成文档，再正常跑一次测试确认一致。</p>
  */
 class ErrorCodeDocsTest {
@@ -39,7 +39,7 @@ class ErrorCodeDocsTest {
         out.append("> 本文件由 `lake-service/src/main/java/com/demo/lake/server/exception/ErrorCode.java` 生成，"
                 + "不要手工编辑。\n");
         out.append("> 重新生成（仓库根目录）："
-                + "`ERROR_CODES_GENERATE=true mvn -pl lake-service test -Dtest=ErrorCodeDocsTest`。\n");
+                + "`ERROR_CODES_GENERATE=true bin/test.sh -pl lake-service -Dtest=ErrorCodeDocsTest`。\n");
         out.append("> CI 会比对枚举与本文，不一致即失败。\n\n");
         out.append("## 契约\n\n");
         out.append("- `code` 是契约：发布后只增不改不删；调用方只按它分支，不匹配中文文案。\n");

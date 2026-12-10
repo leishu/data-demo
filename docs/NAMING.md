@@ -112,7 +112,7 @@ Controller 里就地声明的 record 也按角色固定后缀，不再另造 `*D
 | 检查 | 管什么 | 什么时候跑 |
 |---|---|---|
 | Checkstyle（只开 naming 模块） | 类名/方法名/字段名/参数/局部变量的格式、缩写黑名单、连续大写 | `mvn validate`（`verify` 会带），失败即停 |
-| ArchUnit `NamingArchitectureTest` | `@Service → *Service`、`@RestController → *Controller`、禁用含糊后缀 | `mvn -pl lake-service test` |
+| ArchUnit `NamingArchitectureTest` | `@Service → *Service`、`@RestController → *Controller`、禁用含糊后缀 | `bin/test.sh -pl lake-service`（自动补 `-am`） |
 | `docs/NAMING.md` + AGENTS.md §4.1 | 上面管不到的语义（比如 Map 键名、布尔语义） | 人/AI 自检 + review |
 
 Checkstyle 同时扫 `src/main/java` 和 `src/test/java`。测试源码里中文方法名、`@ArchTest` 小驼峰常量、以及中文方法名里的 `SQL` 缩写走 `naming-suppressions.xml` 的测试专用豁免；其余命名规则对测试一视同仁。

@@ -88,13 +88,25 @@ bin/lake-service.sh build && bin/lake-service.sh start   # http://localhost:8088
 bin/smoke.sh
 ```
 
-单独构建/测试：
+单独构建/测试（**单模块跑测试一律带 `-am`**，理由见下）：
 
 ```bash
-mvn -pl platform-common test            # 单测最快（platform-common 的全部单测都在这里）
-mvn -pl spark-batch -am package         # 只动批处理，用 JDK 17+ 也能
-mvn -pl lake-service package            # 必须 JDK 21（模块内已挂 enforcer）
+bin/test.sh -pl platform-common           # 单测最快（platform-common 的全部单测都在这里）
+bin/test.sh -pl spark-batch               # 只动批处理，用 JDK 17+ 也能
+bin/test.sh -pl lake-service              # 必须 JDK 21（模块内已挂 enforcer）
+bin/test.sh -pl lake-service -Dtest=BatchJobServiceTest   # 只跑一个类
+
+mvn -pl platform-common -am test          # 不经脚本时的等价写法（自己保证 -am）
+mvn -pl spark-batch -am package
+mvn -pl lake-service -am package          # 必须 JDK 21
 ```
+
+> **为什么必须 `-am`**：`mvn -pl lake-service test` 会把 `platform-common` 解析成 `~/.m2` 里的
+> **旧快照**。轻则编译期「找不到新增的类/方法」，重则编译通过、跑的是上一次 install 的行为——
+> 报 `NoClassDefFoundError: RunSemantics` 这种看起来像代码 bug、其实是构建缓存的错。
+> `-am` 让上游模块在同一次 reactor 里现编，`target/classes` 直接进 classpath，
+> 不用每次先 `mvn install`。`bin/test.sh` 已经把这个补上，且 `-Dtest` 时会顺带补
+> `-Dsurefire.failIfNoSpecifiedTests=false`（否则上游模块「没匹配到」直接判失败）。
 
 ## 4. 代码与测试约定（观察到的，建议约束）
 
@@ -108,7 +120,7 @@ mvn -pl lake-service package            # 必须 JDK 21（模块内已挂 enforc
 
 ### 4.1 命名硬规则（AI 写任何类/变量前先对照）
 
-完整决策树、后缀表、黑名单和正反例见 [docs/NAMING.md](docs/NAMING.md)；格式约定（方法签名换行、一行一语句、复杂参数分行）见 [docs/CODING_STANDARDS.md](docs/CODING_STANDARDS.md)「方法签名格式」「一行一条语句」「方法调用的复杂参数」；机器门禁在 `mvn validate`（Checkstyle：命名 + 格式）和 `mvn -pl lake-service test`（ArchUnit）里。以下 8 条是必须记住的部分：
+完整决策树、后缀表、黑名单和正反例见 [docs/NAMING.md](docs/NAMING.md)；格式约定（方法签名换行、一行一语句、复杂参数分行）见 [docs/CODING_STANDARDS.md](docs/CODING_STANDARDS.md)「方法签名格式」「一行一条语句」「方法调用的复杂参数」；机器门禁在 `mvn validate`（Checkstyle：命名 + 格式）和 `bin/test.sh -pl lake-service`（ArchUnit）里。以下 8 条是必须记住的部分：
 
 1. **新类型必须落到角色后缀表里的一个角色**（`Job/Service/Store/Catalog/Registry/View/Controller/Executor/Dispatcher/Watcher/Cursor/Writer/Metrics` 等）；表里没有 → 先在 PR 里提案，不许发明后缀（尤其禁用 `Manager/Helper/Util/Impl`）。
 2. **字段/参数/局部变量禁用缩写黑名单**：`cfg / props / queries / svc / serv / mgr / repo / tmp / res / req / resp / val / obj / str / num / rv / cp / at`。先照抄同类范本：`LineageService`、`JdbcLogStore`、`QueryController`、`TransformJob`、`JobView`。
@@ -135,12 +147,12 @@ mvn -pl lake-service package            # 必须 JDK 21（模块内已挂 enforc
 
 | 改了什么 | 跑哪条 |
 |---|---|
-| platform-common 代码 | `mvn -pl platform-common test` |
+| platform-common 代码 | `bin/test.sh -pl platform-common` |
 | platform-common DDL/SQL | 重跑 `bin/dev-batch.sh --job fixture-source --conf conf/platform.fixture.properties` + `bin/dev-batch.sh --job all --conf conf/platform.fixture.properties`（集成测试也覆盖真实建表） |
-| spark-batch 作业逻辑 | `mvn -pl spark-batch -am test` + `bin/dev-batch.sh --job <job>` |
-| lake-service 行为 | `mvn -pl lake-service package`（JDK 21）+ `bin/smoke.sh` |
+| spark-batch 作业逻辑 | `bin/test.sh -pl spark-batch` + `bin/dev-batch.sh --job <job>` |
+| lake-service 行为 | `bin/test.sh -pl lake-service`（JDK 21）+ `bin/smoke.sh`；要打产物用 `bin/build.sh -pl lake-service -am` |
 | lake-ui 页面 | `npm --prefix lake-ui run build`；本地联调用 `npm --prefix lake-ui run dev`（5173，/api 代理 8088）或 `npm --prefix lake-ui run mock`（无后端时 4173） |
-| 新增/改名类或变量 | `mvn -B -ntp validate`（Checkstyle 命名门禁）+ `mvn -pl lake-service test`（ArchUnit）；规则见 [docs/NAMING.md](docs/NAMING.md) |
+| 新增/改名类或变量 | `mvn -B -ntp validate`（Checkstyle 命名门禁）+ `bin/test.sh -pl lake-service`（ArchUnit）；规则见 [docs/NAMING.md](docs/NAMING.md) |
 
 ## 7. 相关文档指针（已存在）
 
