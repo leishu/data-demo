@@ -7,6 +7,7 @@ import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class LakeJobsTest {
@@ -55,5 +56,34 @@ class LakeJobsTest {
 
         JobMeta init = LakeJobs.visible(List.of(LakeJobs.INIT)).get(0);
         assertEquals(JobMeta.PIPELINE, init.group());
+    }
+
+    /** 次数由作业能力决定：只读/审计/DDL 一天可以多次，写业务表的一天一次 */
+    @Test
+    void 运行语义按作业能力声明() {
+        assertEquals(RunSemantics.READ_ONLY, LakeJobs.semanticsOf(LakeJobs.SHOW));
+        assertEquals(RunSemantics.READ_ONLY, LakeJobs.semanticsOf(LakeJobs.VERIFY_SQL));
+        assertEquals(RunSemantics.AUDIT_WRITE, LakeJobs.semanticsOf(LakeJobs.QUALITY));
+        assertEquals(RunSemantics.AUDIT_WRITE, LakeJobs.semanticsOf(LakeJobs.READINESS));
+        assertEquals(RunSemantics.DDL_IDEMPOTENT, LakeJobs.semanticsOf(LakeJobs.INIT));
+        for (String writeJob : List.of(LakeJobs.INGEST, LakeJobs.TRANSFORM, LakeJobs.EVOLVE,
+                LakeJobs.MAINTAIN, LakeJobs.RETENTION, LakeJobs.ALL)) {
+            assertEquals(RunSemantics.WRITE_BUSINESS, LakeJobs.semanticsOf(writeJob),
+                    writeJob + " 会改业务表，不能按可重跑处理");
+        }
+    }
+
+    /** 未登记/白名单外的作业名按最严处理：多给一次重跑，比误放开写入轻 */
+    @Test
+    void 未登记的作业按业务写入兜底() {
+        assertEquals(RunSemantics.WRITE_BUSINESS, LakeJobs.semanticsOf("drop-everything"));
+        assertEquals(RunSemantics.WRITE_BUSINESS, LakeJobs.semanticsOf(null));
+    }
+
+    @Test
+    void 每个作业都声明了运行语义() {
+        for (JobMeta meta : LakeJobs.METAS) {
+            assertNotNull(meta.semantics(), meta.name() + " 缺运行语义");
+        }
     }
 }

@@ -14,7 +14,7 @@ AI 助手改代码后需要重跑的命令见 [AGENTS.md「修改前的校验思
 | `trino-query.sh` | 即席查询 CLI（`${var}` 占位符由 platform-common 替换） | `bin/trino-query.sh --list`；`--sql "select ..." --stats`；`--sql-file ... --params snapshot_id=123` |
 | `init-views.sh` | 在 Trino 侧建/刷新脱敏视图（模板来自 platform-common） | `bin/init-views.sh --print-only`；`bin/init-views.sh --user etl`（security profile 需有 OWNERSHIP 的账号） |
 | `submit-batch.sh` | 集群模式提交批作业（`spark-submit --packages` 拉 Iceberg runtime） | `SPARK_MASTER=yarn bin/submit-batch.sh --job all --catalog-type hive --warehouse s3a://lake/warehouse` |
-| `scheduled-batch.sh` | 外部调度接入（以 `(job, 逻辑日期)` 为幂等键） | 给 Airflow/DolphinScheduler 等调度器调用 |
+| `scheduled-batch.sh` | 外部调度接入（业务写入作业以 `(job, 逻辑日期)` 为幂等键；只读/审计作业每次都是新运行） | 给 Airflow/DolphinScheduler 等调度器调用 |
 | `storage-lifecycle.sh` | 配置了 bucket lifecycle 模板 | `bin/storage-lifecycle.sh` |
 | `install-docker.sh` | 一次性安装 Docker Engine + Compose v2 | `bash bin/install-docker.sh` |
 | `build-ui.sh` | 前端构建（Vite → `lake-service/src/main/resources/static/ui/`，随 jar 打包） | `bin/build-ui.sh`；或 `npm --prefix lake-ui run dev` 开发模式 |

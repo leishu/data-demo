@@ -715,7 +715,9 @@ public class KubernetesJobExecutor implements JobExecutor {
                 + "{\"name\":\"BATCH_LOGICAL_DATE\",\"value\":"
                 + q(run.logicalDate() == null ? "" : run.logicalDate().toString()) + "},"
                 + "{\"name\":\"BATCH_RUN_KIND\",\"value\":"
-                + q(run.runKind() == null ? "" : run.runKind().name()) + "}]}]}}}}";
+                + q(run.runKind() == null ? "" : run.runKind().name()) + "},"
+                + "{\"name\":\"BATCH_RUN_SEQ\",\"value\":"
+                + q(run.runSeq() == null ? "" : String.valueOf(run.runSeq())) + "}]}]}}}}";
     }
 
     private static String q(String value) {

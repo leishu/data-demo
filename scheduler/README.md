@@ -32,7 +32,17 @@ bin/scheduled-batch.sh --job show --dry-run     # 不联网，只看会生成什
 
 通过 `Idempotency-Key` + `X-Logical-Date` + `X-Run-Kind` 头传给服务。
 同一 `(job, date, kind)` 的重试只会拿到同一条运行记录，不会重复执行。
-同一逻辑日的 daily 与 backfill 可以并行且互不覆盖。
+同一逻辑日的 daily 与 backfill 是两条独立运行（运行记录层互不覆盖；数据层见 `docs/G02_DESIGN.md` 3.6）。
+
+「一天能跑几次」由作业的运行语义决定，不是由日期决定：
+
+| 语义 | 作业 | 同日多次提交 |
+|---|---|---|
+| 只读 / 审计写入 / 幂等 DDL | `show`、`verify-sql`、`quality`、`readiness`、`init` | 每次都新增一条运行记录 |
+| 业务写入 | `ingest`、`transform`、`evolve`、`maintain`、`retention`、`all` | 返回原记录（同一天只跑一次） |
+
+所以给只读巡检配 cron 时，`Idempotency-Key` 不要写成固定的 `lake-<job>-<date>`——
+那样第二次会被当成重放。不传键即可。
 
 **退出码**（可直接当调度任务状态）：
 
@@ -87,8 +97,9 @@ airflow dags trigger lakehouse_backfill \
   --conf '{"logical_date": "2026-11-01"}'
 ```
 
-同一逻辑日只允许一次回填：服务端唯一约束 `(job, logical_date, run_kind)` 会返回已有运行，
-换日期才是新回填。回填作业的 `--logical-date` 由服务端通过 `BATCH_LOGICAL_DATE` 注入。
+同一逻辑日只允许一次回填：服务端唯一约束 `(job, logical_date, run_kind, run_seq)`
+对业务写入作业恒为一条（`run_seq=1`），重复提交返回已有运行，换日期才是新回填。
+回填作业的 `--logical-date` 由服务端通过 `BATCH_LOGICAL_DATE` 注入。
 
 ## DolphinScheduler
 

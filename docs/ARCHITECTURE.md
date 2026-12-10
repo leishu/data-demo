@@ -47,6 +47,10 @@ Iceberg 是存储/表格式层（format-version=2）；catalog：本地为 hadoo
 
 5. **服务无状态，作业由调度器编排**。
    作业状态不放内存：提交落 `lake_batch.batch_runs` 的 `QUEUED` 记录，`JobDispatcher` 按提交顺序认领；并发名额（`lake.batch.max-concurrent-jobs`）在 `batch_counters` 上条件加一后认领、终态时减一，多实例共享；Postgres 用 `FOR UPDATE SKIP LOCKED` 取候选，不再有全局 DISPATCH 行锁。等锁有上限（`SET LOCAL lock_timeout`），`status, started_ms` 索引覆盖按状态计数与认领扫描。执行方式可切：`local`（本机子进程）/ `kubernetes`（K8s Job API + 终态归档 Pod 日志）。
+   提交契约分两个正交维度：`logical_date` / `run_kind` 只做**归因**（算哪天、日常还是回填），
+   「同一逻辑日能跑几次」由作业的 `RunSemantics` 决定——只读/审计/幂等 DDL 每次都新增一条运行
+   （`run_seq` 递增），业务写入作业同日只有一条。依赖门判据是「上游这个逻辑日成功过」，
+   不是「最新一条成功」，否则只读作业重跑失败会把已经放行的下游卡死。
 
 6. **查询有配额，只读守卫严格白名单**。
    全局并发上限用 `query_counters` 的分片原子计数（`query_leases` 只做崩溃回收），单账号滑动窗口用 `query_windows` 的一秒桶计数，都在 Postgres 多实例共享；超限返回 **429**（不等待）。`SqlGuard` 默认只放行 `select/with/show/describe/desc/explain`（另有 `lake.query.allow-writes` 开关），特别看穿 `EXPLAIN ANALYZE`（Trino JDBC 的 `setReadOnly` 只是标记，内层语句没有服务端拦截）。
@@ -140,6 +144,8 @@ lake-ui：独立 Vue 前端，构建产物进 lake-service 静态资源，不参
 
 - **ODS/DWD/ADS**：写入→增量去重→汇总三层，对应表 `bronze_orders` / `silver_orders` / `gold_daily_revenue`。
 - **run_id**：`ops.batch_runs` 的 run ID，也写进 `bronze_orders.run_id`，可直接定位数据来自哪次批次。
+- **logical_date / run_kind / run_seq**：一次运行的归因三件套——算哪天的数、日常还是回填、当天第几次。
+  「一天几条」由 `RunSemantics`（`LakeJobs.METAS` 里声明）决定，不是日期决定。
 - **snapshot / 时间旅行**：Iceberg 快照，`$snapshots` 元数据表（Trino 访问要双引号），`FOR VERSION AS OF` / `FOR TIMESTAMP AS OF`。
 - **TableRef / catalog.db.table**：所有作业与 DDL 的统一引用形式。
 - **SSE / streaming**：查询与作业结果的长连接推送（`meta` → `rows` → `done`）。

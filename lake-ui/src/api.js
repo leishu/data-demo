@@ -126,14 +126,16 @@ async function request(path, { method = 'GET', body, headers } = {}) {
 }
 
 /**
- * 不传 Idempotency-Key：键由服务端按 (job, 逻辑日, 运行类型) 派生为
- * `lake-<job>-<date>` / `lake-backfill-<job>-<date>`（RunKind.idempotencyKey）。
+ * 不传 Idempotency-Key：键由服务端按作业语义决定，页面不替它做主。
+ *
+ * - 业务写入作业（ingest/transform/...）：服务端派生 `lake-<job>-<date>`，
+ *   同一天重复提交返回同一条运行记录，失败重试（含响应丢失）也天然命中同一条。
+ * - 只读/审计作业（show/quality/...）：服务端**不**派生键，每次提交都是一条新记录——
+ *   这正是「同一天多看几次数据」需要的。如果这里硬塞一个键，第二次点击就会被当成重放。
  *
  * 早期这里发的是随机 `ui-<uuid>`，看似更「幂等」，实际把派生键挤掉了：
  * `lake_batch.idempotency` 里只剩客户端键，下游依赖门按派生键查前置作业时查不到，
- * 上游明明 SUCCEEDED 也会 409「前置作业未完成」。随机键也没有换来任何好处——
- * 同一天重复提交本来就被 `uq_batch_runs_logical` + submitQueued 的逻辑运行回查挡住，
- * 而失败重试（含响应丢失）用派生键天然命中同一条 run，比缓存 pendingKey 更可靠。
+ * 上游明明 SUCCEEDED 也会 409「前置作业未完成」。所以现在由服务端统一决定键的形态。
  */
 async function submitJob(job) {
   return request(`/api/batch/${encodeURIComponent(job)}`, { method: 'POST' })

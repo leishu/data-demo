@@ -1,6 +1,8 @@
 package com.demo.lake.server.batch.store;
 
+import com.demo.lake.common.batch.BatchRunStatus;
 import com.demo.lake.common.batch.RunKind;
+import com.demo.lake.common.batch.RunSemantics;
 import com.demo.lake.server.batch.model.BatchRun;
 
 import java.time.Instant;
@@ -35,12 +37,32 @@ public interface RunStateStore {
 
     Optional<BatchRun> find(String id);
 
-    /** 按 (job, 逻辑日, 运行类型) 找唯一一条运行记录；老库/测试替身默认找不到 */
+    /**
+     * 按 (job, 逻辑日, 运行类型) 找最近一条运行记录；老库/测试替身默认找不到。
+     *
+     * <p>只读/审计作业同一逻辑日可能有多条，这里按开始时间取最新的一条；
+     * 「上游是否成功过」不能用它判断（最新一次失败不代表从未成功），走 {@link #hasSucceeded}。</p>
+     */
     default Optional<BatchRun> findByLogicalRun(
             String job,
             LocalDate logicalDate,
             RunKind runKind) {
         return Optional.empty();
+    }
+
+    /**
+     * 该逻辑日是否已经成功跑过一次（任一 attempt 即可）。
+     *
+     * <p>依赖门要判定的是「上游这个日子的数据就别等了、已经有了」，所以看的是曾否成功，
+     * 而不是最新一次的状态：只读作业重跑失败不应把已经发布过的下游信号作废。</p>
+     */
+    default boolean hasSucceeded(
+            String job,
+            LocalDate logicalDate,
+            RunKind runKind) {
+        return findByLogicalRun(job, logicalDate, runKind)
+                .map(run -> run.status() == BatchRunStatus.SUCCEEDED)
+                .orElse(false);
     }
 
     List<BatchRun> recent(int limit);
@@ -115,22 +137,35 @@ public interface RunStateStore {
     int queuedCount();
 
     /**
-     * 原子提交：在全局提交锁内做「幂等查键 → 队列深度检查 → 插入」，避免并发提交一起挤进队列。
+     * 原子提交：在全局提交锁内做「幂等查键 → 逻辑运行回查 → 分配 run_seq → 队列深度检查 → 插入」，
+     * 避免并发提交一起挤进队列。
      *
-     * @param idempotencyKey 可为空；非空时先查重，命中直接返回原 runId（即使队列已满）
-     * @param maxQueued      QUEUED 深度上限；已满时返回 null
-     * @return 新插入或幂等命中的 runId；队列已满返回 null
+     * <p>{@code (job, 逻辑日, 运行类型, run_seq)} 上的唯一约束由本方法维护：不能重跑的作业恒为
+     * {@code run_seq=1}，同一逻辑日重复提交返回已有记录；可重复执行的作业在锁内取
+     * {@code max(run_seq)+1}，第二次提交落成一条新的运行。</p>
+     *
+     * @param idempotencyKey 可为空；非空时先查重，命中直接返回原记录（即使队列已满）
+     * @param semantics      作业运行语义，决定同一逻辑日允许几条记录
+     * @param maxQueued      QUEUED 深度上限
+     * @return 本次插入或幂等命中的权威记录（含分配好的 run_seq）；队列已满返回 null
      */
-    default String submitQueued(
+    default BatchRun submitQueued(
             BatchRun run,
             String owner,
             String idempotencyKey,
-            int maxQueued) {
+            int maxQueued,
+            RunSemantics semantics) {
         // 默认实现只给内存态测试替身用；JDBC 实现必须覆盖以保证跨实例原子性。
         if (idempotencyKey != null) {
             BatchRun existing = findByIdempotencyKey(idempotencyKey).orElse(null);
             if (existing != null) {
-                return existing.id();
+                return existing;
+            }
+        }
+        if (!semantics.allowsRepeatRuns()) {
+            BatchRun byLogical = findByLogicalRun(run.job(), run.logicalDate(), run.runKind()).orElse(null);
+            if (byLogical != null) {
+                return byLogical;
             }
         }
         if (queuedCount() >= maxQueued) {
@@ -138,9 +173,10 @@ public interface RunStateStore {
         }
         if (idempotencyKey == null) {
             insert(run, owner);
-            return run.id();
+            return run;
         }
-        return insertWithIdempotency(run, owner, idempotencyKey);
+        String winner = insertWithIdempotency(run, owner, idempotencyKey);
+        return find(winner).orElse(run);
     }
 
     /** 原子地把最早的一条 QUEUED 改成 RUNNING，并归本实例所有；没有可认领的返回 null */

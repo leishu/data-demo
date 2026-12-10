@@ -1,6 +1,7 @@
 package com.demo.lake.server.batch.service;
 
 import com.demo.lake.common.batch.RunKind;
+import com.demo.lake.common.batch.RunSemantics;
 import com.demo.lake.server.exception.ApiException;
 import com.demo.lake.server.exception.ErrorCode;
 import com.demo.lake.server.batch.store.RunningRunRegistry;
@@ -80,6 +81,8 @@ public class BatchJobService {
     /** 逻辑日与运行类型：子进程据此写一致的归档，ingest 回填也靠它进入 --backfill 模式 */
     static final String ENV_LOGICAL_DATE = "BATCH_LOGICAL_DATE";
     static final String ENV_RUN_KIND = "BATCH_RUN_KIND";
+    /** 第几次运行：由服务端在提交锁内分配，子进程只负责原样写进归档 */
+    static final String ENV_RUN_SEQ = "BATCH_RUN_SEQ";
     private static final String INGEST_SOURCE_ARG = "--ingest-source";
 
     private final LakeProperties properties;
@@ -244,11 +247,19 @@ public class BatchJobService {
     }
 
     /**
-     * 提交作业：校验白名单后先落 QUEUED。带 Idempotency-Key 的重复请求直接返回原记录，
-     * 不会重复起作业。
+     * 提交作业：校验白名单后先落 QUEUED。
      *
-     * <p>逻辑日与运行类型决定幂等键的推导：daily → {@code lake-<job>-<date>}，
-     * backfill → {@code lake-backfill-<job>-<date>}。客户端传入的 key 与推导值不一致时拒绝。</p>
+     * <p>「同一逻辑日能跑几次」由作业的运行语义 {@link RunSemantics} 决定，不是由日期决定：</p>
+     * <ul>
+     *   <li>只读/审计/幂等 DDL 作业：同一天可以跑多次，每次落一条独立记录。
+     *       服务端不为它们派生幂等键——派生键会让第二次提交被上一次的键当成重放挡住；
+     *       想重放就显式传 {@code Idempotency-Key}。</li>
+     *   <li>业务写入作业：同一 {@code (job, 逻辑日, 运行类型)} 只有一条记录。
+     *       重复提交返回原记录；已是可重试终态时原地重排（保持 run_id），让调度器的重试真能再跑一次。</li>
+     * </ul>
+     *
+     * <p>幂等查找必须早于前置校验：同一逻辑运行的重放应返回原记录，
+     * 不能因为上游状态已变化（readiness 过期、前置被重跑）把重放变成 409。</p>
      */
     public BatchRun submit(
             String job,
@@ -271,20 +282,23 @@ public class BatchJobService {
             throw new ApiException(ErrorCode.BATCH_KEY_INVALID,
                     "backfill 必须带 X-Logical-Date 头", Map.of());
         }
-        String derivedKey = runKind.idempotencyKey(job, logicalDate.toString());
+        RunSemantics semantics = LakeJobs.semanticsOf(job);
+        // 派生键只给「不能重跑」的作业：可重复执行的作业派生同一个键，第二次提交会被自己挡回去
+        String derivedKey = semantics.allowsRepeatRuns()
+                ? null
+                : runKind.idempotencyKey(job, logicalDate.toString());
         String key = resolveKey(idempotencyKey, derivedKey);
         if (key != null && (key.length() > MAX_IDEMPOTENCY_KEY || !IDEMPOTENCY_KEY.matcher(key).matches())) {
             throw new ApiException(ErrorCode.BATCH_KEY_INVALID,
                     "Idempotency-Key 只能是字母数字与 . _ : -，最长 128 字符",
                     Map.of("maxLength", MAX_IDEMPOTENCY_KEY));
         }
-        // 幂等查找必须早于前置校验：同一逻辑运行的重放应返回原记录，
-        // 不能因为上游状态已变化（readiness 过期、前置被重跑）把重放变成 409。
         int maxQueued = Math.max(1, conf.getMaxQueuedJobs());
-        BatchRun existing = findExistingRun(job, key, logicalDate, runKind);
+        BatchRun existing = findExistingRun(job, key, logicalDate, runKind, semantics);
         if (existing != null) {
-            // 同一逻辑运行已失败：保持 run_id 重新排队，让调度器的 RETRYABLE 重试真正再跑一次
-            if (isRetryableTerminal(existing.status())) {
+            // 同一逻辑运行已失败：保持 run_id 重新排队，让调度器的 RETRYABLE 重试真正再跑一次。
+            // 只读作业不走这条路——它想要的是「再跑一次」，应该是一条新记录而不是覆盖旧记录。
+            if (!semantics.allowsRepeatRuns() && isRetryableTerminal(existing.status())) {
                 if (!state.requeue(existing, maxQueued)) {
                     metrics.batchQueueRejected(job);
                     throw new ApiException(ErrorCode.BATCH_QUEUE_FULL,
@@ -321,17 +335,17 @@ public class BatchJobService {
 
         BatchRun run = new BatchRun(id, job, command, BatchRunStatus.QUEUED, null,
                 Instant.now(), null, null, logFile.toString(), "已排队，等待调度",
-                Instant.now(), logicalDate, runKind, null);
-        // 幂等查键 + 队列深度检查 + 插入在存储层的一次提交锁里完成，多实例并发刷接口也不会越过上限
-        String winner;
+                Instant.now(), logicalDate, runKind, null, null);
+        // 幂等查键 + 逻辑运行回查 + run_seq 分配 + 队列深度检查 + 插入，在存储层的一次提交锁里完成
+        BatchRun queued;
         try {
-            winner = state.submitQueued(run, identity.id(), key, maxQueued);
+            queued = state.submitQueued(run, identity.id(), key, maxQueued, semantics);
         } catch (RuntimeException e) {
             log.error("运行态写入失败，拒绝提交作业 {}", job, e);
             throw new ApiException(ErrorCode.BATCH_STATE_DB_UNAVAILABLE,
                         "运行状态库不可用，无法提交作业", Map.of(), e);
         }
-        if (winner == null) {
+        if (queued == null) {
             metrics.batchQueueRejected(job);
             auditService.record("batch.queue.rejected", "batch-service",
                     java.util.Map.of("job", job, "limit", maxQueued));
@@ -340,27 +354,18 @@ public class BatchJobService {
                     "排队中的作业已达上限 " + maxQueued + "，请等队列消化后再提交",
                     Map.of("limit", maxQueued));
         }
-        if (!run.id().equals(winner)) {
-            log.info("幂等命中 {} -> {}", key, winner);
-            BatchRun winnerRun;
-            try {
-                winnerRun = state.find(winner).orElse(null);
-            } catch (RuntimeException e) {
-                log.error("查幂等命中的运行记录失败 {}", winner, e);
-                throw new ApiException(ErrorCode.BATCH_STATE_DB_UNAVAILABLE,
-                        "运行状态库不可用，无法提交作业", Map.of(), e);
-            }
-            if (winnerRun == null) {
-                throw new IllegalStateException("幂等键指向的运行记录不存在: " + winner);
-            }
-            return winnerRun;
+        if (!run.id().equals(queued.id())) {
+            log.info("幂等命中 {} -> {}", key, queued.id());
+            return queued;
         }
         metrics.batchSubmitted(job);
         auditService.record("batch.submit", "batch-service", java.util.Map.of(
                 "run_id", id, "job", job, "idempotent", String.valueOf(key != null),
-                "logical_date", logicalDate.toString(), "run_kind", runKind.name()));
-        log.info("批作业已排队 {} -> {}（date={} kind={}）", job, id, logicalDate, runKind);
-        return run;
+                "logical_date", logicalDate.toString(), "run_kind", runKind.name(),
+                "run_seq", String.valueOf(queued.runSeq())));
+        log.info("批作业已排队 {} -> {}（date={} kind={} seq={}）",
+                job, id, logicalDate, runKind, queued.runSeq());
+        return queued;
     }
 
     /**
@@ -387,24 +392,32 @@ public class BatchJobService {
                 if (depJob.isEmpty()) {
                     continue;
                 }
-                String depKey = runKind.idempotencyKey(depJob, dateStr);
-                BatchRun depRun;
+                boolean upstreamSucceeded;
+                BatchRun latest;
                 try {
-                    // 幂等键只是索引，事实源是 (job, 逻辑日, 运行类型)：客户端自带 key
-                    // （控制台提交的是 ui-<uuid>）时派生键根本不存在，只看键会把已 SUCCEEDED 的
-                    // 上游误判成 NOT_FOUND，这里必须和 findExistingRun 一样回落到逻辑运行查询。
-                    depRun = state.findByIdempotencyKey(depKey)
-                            .or(() -> state.findByLogicalRun(depJob, logicalDate, runKind))
-                            .orElse(null);
+                    // 判据是「这个逻辑日成功过没有」，而不是「最新一次成没成功」：
+                    // 只读作业重跑失败不该把已经发布过的下游信号作废，否则依赖门会随重跑抖动。
+                    upstreamSucceeded = state.hasSucceeded(depJob, logicalDate, runKind);
+                    latest = upstreamSucceeded
+                            ? null
+                            : state.findByLogicalRun(depJob, logicalDate, runKind)
+                                    // 兼容 G02 之前的老记录：没有 logical_date，只能按派生键找回
+                                    .or(() -> state.findByIdempotencyKey(
+                                            runKind.idempotencyKey(depJob, dateStr)))
+                                    .orElse(null);
+                    if (!upstreamSucceeded && latest != null) {
+                        upstreamSucceeded = latest.status() == BatchRunStatus.SUCCEEDED;
+                    }
                 } catch (RuntimeException e) {
                     throw new ApiException(ErrorCode.BATCH_STATE_DB_UNAVAILABLE,
                             "运行状态库不可用，无法校验前置依赖", Map.of(), e);
                 }
-                if (depRun == null || depRun.status() != BatchRunStatus.SUCCEEDED) {
+                if (!upstreamSucceeded) {
                     throw new ApiException(ErrorCode.BATCH_NOT_READY,
                             "前置作业未完成: " + depJob + "（date=" + dateStr + "）",
                             Map.of("dependency", depJob, "expected", "SUCCEEDED",
-                                    "actual", depRun == null ? "NOT_FOUND" : depRun.status().name()));
+                                    "actual", latest == null || latest.status() == null
+                                            ? "NOT_FOUND" : latest.status().name()));
                 }
             }
         }
@@ -439,20 +452,26 @@ public class BatchJobService {
 
     /**
      * 找同一逻辑运行已有的记录：先按 Idempotency-Key（兼容历史/自定义 key），
-     * 再按 {@code (job, logical_date, run_kind)} 唯一约束兜底。两者都查是因为客户端
-     * 可能用不同的 key 重放同一天的运行。
+     * 再按 {@code (job, logical_date, run_kind)} 回落。
+     *
+     * <p>回落只在「不能重跑」的语义下做：可重复执行的作业同一天本来就有 N 条记录，
+     * 再按逻辑运行回落就等于把第二次提交变成一次重放，用户点了没反应。</p>
      */
     private BatchRun findExistingRun(
             String job,
             String key,
             LocalDate logicalDate,
-            RunKind runKind) {
+            RunKind runKind,
+            RunSemantics semantics) {
         try {
             if (key != null) {
                 BatchRun byKey = state.findByIdempotencyKey(key).orElse(null);
                 if (byKey != null) {
                     return byKey;
                 }
+            }
+            if (semantics.allowsRepeatRuns()) {
+                return null;
             }
             return state.findByLogicalRun(job, logicalDate, runKind).orElse(null);
         } catch (RuntimeException e) {

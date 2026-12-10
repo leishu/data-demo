@@ -2,6 +2,9 @@
 # 外部调度器（Airflow / DolphinScheduler / crontab）触发 lake-service 批作业。
 #
 # 约定：一次逻辑运行 = (job, 逻辑日期, 运行类型)，用确定性 Idempotency-Key 去重；
+# 但「业务写入」与「只读/审计」不一样：前者的重复提交应该命中同一条运行，
+# 后者每次调度都该是一次新运行（否则第二次会被当成重放、什么也不做）。
+# 脚本按服务端 /api/config 下发的 batch.jobs[].repeatable 自动决定发不发键，不用调度侧再维护一张表。
 # 默认等到终态再退出，退出码可直接被调度器当任务状态：
 #   0 成功 / 1 作业失败(MANUAL) / 2 参数或配置错误 / 3 可重试(RETRYABLE) / 4 阻断(BLOCKING)
 #
@@ -9,6 +12,7 @@
 #   bin/scheduled-batch.sh --job ingest --date 2026-11-22 --kind backfill --wait
 #   bin/scheduled-batch.sh --job maintain --date '{{ ds }}' --wait   # Airflow 传入逻辑日期
 #   bin/scheduled-batch.sh --job show --dry-run                      # 只打印将发出的请求，不联网
+#   bin/scheduled-batch.sh --job quality --wait                       # 每小时跑一次也每次真跑
 #
 # 环境变量：LAKE_BASE_URL / LAKE_SCHED_USER / LAKE_SCHED_PASSWORD / LAKE_SCHED_POLL
 set -euo pipefail
@@ -49,6 +53,31 @@ EOF
 
 die() { echo "错误: $*" >&2; exit 2; }
 
+# 这个作业能不能在同一逻辑日重复执行？答案只从服务端要，脚本不维护第二份作业清单。
+# 查不到（离线、权限不足、服务端还是老版本）就返回非 0，调用方退回「带幂等键」的老行为。
+job_is_repeatable() {
+  local job="${1:-}"
+  command -v curl >/dev/null 2>&1 || return 1
+  command -v python3 >/dev/null 2>&1 || return 1
+  local body
+  body="$(curl -sS --max-time 5 -u "${SCHED_USER}:${SCHED_PASS}" -H 'Accept: application/json' \
+      "${BASE_URL%/}/api/config" 2>/dev/null || true)"
+  [[ -n "${body}" ]] || return 1
+  printf '%s' "${body}" | python3 -c '
+import json, sys
+job = sys.argv[1]
+try:
+    jobs = json.load(sys.stdin).get("batch", {}).get("jobs", [])
+except Exception:
+    sys.exit(1)
+for item in jobs:
+    if item.get("name") == job:
+        print("yes" if item.get("repeatable") else "no")
+        sys.exit(0)
+sys.exit(1)
+' "${job}"
+}
+
 while (( $# )); do
   case "$1" in
     --job)      JOB="${2:-}"; shift 2 ;;
@@ -78,6 +107,11 @@ if [[ "${RUN_KIND}" == "backfill" ]]; then
 else
   IDEM_KEY="lake-${JOB}-${LOGICAL_DATE}"
 fi
+# 可重复执行的作业（show / quality / readiness / init …）只在这条键被显式传出去时才会重放，
+# 所以按服务端下发的语义决定要不要带这个头；查不到就退回老行为（带键，宁保守）。
+if [[ "${DRY_RUN}" != "1" ]] && [[ "$(job_is_repeatable "${JOB}" || true)" == "yes" ]]; then
+  IDEM_KEY=""
+fi
 URL="${BASE_URL%/}/api/batch/${JOB}"
 
 if [[ "${DRY_RUN}" == "1" ]]; then
@@ -86,6 +120,7 @@ job=${JOB}
 logical_date=${LOGICAL_DATE}
 run_kind=${RUN_KIND}
 idempotency_key=${IDEM_KEY}
+key_policy=可重复执行的作业实际不发键（见 /api/config 的 repeatable；--dry-run 不联网，按派生值展示）
 url=${URL}
 wait=${WAIT} timeout=${TIMEOUT}s poll=${POLL_SECONDS}s
 EOF
@@ -98,17 +133,20 @@ command -v python3 >/dev/null 2>&1 || die "需要 python3（解析 JSON）"
 TMP="$(mktemp -d)"
 trap 'rm -rf "${TMP}"' EXIT
 
-# 提交：带 Idempotency-Key + X-Logical-Date + X-Run-Kind，同一 (job, date, kind) 重试不会重复跑
+# 提交：独占语义带 Idempotency-Key（同一 (job, date, kind) 重试不会重复跑）；
+# 可重复执行的作业不带键，每次调度都是一条新运行记录
+headers=(-H 'Accept: application/json' -H 'Content-Type: application/json')
+if [[ -n "${IDEM_KEY}" ]]; then
+  headers+=(-H "Idempotency-Key: ${IDEM_KEY}")
+fi
+headers+=(-H "X-Logical-Date: ${LOGICAL_DATE}" -H "X-Run-Kind: ${RUN_KIND}")
+
 code="$(curl -sS -o "${TMP}/submit.json" -w '%{http_code}' \
     -u "${SCHED_USER}:${SCHED_PASS}" -X POST \
-    -H 'Accept: application/json' \
-    -H 'Content-Type: application/json' \
-    -H "Idempotency-Key: ${IDEM_KEY}" \
-    -H "X-Logical-Date: ${LOGICAL_DATE}" \
-    -H "X-Run-Kind: ${RUN_KIND}" \
+    "${headers[@]}" \
     "${URL}" 2>"${TMP}/submit.err" || true)"
 if [[ "${code}" != "202" ]]; then
-  echo "提交失败（HTTP ${code}，key=${IDEM_KEY}）: $(cat "${TMP}/submit.json" "${TMP}/submit.err" 2>/dev/null | head -c 500)" >&2
+  echo "提交失败（HTTP ${code}，key=${IDEM_KEY:-无}）: $(cat "${TMP}/submit.json" "${TMP}/submit.err" 2>/dev/null | head -c 500)" >&2
   exit 1
 fi
 
@@ -117,7 +155,7 @@ if [[ -z "${run_id}" ]]; then
   echo "提交成功但响应里没有 runId: $(head -c 500 "${TMP}/submit.json")" >&2
   exit 1
 fi
-echo "已提交 job=${JOB} date=${LOGICAL_DATE} kind=${RUN_KIND} runId=${run_id} key=${IDEM_KEY}"
+echo "已提交 job=${JOB} date=${LOGICAL_DATE} kind=${RUN_KIND} runId=${run_id} key=${IDEM_KEY:-无（每次新运行）}"
 
 if [[ "${WAIT}" == "0" ]]; then
   exit 0

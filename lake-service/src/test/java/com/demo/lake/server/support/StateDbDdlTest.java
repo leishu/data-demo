@@ -64,19 +64,23 @@ class StateDbDdlTest {
                 StateDbDdl.batchRunsAddRecoverable().trim(),
                 StateDbDdl.batchRunsAddLogicalDate().trim(),
                 StateDbDdl.batchRunsAddRunKind().trim(),
-                StateDbDdl.batchRunsAddFailureClass().trim())) {
+                StateDbDdl.batchRunsAddFailureClass().trim(),
+                StateDbDdl.batchRunsAddRunSeq().trim())) {
             assertTrue(StateDbDdl.batchRuns().contains(definition), "建表与迁移的列定义不一致: " + definition);
             assertFalse(definition.contains(";"), "列定义片段不能带分号");
         }
     }
 
     @Test
-    void 逻辑运行唯一索引覆盖三个维度() {
+    void 逻辑运行唯一索引覆盖三个维度加运行序号() {
         String index = StateDbDdl.batchRunsLogicalIndex();
         assertTrue(index.contains("UNIQUE"), "必须是唯一索引: " + index);
         assertTrue(index.contains(StateDbTables.BATCH_RUNS), "索引要落在 " + StateDbTables.BATCH_RUNS);
-        for (String column : List.of("job", "logical_date", "run_kind")) {
+        // 不带 run_seq 的三列索引等价于「每类每天一条」，会把只读作业的第二次运行挡掉
+        for (String column : List.of("job", "logical_date", "run_kind", "run_seq")) {
             assertTrue(index.contains(column), "索引缺列 " + column + ": " + index);
         }
+        assertTrue(StateDbDdl.batchRunsDropLegacyLogicalIndex().contains("uq_batch_runs_logical"),
+                "老库的三列索引必须显式删掉，否则新索引建了也不生效");
     }
 }

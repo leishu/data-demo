@@ -69,7 +69,8 @@ final class RunRecordWriter {
                     .add("finished_ms", DataTypes.LongType, false)
                     .add("logical_date", DataTypes.DateType, true)
                     .add("run_kind", DataTypes.StringType, true)
-                    .add("failure_class", DataTypes.StringType, true);
+                    .add("failure_class", DataTypes.StringType, true)
+                    .add("run_seq", DataTypes.IntegerType, true);
 
             LocalDate logicalDate = resolveLogicalDate(args);
             RunKind runKind = resolveRunKind(args);
@@ -89,7 +90,8 @@ final class RunRecordWriter {
                     finishedAt.toEpochMilli(),
                     logicalDate == null ? null : java.sql.Date.valueOf(logicalDate),
                     runKind.name(),
-                    failureClass == null ? null : failureClass.name());
+                    failureClass == null ? null : failureClass.name(),
+                    resolveRunSeq());
 
             spark.createDataFrame(Collections.singletonList(row), schema)
                     .writeTo(table.fqn())
@@ -121,6 +123,24 @@ final class RunRecordWriter {
             return RunKind.valueOf(fromEnv.toUpperCase(java.util.Locale.ROOT));
         }
         return args.flag("backfill") ? RunKind.BACKFILL : RunKind.DAILY;
+    }
+
+    /**
+     * 第几次运行：只由服务端在提交锁里分配，进程侧不猜。
+     *
+     * <p>命令行直跑没有服务端，按 1 写——那次运行在这套记录里就是「这个逻辑日的第一次」。</p>
+     */
+    private static Integer resolveRunSeq() {
+        String fromEnv = envValue("BATCH_RUN_SEQ");
+        if (fromEnv == null) {
+            return 1;
+        }
+        try {
+            return Integer.valueOf(fromEnv);
+        } catch (NumberFormatException e) {
+            // 环境变量被污染不该影响记账，退化成第一次
+            return 1;
+        }
     }
 
     private static String envValue(String key) {

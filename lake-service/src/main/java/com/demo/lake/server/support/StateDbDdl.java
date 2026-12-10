@@ -41,6 +41,9 @@ public final class StateDbDdl {
     private static final String BATCH_LOG_LINES = "sql/state/40_batch_log_lines.sql";
     private static final String BATCH_RUNS_ADD_FAILURE_CLASS = "sql/state/41_batch_runs_add_failure_class.sql";
     private static final String BATCH_RUNS_LOGICAL_INDEX = "sql/state/42_batch_runs_logical_index.sql";
+    private static final String BATCH_RUNS_ADD_RUN_SEQ = "sql/state/43_batch_runs_add_run_seq.sql";
+    private static final String BATCH_RUNS_DROP_LEGACY_LOGICAL_INDEX =
+            "sql/state/45_batch_runs_drop_legacy_index.sql";
     private static final String QUERY_TEXT = "sql/state/50_query_text.sql";
 
     private static final List<String> ALL = Collections.unmodifiableList(Arrays.asList(
@@ -50,7 +53,8 @@ public final class StateDbDdl {
             BATCH_RUNS, BATCH_RUNS_INDEX, BATCH_RUNS_ADD_HANDLE, IDEMPOTENCY, BATCH_RUNS_STATUS_INDEX,
             BATCH_COUNTERS, BATCH_RUNS_ADD_QUEUED, BATCH_RUNS_ADD_RECOVERABLE,
             BATCH_RUNS_ADD_LOGICAL_DATE, BATCH_RUNS_ADD_RUN_KIND,
-            BATCH_LOG_LINES, BATCH_RUNS_ADD_FAILURE_CLASS, BATCH_RUNS_LOGICAL_INDEX, QUERY_TEXT));
+            BATCH_LOG_LINES, BATCH_RUNS_ADD_FAILURE_CLASS, BATCH_RUNS_LOGICAL_INDEX,
+            BATCH_RUNS_ADD_RUN_SEQ, BATCH_RUNS_DROP_LEGACY_LOGICAL_INDEX, QUERY_TEXT));
 
     private StateDbDdl() {
     }
@@ -127,9 +131,19 @@ public final class StateDbDdl {
         return one(BATCH_RUNS_ADD_FAILURE_CLASS);
     }
 
-    /** 同一 (job, logical_date, run_kind) 的唯一索引，缺了只影响性能，调用方单独吞异常。 */
+    /** 同一 (job, logical_date, run_kind, run_seq) 的唯一索引，缺了只影响性能，调用方单独吞异常。 */
     public static String batchRunsLogicalIndex() {
         return one(BATCH_RUNS_LOGICAL_INDEX);
+    }
+
+    /** 老库升级用的列定义片段（不带分号，供 ALTER TABLE ... ADD COLUMN 拼接）。 */
+    public static String batchRunsAddRunSeq() {
+        return one(BATCH_RUNS_ADD_RUN_SEQ);
+    }
+
+    /** 老库升级：删掉三列版本的 uq_batch_runs_logical（它等价于「每类每天一条」）。 */
+    public static String batchRunsDropLegacyLogicalIndex() {
+        return one(BATCH_RUNS_DROP_LEGACY_LOGICAL_INDEX);
     }
 
     public static String batchRuns() {

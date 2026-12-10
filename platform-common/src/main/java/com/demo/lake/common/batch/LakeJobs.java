@@ -48,41 +48,55 @@ public final class LakeJobs {
      *
      * <p>页面上的标题/描述/是否只能跑命令行都在这里，改作业名时文案跟着走，
      * 不会出现前端按旧名字查不到、把卡片默默丢掉的情况。</p>
+     *
+     * <p>{@link RunSemantics} 一并声明：它决定「同一逻辑日允许几条运行记录」，
+     * 不是页面文案而是提交契约，所以必须和作业名挨着放。</p>
      */
     public static final List<JobMeta> METAS = List.of(
             JobMeta.pipeline(INIT, "建库建表",
                     "建业务库、三层 Iceberg 表（bronze/silver/gold）与 ops.batch_runs；"
-                            + "全部 IF NOT EXISTS，幂等可重跑，不改已有表结构"),
+                            + "全部 IF NOT EXISTS，幂等可重跑，不改已有表结构",
+                    RunSemantics.DDL_IDEMPOTENT),
             JobMeta.pipeline(INGEST, "数据入湖",
                     "只读外部落地目录（--ingest-source，dt=YYYY-MM-DD/ 分区）写入 bronze；"
-                            + "不再造数，目录缺失或 schema 与契约不兼容即失败"),
+                            + "不再造数，目录缺失或 schema 与契约不兼容即失败",
+                    RunSemantics.WRITE_BUSINESS),
             JobMeta.pipeline(TRANSFORM, "加工汇总",
                     "bronze 近 N 天按 order_id 取最新事件 MERGE 进 silver（只更新变化的行），"
-                            + "再 INSERT OVERWRITE 重算 gold 的 GMV / 退款 / 净收入"),
+                            + "再 INSERT OVERWRITE 重算 gold 的 GMV / 退款 / 净收入",
+                    RunSemantics.WRITE_BUSINESS),
             JobMeta.other(EVOLVE, "Schema 演进",
                     "给 silver 增加 channel 列（APP/MINI_APP/WEB）并 UPDATE 回填；"
-                            + "ADD COLUMNS 只改元数据，列已存在时自动跳过"),
+                            + "ADD COLUMNS 只改元数据，列已存在时自动跳过",
+                    RunSemantics.WRITE_BUSINESS),
             JobMeta.pipeline(MAINTAIN, "表维护",
                     "对三张业务表合并小文件、重写 manifest、清理过期快照"
-                            + "（--retain-last 默认保留 5 个）；建议按天调度"),
+                            + "（--retain-last 默认保留 5 个）；建议按天调度",
+                    RunSemantics.WRITE_BUSINESS),
             JobMeta.pipeline(SHOW, "数据概览",
                     "只读巡检：三层行数、gold 最近快照、bronze 提交历史与分区布局，"
-                            + "外加 silver/gold 数据抽样"),
+                            + "外加 silver/gold 数据抽样",
+                    RunSemantics.READ_ONLY),
             JobMeta.other(VERIFY_SQL, "SQL 校验",
                     "用 Spark 执行 --sql-file 指定的 ad-hoc 脚本（默认 01_daily_revenue.sql）；"
-                            + "跳过 @trino-only 语句，其余做最小方言适配，有失败即作业失败").withCliOnly(),
+                            + "跳过 @trino-only 语句，其余做最小方言适配，有失败即作业失败",
+                    RunSemantics.READ_ONLY).withCliOnly(),
             JobMeta.other(QUALITY, "数据质量",
                     "跑 bronze 重复率/唯一性/非空/金额范围/退款率/净收入一致性/行数波动七项检查，结果写 ops.dq_results；"
-                            + "ERROR 项失败即作业失败（--inject-faults 可注入重复单与负金额演示）"),
+                            + "ERROR 项失败即作业失败（--inject-faults 可注入重复单与负金额演示）",
+                    RunSemantics.AUDIT_WRITE),
             JobMeta.other(RETENTION, "保留治理",
                     "按 GovernanceCatalog 的保留期列出/删除业务表的旧分区，默认 dry-run 只列不删；"
-                            + "--execute 才真删，前后写 ops.retention_audit 审计事件，不改表结构"),
+                            + "--execute 才真删，前后写 ops.retention_audit 审计事件，不改表结构",
+                    RunSemantics.WRITE_BUSINESS),
             JobMeta.other(READINESS, "数据就绪",
                     "只读检查落地区分区/文件数/schema 是否就绪，结果写 ops.data_readiness；"
-                            + "调度器通过 /api/batch/readiness/{job} 查询，不就绪时阻塞下游"),
+                            + "调度器通过 /api/batch/readiness/{job} 查询，不就绪时阻塞下游",
+                    RunSemantics.AUDIT_WRITE),
             JobMeta.other(ALL, "全链路",
                     "按 init → ingest → transform → quality → maintain → show 顺序跑完整链路"
-                            + "（加 --evolve 会插入 evolve），全程复用同一个 SparkSession").withFeatured());
+                            + "（加 --evolve 会插入 evolve），全程复用同一个 SparkSession",
+                    RunSemantics.WRITE_BUSINESS).withFeatured());
 
     /**
      * 白名单 → 页面要渲染的卡片。
@@ -101,6 +115,23 @@ public final class LakeJobs {
             }
         }
         return out;
+    }
+
+    /**
+     * 作业的运行语义；未登记的作业名按最严的 {@link RunSemantics#WRITE_BUSINESS} 处理。
+     *
+     * <p>兜底成「业务写入」而不是「随便跑」：白名单是从配置读的，配错一个名字就放开
+     * 「同一逻辑日跑多次」的风险，比少给一次重跑机会严重得多。</p>
+     */
+    public static RunSemantics semanticsOf(String job) {
+        if (job != null) {
+            for (JobMeta meta : METAS) {
+                if (meta.name().equals(job)) {
+                    return meta.semantics();
+                }
+            }
+        }
+        return RunSemantics.WRITE_BUSINESS;
     }
 
     private static List<String> choices() {

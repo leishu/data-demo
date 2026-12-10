@@ -24,6 +24,8 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
+import static com.demo.lake.common.batch.RunSemantics.READ_ONLY;
+import static com.demo.lake.common.batch.RunSemantics.WRITE_BUSINESS;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -171,33 +173,64 @@ class JdbcRunStateStoreTest {
     }
 
     @Test
-    void 同一逻辑日不同幂等键只保留一条运行() {
+    void 业务写入作业同一逻辑日只保留一条运行() {
         LocalDate date = LocalDate.parse("2026-12-01");
         Instant now = Instant.now();
         BatchRun first = queuedLogical("logical-a", date, RunKind.DAILY, now);
         BatchRun replay = queuedLogical("logical-b", date, RunKind.DAILY, now.plusMillis(1));
-        assertEquals("logical-a", store.submitQueued(first, "svc-a", "key-a", 10));
-        assertEquals("logical-a", store.submitQueued(replay, "svc-a", "key-b", 10),
-                "换了 Idempotency-Key 也要被 (job,date,kind) 唯一约束挡回");
+        assertEquals("logical-a", store.submitQueued(first, "svc-a", "key-a", 10, WRITE_BUSINESS).id());
+        assertEquals("logical-a", store.submitQueued(replay, "svc-a", "key-b", 10, WRITE_BUSINESS).id(),
+                "换了 Idempotency-Key 也要被 (job,date,kind,run_seq) 唯一约束挡回");
         assertEquals(1, store.queuedCount());
         assertEquals("logical-a",
                 store.findByLogicalRun("init", date, RunKind.DAILY).orElseThrow().id());
 
         BatchRun backfill = queuedLogical("logical-c", date, RunKind.BACKFILL, now.plusSeconds(1));
-        assertEquals("logical-c", store.submitQueued(backfill, "svc-a", "key-c", 10),
+        assertEquals("logical-c", store.submitQueued(backfill, "svc-a", "key-c", 10, WRITE_BUSINESS).id(),
                 "daily 与 backfill 是两条独立运行");
         assertEquals(2, store.queuedCount());
     }
 
     @Test
+    void 可重复作业同一逻辑日按序号落多条运行() {
+        LocalDate date = LocalDate.parse("2026-12-01");
+        Instant now = Instant.now();
+        BatchRun first = queuedLogical("show-1", date, RunKind.DAILY, now);
+        BatchRun second = queuedLogical("show-2", date, RunKind.DAILY, now.plusSeconds(1));
+        BatchRun third = queuedLogical("show-3", date, RunKind.DAILY, now.plusSeconds(2));
+
+        BatchRun queuedFirst = store.submitQueued(first, "svc-a", null, 10, READ_ONLY);
+        assertEquals("show-1", queuedFirst.id());
+        assertEquals(1, queuedFirst.runSeq(), "第一次运行是 seq=1");
+        assertEquals(2, store.submitQueued(second, "svc-a", null, 10, READ_ONLY).runSeq());
+        assertEquals(3, store.submitQueued(third, "svc-a", null, 10, READ_ONLY).runSeq());
+        assertEquals(3, store.queuedCount(), "只读作业同一天可以有多条运行记录");
+        assertEquals("show-3", store.findByLogicalRun("init", date, RunKind.DAILY).orElseThrow().id(),
+                "按逻辑运行查回落取最新一条");
+    }
+
+    @Test
+    void 可重复作业显式幂等键仍然只算一次() {
+        LocalDate date = LocalDate.parse("2026-12-01");
+        Instant now = Instant.now();
+        BatchRun first = queuedLogical("show-a", date, RunKind.DAILY, now);
+        BatchRun replay = queuedLogical("show-b", date, RunKind.DAILY, now.plusMillis(1));
+
+        assertEquals("show-a", store.submitQueued(first, "svc-a", "ui-key-1", 10, READ_ONLY).id());
+        assertEquals("show-a", store.submitQueued(replay, "svc-a", "ui-key-1", 10, READ_ONLY).id(),
+                "客户端显式复用同一个键时，仍然是一次重放");
+        assertEquals(1, store.queuedCount());
+    }
+
+    @Test
     void 逻辑唯一索引在补列之后创建() throws Exception {
-        // 新装 H2 的基表没有 logical_date/run_kind，索引必须在 ensureColumn 之后才建得出来
+        // 新装 H2 的基表没有 logical_date/run_kind/run_seq，索引必须在 ensureColumn 之后才建得出来
         try (
                 Connection conn = open();
                 Statement stmt = conn.createStatement();
                 ResultSet rs = stmt.executeQuery(
                         "SELECT COUNT(*) FROM information_schema.indexes "
-                                + "WHERE LOWER(index_name) = 'uq_batch_runs_logical'")) {
+                                + "WHERE LOWER(index_name) = 'uq_batch_runs_logical_seq'")) {
             assertTrue(rs.next());
             assertEquals(1, rs.getInt(1), "唯一索引应在首次启动就存在，而不是等第二次重启");
         }
@@ -206,10 +239,10 @@ class JdbcRunStateStoreTest {
     @Test
     void 存储层按队列深度上限拒收且幂等不受影响() {
         Instant now = Instant.now();
-        assertEquals("cap-1", store.submitQueued(queued("cap-1", now), "svc-a", null, 2));
-        assertEquals("cap-2", store.submitQueued(queued("cap-2", now), "svc-a", "cap-key", 2));
-        assertNull(store.submitQueued(queued("cap-3", now), "svc-a", null, 2));
-        assertEquals("cap-2", store.submitQueued(queued("cap-4", now), "svc-a", "cap-key", 2),
+        assertEquals("cap-1", store.submitQueued(queued("cap-1", now), "svc-a", null, 2, WRITE_BUSINESS).id());
+        assertEquals("cap-2", store.submitQueued(queued("cap-2", now), "svc-a", "cap-key", 2, WRITE_BUSINESS).id());
+        assertNull(store.submitQueued(queued("cap-3", now), "svc-a", null, 2, WRITE_BUSINESS));
+        assertEquals("cap-2", store.submitQueued(queued("cap-4", now), "svc-a", "cap-key", 2, WRITE_BUSINESS).id(),
                 "幂等命中必须在队列已满时仍能返回原记录");
         assertEquals(2, store.queuedCount());
     }
@@ -225,8 +258,9 @@ class JdbcRunStateStoreTest {
                 int index = i;
                 futures.add(pool.submit(() -> {
                     start.await();
-                    return store.submitQueued(queued("burst-" + index, now.plusMillis(index)),
-                            "svc-a", null, 2);
+                    BatchRun accepted = store.submitQueued(queued("burst-" + index, now.plusMillis(index)),
+                            "svc-a", null, 2, WRITE_BUSINESS);
+                    return accepted == null ? null : accepted.id();
                 }));
             }
             start.countDown();
@@ -406,7 +440,7 @@ class JdbcRunStateStoreTest {
             RunKind kind,
             Instant started) {
         return new BatchRun(id, "init", "--job init", BatchRunStatus.QUEUED, null,
-                started, null, null, null, "已排队", started, date, kind, null);
+                started, null, null, null, "已排队", started, date, kind, null, null);
     }
 
     private long runningCounter() throws Exception {

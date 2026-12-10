@@ -69,7 +69,7 @@ class SqlResourcesTest {
         List<String> required = List.of(
                 "run_id", "job", "command", "status", "exit_code",
                 "started_at", "finished_at", "duration_ms", "log_file", "message",
-                "started_ms", "finished_ms", "logical_date", "run_kind", "failure_class");
+                "started_ms", "finished_ms", "logical_date", "run_kind", "failure_class", "run_seq");
         for (String column : required) {
             assertTrue(rendered.contains(column),
                     "ops.batch_runs 基表 DDL 缺少 RunRecordWriter 会写的列: " + column);

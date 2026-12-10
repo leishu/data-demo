@@ -69,7 +69,7 @@ public class BatchHistoryService {
 
     private static final String SELECT_RUNS = """
             SELECT run_id, job, command, status, exit_code, started_ms, finished_ms,
-            duration_ms, log_file, message, logical_date, run_kind, failure_class FROM %s
+            duration_ms, log_file, message, logical_date, run_kind, failure_class, run_seq FROM %s
             """;
     private static final String SELECT_RECENT = SELECT_RUNS + " ORDER BY started_ms DESC LIMIT %d";
     private static final String SELECT_BY_ID = SELECT_RUNS + " WHERE run_id = ? LIMIT 1";
@@ -285,7 +285,9 @@ public class BatchHistoryService {
                 startedAt,
                 toLocalDate(text(row, 10)),
                 toRunKind(text(row, 11)),
-                failureClass);
+                failureClass,
+                // 老归档没有这一列（V7 之前）：null 表示“不知道第几次”，页面按「—」展示
+                toInt(text(row, 13)));
     }
 
     private static String text(List<String> row, int index) {

@@ -74,6 +74,9 @@ public class LocalProcessJobExecutor implements JobExecutor {
             if (run.runKind() != null) {
                 pb.environment().put(BatchJobService.ENV_RUN_KIND, run.runKind().name());
             }
+            if (run.runSeq() != null) {
+                pb.environment().put(BatchJobService.ENV_RUN_SEQ, String.valueOf(run.runSeq()));
+            }
             process = pb.start();
         } catch (Exception e) {
             log.error("批作业 {} 启动失败", run.id(), e);

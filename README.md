@@ -244,6 +244,11 @@ open http://localhost:8088/swagger-ui.html # 接口文档（OpenAPI 3 / Swagger 
   `local` 是本机子进程（默认），`kubernetes` 通过 K8s Job API 提交、用 Watch API 长连接接收终态并把 Pod 日志搬进状态库，
   且可带 `Idempotency-Key` 去重——抢占幂等键和写入 `QUEUED` 在同一事务里，同一 key 并发重复 POST
   也只会得到同一条运行记录。
+- **同一逻辑日能跑几次，由作业的运行语义决定**（`RunSemantics`，声明在 `LakeJobs.METAS`）：
+  只读巡检（`show` / `verify-sql`）、审计写入（`quality` / `readiness`）与幂等 DDL（`init`）
+  每次提交都是新记录，同一天可以跑多次；业务写入（`ingest` / `transform` / `evolve` / `maintain` /
+  `retention` / `all`）同一逻辑日只有一条，重复提交返回原记录、失败原地重排。
+  唯一约束落在 `(job, logical_date, run_kind, run_seq)` 上，`run_seq` 在提交锁内分配。
 - **服务无状态**。批作业的 RUNNING 状态不放内存，而是写进 infra 里已有的 Postgres
   （`lake_batch.batch_runs`）；只有执行器还活着的 run 才续心跳（`RunningRunRegistry`），
   服务重启或开多个实例都能看到同一份列表。终态写库失败时心跳也会停，对账会按时把僵死作业
@@ -430,7 +435,8 @@ bin/stack.sh down        # 停服务与 infra，保留数据卷
 - **可观测性（P2）**：`lake-service` 内置 Micrometer Prometheus registry，`/actuator/prometheus`
   可被直接抓取；`bin/infra.sh up monitoring` 起 Prometheus + Grafana，自动装载 SLO 告警规则
   和「Lakehouse · lake-service SLI/SLO」面板（详见 [`docs/OBSERVABILITY.md`](docs/OBSERVABILITY.md)）。
-- **外部调度（`scheduler/`）**：`bin/scheduled-batch.sh` 以 `(job, 逻辑日期)` 为幂等键调用服务并等终态，
+- **外部调度（`scheduler/`）**：`bin/scheduled-batch.sh` 调用服务并等终态——业务写入作业按
+  `(job, 逻辑日期)` 幂等，只读/审计作业按服务端下发的语义不带键（每次都真跑），
   退出码直接当调度任务状态；Airflow DAG 把 `ingest → transform` 每日串跑、`maintain` 单独定时，
   DolphinScheduler 与 crontab 也有对应入口（详见 [`scheduler/README.md`](scheduler/README.md)）。
 - **权限（`docs/SECURITY.md`）**：服务支持 `lake.security.mode=external`，只信任网关注入的身份头 +

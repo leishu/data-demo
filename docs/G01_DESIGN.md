@@ -252,8 +252,8 @@ INSERT INTO bronze (...) SELECT ...
 
 - CLI 已可用：`bin/dev-batch.sh --job ingest --backfill ...`，终态直接落 `ops.batch_runs`；
 - 服务侧回填入口属于 G02.4：由 `logical_date` / `run_kind` 的提交契约决定，G01 只定义作业侧
-  `--backfill` 参数；`bin/scheduled-batch.sh` 目前仍按 `lake-<job>-<date>` 生成幂等键。
-  详见 [G02_DESIGN.md](G02_DESIGN.md) §3.1。
+  `--backfill` 参数；`bin/scheduled-batch.sh` 对业务写入作业按 `lake-<job>-<date>` 生成幂等键，
+  对只读/审计作业按服务端语义不带键（每次都真跑）。详见 [G02_DESIGN.md](G02_DESIGN.md) §3.1。
 
 ### 3.4 G01.5 重复投递与恢复语义
 

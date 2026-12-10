@@ -3,10 +3,15 @@ package com.demo.lake.common.batch;
 import java.util.Locale;
 
 /**
- * 批作业的运行类型：日常增量 vs 历史回填。
+ * 批作业的运行类型：日常调度 vs 历史回填。
  *
- * <p>同一逻辑日的 daily 与 backfill 可以并行且互不覆盖；
- * 服务侧按 {@code (job, logical_date, run_kind)} 做唯一约束与幂等键推导。</p>
+ * <p>这里只回答<b>归因</b>问题——这次运行算哪一天的数、是当天调度还是补历史。
+ * 「同一逻辑日允许跑几次」不归它管，由作业自身的 {@link RunSemantics} 决定：
+ * 只读/审计作业一天可以跑多次，业务写入作业同一逻辑日只有一条运行记录。</p>
+ *
+ * <p>{@link #idempotencyKey} 只为「不能重跑」的作业派生服务端幂等键；
+ * 可重复执行的作业不派生（否则第二次会被自己的派生键当成重放），
+ * 想重放就显式传 {@code Idempotency-Key}。</p>
  */
 public enum RunKind {
 

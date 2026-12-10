@@ -128,17 +128,18 @@ const ORDERS = [
 /**
  * 镜像 platform-common 的 LakeJobs.METAS：mock 不进 Java 构建，名字和文案只能靠这几行对齐。
  * group=pipeline 进主链路那组，other 进下面那组；cliOnly 的按钮置灰。
+ * repeatable 对应 RunSemantics.allowsRepeatRuns：只读/审计/DDL 为 true（卡片显示「可重复」）。
  */
 const JOBS = [
-  { name: 'init', title: '建库建表', desc: 'Iceberg DDL：库 + ODS/DWD/ADS 三张表与表属性', group: 'pipeline' },
+  { name: 'init', title: '建库建表', desc: 'Iceberg DDL：库 + ODS/DWD/ADS 三张表与表属性', group: 'pipeline', repeatable: true },
   { name: 'ingest', title: '数据入湖', desc: '生成上游落地文件并写入 bronze（含 3% 重复 + 10% 迟到）', group: 'pipeline' },
   { name: 'transform', title: '加工汇总', desc: 'MERGE 去重进 silver，再重算 gold 汇总', group: 'pipeline' },
   { name: 'evolve', title: 'Schema 演进', desc: '新增 channel 列并回填，演示 ADD COLUMN 与元数据升级', group: 'other' },
   { name: 'maintain', title: '表维护', desc: 'rewrite_data_files 合并小文件 + expire_snapshots', group: 'pipeline' },
-  { name: 'show', title: '数据概览', desc: '打印三层行数与分区分布', group: 'pipeline' },
-  { name: 'verify-sql', title: 'SQL 校验', desc: '用 Spark 执行 Trino 脚本，需要 --sql-file 参数', group: 'other', cliOnly: true },
+  { name: 'show', title: '数据概览', desc: '打印三层行数与分区分布', group: 'pipeline', repeatable: true },
+  { name: 'verify-sql', title: 'SQL 校验', desc: '用 Spark 执行 Trino 脚本，需要 --sql-file 参数', group: 'other', cliOnly: true, repeatable: true },
   { name: 'all', title: '全链路', desc: 'init → ingest → transform → quality → maintain → show', group: 'other', featured: true }
-].map((j) => ({ cliOnly: false, featured: false, ...j }))
+].map((j) => ({ cliOnly: false, featured: false, repeatable: false, ...j }))
 
 const config = {
   // 与 PlatformConfig.describe() 的真实输出保持一致：一句 k=v 摘要，不是对象

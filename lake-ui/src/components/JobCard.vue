@@ -1,7 +1,7 @@
 <script setup>
 /**
  * 单个作业卡片。
- * 标题 / 描述 / 是否仅命令行 / 是否强调，全部来自 /api/config 的 batch.jobs
+ * 标题 / 描述 / 是否仅命令行 / 是否强调 / 能否同日重复执行，全部来自 /api/config 的 batch.jobs
  * （源头是 platform-common 的 LakeJobs.METAS），这里不做任何按作业名的判断。
  */
 defineProps({
@@ -13,6 +13,16 @@ defineProps({
 })
 
 defineEmits(['run'])
+
+/** 按钮提示：写清「再点一次会发生什么」，这是用户最容易误解的地方 */
+function runHint(job) {
+  if (job.cliOnly) {
+    return '需要命令行参数，请在命令行执行'
+  }
+  return job.repeatable
+    ? '同一逻辑日可以重复执行，每次都会新增一条运行记录'
+    : '同一逻辑日只执行一次；重复提交返回原运行记录'
+}
 </script>
 
 <template>
@@ -20,6 +30,15 @@ defineEmits(['run'])
     <div class="job-head">
       <span class="job-name mono">{{ job.name }}</span>
       <span class="job-title">{{ job.title }}</span>
+      <el-tag
+        v-if="job.repeatable"
+        size="small"
+        effect="plain"
+        type="info"
+        class="repeat-tag"
+      >
+        可重复
+      </el-tag>
     </div>
     <p class="job-desc">{{ job.desc }}</p>
     <el-button
@@ -28,7 +47,7 @@ defineEmits(['run'])
       :type="job.featured ? 'primary' : 'default'"
       :loading="submitting === job.name"
       :disabled="disabled || job.cliOnly"
-      :title="job.cliOnly ? '需要命令行参数，请在命令行执行' : ''"
+      :title="runHint(job)"
       @click="$emit('run', job.name)"
     >
       {{ job.cliOnly ? '仅命令行' : submitting === job.name ? '提交中' : '运行' }}
@@ -56,6 +75,13 @@ defineEmits(['run'])
   display: flex;
   align-items: baseline;
   gap: 8px;
+}
+
+/* 「可重复」标签靠右，避免把作业名挤成两行 */
+.repeat-tag {
+  margin-left: auto;
+  flex: none;
+  font-size: 11px;
 }
 
 .job-name {

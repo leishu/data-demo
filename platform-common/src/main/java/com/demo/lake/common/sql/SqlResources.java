@@ -49,9 +49,11 @@ public final class SqlResources {
     public static final String MIGRATE_BRONZE_ADD_COLUMNS = "sql/migrate/V4__bronze_add_columns.sql";
     public static final String MIGRATE_BATCH_RUNS_ADD_RUN_META = "sql/migrate/V5__ops_batch_runs_add_run_meta.sql";
     public static final String MIGRATE_BATCH_RUNS_ADD_FAILURE_CLASS = "sql/migrate/V6__ops_batch_runs_add_failure_class.sql";
+    public static final String MIGRATE_BATCH_RUNS_ADD_RUN_SEQ = "sql/migrate/V7__ops_batch_runs_add_run_seq.sql";
     public static final String MIGRATE_COL_LOGICAL_DATE = "sql/migrate/_col_logical_date.sql";
     public static final String MIGRATE_COL_RUN_KIND = "sql/migrate/_col_run_kind.sql";
     public static final String MIGRATE_COL_FAILURE_CLASS = "sql/migrate/_col_failure_class.sql";
+    public static final String MIGRATE_COL_RUN_SEQ = "sql/migrate/_col_run_seq.sql";
 
     public static final String QUALITY_SILVER_UNIQUE = "sql/quality/01_silver_unique.sql";
     public static final String QUALITY_SILVER_NOT_NULL = "sql/quality/02_silver_not_null.sql";
@@ -76,7 +78,9 @@ public final class SqlResources {
             MIGRATE_SILVER_ADD_CHANNEL, MIGRATE_SILVER_BACKFILL_CHANNEL,
             MIGRATE_BRONZE_ADD_RUN_ID, MIGRATE_BRONZE_ADD_COLUMNS,
             MIGRATE_BATCH_RUNS_ADD_RUN_META, MIGRATE_BATCH_RUNS_ADD_FAILURE_CLASS,
-            MIGRATE_COL_LOGICAL_DATE, MIGRATE_COL_RUN_KIND, MIGRATE_COL_FAILURE_CLASS));
+            MIGRATE_BATCH_RUNS_ADD_RUN_SEQ,
+            MIGRATE_COL_LOGICAL_DATE, MIGRATE_COL_RUN_KIND, MIGRATE_COL_FAILURE_CLASS,
+            MIGRATE_COL_RUN_SEQ));
 
     /** 全部模板，含下划线开头的片段；单测遍历它保证没有漏登记、没有残留占位符。 */
     public static List<String> all() {

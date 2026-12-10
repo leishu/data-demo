@@ -25,7 +25,7 @@ lakehouse-demo/
 │       ├── sql/SqlResources.java          外置 SQL 模板注册表
 │       ├── cli/Args.java / SqlParams.java CLI 参数 + ${var} 替换（供 lake-adhoc 调用）
 │       ├── semantic/SemanticCatalog.java  GMV / 净收入等指标口径（Trino / Spark 双方言渲染）
-│       └── batch/LakeJobs.java            作业名/页面文案注册表（单一事实源）
+│       └── batch/LakeJobs.java            作业名/页面文案/运行语义注册表（单一事实源）
 │   └── src/main/resources/sql/
 │       ├── ddl/                           建库/建表 + 表属性片段（_ 前缀为片段）
 │       ├── transform/                     bronze→silver / silver→gold

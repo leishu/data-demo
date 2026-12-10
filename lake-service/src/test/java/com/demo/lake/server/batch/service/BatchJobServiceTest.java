@@ -5,6 +5,7 @@ import com.demo.lake.server.batch.model.BatchIdentity;
 import com.demo.lake.common.batch.BatchRunStatus;
 import com.demo.lake.common.batch.LakeJobs;
 import com.demo.lake.common.batch.RunKind;
+import com.demo.lake.common.batch.RunSemantics;
 import com.demo.lake.server.batch.model.BatchRun;
 import com.demo.lake.server.batch.model.RunsView;
 import com.demo.lake.server.batch.store.LogStore;
@@ -206,16 +207,12 @@ class BatchJobServiceTest {
             }
 
             @Override
-            public synchronized String submitQueued(
+            public synchronized BatchRun submitQueued(
                     BatchRun run,
                     String owner,
                     String key,
-                    int maxQueued) {
-                return "winner-1";
-            }
-
-            @Override
-            public Optional<BatchRun> find(String id) {
+                    int maxQueued,
+                    RunSemantics semantics) {
                 throw new IllegalStateException("状态库不可用");
             }
         };
@@ -410,6 +407,53 @@ class BatchJobServiceTest {
     }
 
     @Test
+    void 只读作业同一逻辑日可以跑多次且各自留痕() {
+        BatchJobService service = newService(props("/bin/echo {job}"));
+        BatchRun first = service.submit(LakeJobs.SHOW, null, "2026-12-08", "daily");
+        BatchRun second = service.submit(LakeJobs.SHOW, null, "2026-12-08", "daily");
+
+        assertNotEquals(first.id(), second.id(), "只读巡检第二次提交必须真的再跑一次");
+        assertEquals(BatchRunStatus.QUEUED, second.status());
+        assertEquals(1, first.runSeq());
+        assertEquals(2, second.runSeq());
+        assertEquals(2, store.recent(10).size());
+        assertTrue(store.findByIdempotencyKey("lake-show-2026-12-08").isEmpty(),
+                "可重复执行的作业不派生幂等键，否则第二次会被自己上一次的键挡回去");
+    }
+
+    @Test
+    void 业务写入作业同一逻辑日仍然只跑一次() {
+        BatchJobService service = newService(props("/bin/echo {job}"));
+        BatchRun first = service.submit(LakeJobs.INGEST, null, "2026-12-08", "daily");
+        BatchRun again = service.submit(LakeJobs.INGEST, null, "2026-12-08", "daily");
+
+        assertEquals(first.id(), again.id(), "写业务表的作业仍然是一天一条");
+        assertEquals(1, store.recent(10).size());
+    }
+
+    @Test
+    void 上游最近一次失败但成功过时下游仍放行() {
+        LakeProperties properties = props("/bin/echo {job}");
+        properties.getBatch().setDependencies(Map.of(LakeJobs.TRANSFORM, LakeJobs.QUALITY));
+        BatchJobService service = newService(properties);
+
+        LocalDate date = LocalDate.parse("2026-12-08");
+        Instant okAt = Instant.parse("2026-12-08T01:00:00Z");
+        // 质量检查是审计写入，同一天可以跑多次：先成功一次，后面又跑了一次失败
+        store.insert(new BatchRun("q-ok", LakeJobs.QUALITY, "--job quality", BatchRunStatus.SUCCEEDED, 0,
+                okAt, okAt, 1_000L, null, "完成", okAt, date, RunKind.DAILY, null, 1), identity.id());
+        Instant failedAt = okAt.plusSeconds(3_600);
+        store.insert(new BatchRun("q-late", LakeJobs.QUALITY, "--job quality", BatchRunStatus.FAILED, 1,
+                failedAt, failedAt, 500L, null, "重跑失败", failedAt, date, RunKind.DAILY, null, 2),
+                identity.id());
+
+        BatchRun submitted = service.submit(LakeJobs.TRANSFORM, null, "2026-12-08", "daily");
+        assertEquals(BatchRunStatus.QUEUED, submitted.status(),
+                "依赖门看的是「这个日子成功过没有」，不能因为最新一次失败就把下游卡死");
+    }
+
+
+    @Test
     void 不传幂等键时按job与逻辑日和运行类型派生() {
         BatchJobService service = newService(props("/bin/echo {job}"));
         // 控制台不传 Idempotency-Key：键必须落成派生形式，下游依赖门才查得到这条前置
@@ -456,7 +500,7 @@ class BatchJobServiceTest {
         String ingestKey = RunKind.DAILY.idempotencyKey(LakeJobs.INGEST, "2026-12-08");
         BatchRun upstream = new BatchRun("run-upstream", LakeJobs.INGEST, "--job ingest",
                 BatchRunStatus.SUCCEEDED, 0, Instant.now(), Instant.now(), 10L, null, "完成",
-                Instant.now(), LocalDate.parse("2026-12-08"), RunKind.DAILY, null);
+                Instant.now(), LocalDate.parse("2026-12-08"), RunKind.DAILY, null, null);
         store.insert(upstream, identity.id());
         store.recordIdempotency(ingestKey, upstream.id());
 
@@ -473,7 +517,7 @@ class BatchJobServiceTest {
         // 控制台提交时带的是 ui-<uuid>，库里只有这把键，没有派生键 lake-ingest-<date>
         BatchRun upstream = new BatchRun("run-upstream", LakeJobs.INGEST, "--job ingest",
                 BatchRunStatus.SUCCEEDED, 0, Instant.now(), Instant.now(), 10L, null, "完成",
-                Instant.now(), LocalDate.parse("2026-12-08"), RunKind.DAILY, null);
+                Instant.now(), LocalDate.parse("2026-12-08"), RunKind.DAILY, null, null);
         store.insert(upstream, identity.id());
         store.recordIdempotency("ui-ccaa4601-741c-4445-9b42-fd30bfc65678", upstream.id());
         assertTrue(store.findByIdempotencyKey(
@@ -494,7 +538,7 @@ class BatchJobServiceTest {
         String upstreamKey = RunKind.DAILY.idempotencyKey(LakeJobs.INGEST, "2026-12-08");
         BatchRun upstream = new BatchRun("run-upstream", LakeJobs.INGEST, "--job ingest",
                 BatchRunStatus.SUCCEEDED, 0, Instant.now(), Instant.now(), 10L, null, "完成",
-                Instant.now(), LocalDate.parse("2026-12-08"), RunKind.DAILY, null);
+                Instant.now(), LocalDate.parse("2026-12-08"), RunKind.DAILY, null, null);
         store.insert(upstream, identity.id());
         store.recordIdempotency(upstreamKey, upstream.id());
 
@@ -527,7 +571,7 @@ class BatchJobServiceTest {
         LocalDate date = LocalDate.parse(logicalDate);
         return new BatchRun(id, LakeJobs.INIT, "--job init", BatchRunStatus.SUCCEEDED, 0,
                 Instant.parse(logicalDate + "T01:00:00Z"), Instant.parse(logicalDate + "T01:00:05Z"),
-                5_000L, null, "完成", Instant.parse(logicalDate + "T01:00:00Z"), date, RunKind.DAILY, null);
+                5_000L, null, "完成", Instant.parse(logicalDate + "T01:00:00Z"), date, RunKind.DAILY, null, null);
     }
 
     private static AuditService auditService() {
@@ -655,6 +699,58 @@ class BatchJobServiceTest {
             return run.id();
         }
 
+        /** 与 JdbcRunStateStore 同语义：独占作业一天一条，可重复作业在锁内递增 run_seq */
+        @Override
+        public synchronized BatchRun submitQueued(
+                BatchRun run,
+                String owner,
+                String key,
+                int maxQueued,
+                RunSemantics semantics) {
+            if (key != null) {
+                BatchRun existing = findByIdempotencyKey(key).orElse(null);
+                if (existing != null) {
+                    return existing;
+                }
+            }
+            if (!semantics.allowsRepeatRuns()) {
+                BatchRun byLogical = findByLogicalRun(run.job(), run.logicalDate(), run.runKind()).orElse(null);
+                if (byLogical != null) {
+                    return byLogical;
+                }
+            }
+            if (queuedCount() >= maxQueued) {
+                return null;
+            }
+            BatchRun stored = withRunSeq(run, nextRunSeq(run));
+            runs.put(stored.id(), stored);
+            if (key != null) {
+                idempotency.put(key, stored.id());
+            }
+            return stored;
+        }
+
+        private int nextRunSeq(BatchRun run) {
+            if (run.logicalDate() == null || run.runKind() == null) {
+                return 1;
+            }
+            int max = 0;
+            for (BatchRun candidate : runs.values()) {
+                if (run.job().equals(candidate.job())
+                        && run.logicalDate().equals(candidate.logicalDate())
+                        && run.runKind() == candidate.runKind()) {
+                    max = Math.max(max, candidate.runSeq() == null ? 0 : candidate.runSeq());
+                }
+            }
+            return max + 1;
+        }
+
+        private static BatchRun withRunSeq(BatchRun run, int runSeq) {
+            return new BatchRun(run.id(), run.job(), run.command(), run.status(), run.exitCode(),
+                    run.startedAt(), run.finishedAt(), run.durationMs(), run.logFile(), run.message(),
+                    run.queuedAt(), run.logicalDate(), run.runKind(), run.failureClass(), runSeq);
+        }
+
         @Override
         public void finish(BatchRun run) {
             runs.put(run.id(), run);
@@ -682,7 +778,21 @@ class BatchJobServiceTest {
                     .filter(run -> job.equals(run.job())
                             && logicalDate.equals(run.logicalDate())
                             && runKind == run.runKind())
-                    .findFirst();
+                    .max(Comparator.comparing(BatchRun::startedAt,
+                            Comparator.nullsFirst(Comparator.naturalOrder())));
+        }
+
+        /** 与 JdbcRunStateStore 同语义：看「成功过没有」，不是「最新一次成没成功」 */
+        @Override
+        public boolean hasSucceeded(
+                String job,
+                LocalDate logicalDate,
+                RunKind runKind) {
+            return runs.values().stream()
+                    .anyMatch(run -> job.equals(run.job())
+                            && logicalDate.equals(run.logicalDate())
+                            && runKind == run.runKind()
+                            && BatchRunStatus.SUCCEEDED == run.status());
         }
 
         /** 与 JdbcRunStateStore 同语义：只把失败终态改回 QUEUED，同一 run_id 不放新记录 */
@@ -698,7 +808,8 @@ class BatchJobServiceTest {
             Instant now = Instant.now();
             runs.put(run.id(), new BatchRun(current.id(), current.job(), current.command(),
                     BatchRunStatus.QUEUED, null, now, null, null, current.logFile(),
-                    "重新排队（重试）", now, current.logicalDate(), current.runKind(), null));
+                    "重新排队（重试）", now, current.logicalDate(), current.runKind(), null,
+                    current.runSeq()));
             return true;
         }
 

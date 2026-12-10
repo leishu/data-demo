@@ -29,6 +29,7 @@ public final class Migrations {
         COLUMN_FRAGMENTS.put("logical_date", SqlResources.MIGRATE_COL_LOGICAL_DATE);
         COLUMN_FRAGMENTS.put("run_kind", SqlResources.MIGRATE_COL_RUN_KIND);
         COLUMN_FRAGMENTS.put("failure_class", SqlResources.MIGRATE_COL_FAILURE_CLASS);
+        COLUMN_FRAGMENTS.put("run_seq", SqlResources.MIGRATE_COL_RUN_SEQ);
     }
 
     /** 取迁移用的列定义（不含前后逗号，由调用方 join）。列名未在注册表中时直接报错。 */
@@ -79,6 +80,13 @@ public final class Migrations {
         Map<String, String> vars = vars(platformConfig);
         vars.put("columns", String.join(", ", missingColumns));
         return one(SqlResources.MIGRATE_BATCH_RUNS_ADD_FAILURE_CLASS, vars);
+    }
+
+    /** V7：ops.batch_runs 补运行序号列；missingColumns 为空时调用方不应执行本语句。 */
+    public static String addBatchRunsRunSeq(PlatformConfig platformConfig, List<String> missingColumns) {
+        Map<String, String> vars = vars(platformConfig);
+        vars.put("columns", String.join(", ", missingColumns));
+        return one(SqlResources.MIGRATE_BATCH_RUNS_ADD_RUN_SEQ, vars);
     }
 
     /** V4：bronze 按上游新增列自动加列；columnDefinitions 每项形如 {@code `col` TYPE}。 */

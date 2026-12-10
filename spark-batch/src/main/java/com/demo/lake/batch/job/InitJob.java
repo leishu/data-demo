@@ -13,6 +13,7 @@ import org.apache.spark.sql.SparkSession;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.function.BiFunction;
 
 /** 建库建表：ODS / DWD / ADS 三层。幂等，可重复执行 */
 public class InitJob implements LakeJob {
@@ -70,16 +71,26 @@ public class InitJob implements LakeJob {
             System.out.println("[init] 回填旧运行记录的时间列 " + legacy + " 行（按 UTC 墙钟解释旧 timestamp）");
             spark.sql(Migrations.backfillBatchRunsEpoch(platformConfig));
         }
-        // G02：逻辑日/运行类型/失败分级列
-        addColumnsIfMissing(spark, platformConfig, columns, "logical_date", "run_kind");
-        addColumnsIfMissing(spark, platformConfig, columns, "failure_class");
+        // G02/G03：逻辑日、运行类型、失败分级、运行序号列
+        addColumnsIfMissing(spark, platformConfig, columns,
+                Migrations::addBatchRunsRunMeta, "logical_date", "run_kind");
+        addColumnsIfMissing(spark, platformConfig, columns,
+                Migrations::addBatchRunsFailureClass, "failure_class");
+        addColumnsIfMissing(spark, platformConfig, columns,
+                Migrations::addBatchRunsRunSeq, "run_seq");
     }
 
-    /** 按实际缺失的列补 ADD COLUMNS；列已存在时跳过，幂等可重跑。 */
+    /**
+     * 按实际缺失的列补 ADD COLUMNS；列已存在时跳过，幂等可重跑。
+     *
+     * <p>迁移模板由调用方按列组传进来，而不是在方法里按列名 if/else 猜：
+     * 每加一组列都要改这段判断的话，迟早有人漏改、让新列走错模板。</p>
+     */
     private void addColumnsIfMissing(
             SparkSession spark,
             PlatformConfig platformConfig,
             List<String> existingColumns,
+            BiFunction<PlatformConfig, List<String>, String> renderMigration,
             String... expectedColumns) {
         List<String> missing = new ArrayList<>();
         for (String col : expectedColumns) {
@@ -91,11 +102,6 @@ public class InitJob implements LakeJob {
             return;
         }
         System.out.println("[init] ops.batch_runs 缺少列，ADD COLUMNS: " + missing);
-        // 根据列名选择迁移模板
-        if (List.of(expectedColumns).contains("failure_class")) {
-            spark.sql(Migrations.addBatchRunsFailureClass(platformConfig, missing));
-        } else {
-            spark.sql(Migrations.addBatchRunsRunMeta(platformConfig, missing));
-        }
+        spark.sql(renderMigration.apply(platformConfig, missing));
     }
 }

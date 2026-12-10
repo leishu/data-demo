@@ -53,7 +53,10 @@ public class BatchController {
 
     @Operation(summary = "触发批作业", description = """
             202 表示作业已排队；进度看 /api/batch/runs/{id}/events（SSE）或 /api/batch/runs/{id}。
-            job 必须在白名单内；带 Idempotency-Key 头时重复提交返回同一条运行记录，不会重复执行。
+            job 必须在白名单内。
+            同一逻辑日能跑几次由作业的运行语义决定：只读/审计类（show、quality 等）可以重复提交，
+            每次都新增一条运行记录；业务写入类（ingest、transform 等）同一天只有一条，
+            重复提交返回原记录，失败时原地重排。
             X-Logical-Date 指定逻辑日（默认 UTC 今天），X-Run-Kind 区分 daily/backfill。
             需要 BATCH 角色。
             """)
