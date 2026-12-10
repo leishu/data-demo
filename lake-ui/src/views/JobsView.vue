@@ -58,7 +58,11 @@ const detailRun = computed(() => activeRun.value || {
   startedAt: null, finishedAt: null, durationMs: null, logFile: null, message: null,
   logicalDate: null, runKind: null, failureClass: null
 })
-const isRunning = computed(() => activeRun.value && activeRun.value.status === 'RUNNING')
+/** 未终态（排队中或运行中）：加载图标、取消按钮、SSE 跟随都看它 */
+const isActive = computed(() => {
+  const status = activeRun.value?.status
+  return status === 'RUNNING' || status === 'QUEUED'
+})
 const historyNotice = computed(() => {
   const info = historyInfo.value
   if (!info || info.status === 'OK') return null
@@ -117,11 +121,16 @@ async function cancelRun() {
   if (!run || canceling.value) return
   try {
     await ElMessageBox.confirm(
-      `中止 ${run.job}（${run.id}）？运行中的作业会被强制结束。`,
+      `中止 ${run.job}（${run.id}）？排队中的作业将被移除，运行中的作业会被强制结束。`,
       '取消作业',
       { type: 'warning', confirmButtonText: '确认取消', cancelButtonText: '返回' }
     )
-  } catch {
+  } catch (e) {
+    // 点「返回」或右上角关闭时 reject 的是 'cancel'/'close'；其它异常说明确认框根本没打开
+    // （缺样式、组件未注册）。以前这里一律静默 return，症状就是「点了没反应、服务端也没有请求」。
+    if (e !== 'cancel' && e !== 'close') {
+      ElMessage.error(`取消确认框打开失败：${e?.message || e}`)
+    }
     return
   }
   canceling.value = run.id
@@ -234,7 +243,7 @@ function scheduleReconnect(id, seq) {
   retryTimer = setTimeout(() => {
     retryTimer = null
     if (document.hidden || seq !== watchSeq) return
-    if (!isRunning.value) {
+    if (!isActive.value) {
       // 断线期间作业已经结束：补一次详情即可，不再建流
       showDetail(id)
       return
@@ -247,7 +256,8 @@ function scheduleReconnect(id, seq) {
 async function inspect(run) {
   activeRun.value = run
   logTail.value = []
-  if (run.status === 'RUNNING') {
+  // 排队中与运行中都要建流：状态从 QUEUED 变 RUNNING 靠它推过来
+  if (isActive.value) {
     follow(run.id)
     return
   }
@@ -262,7 +272,7 @@ async function showDetail(id) {
     activeRun.value = detail.run
     logTail.value = detail.tail || []
     await scrollLogBottom()
-    if (detail.run.status === 'RUNNING') follow(detail.run.id)
+    if (isActive.value) follow(detail.run.id)
   } catch (e) {
     detailError.value = e
   }
@@ -328,7 +338,7 @@ function onVisibility() {
   }
   loadRuns().then(startListWatch)
   if (!activeRun.value) return
-  if (isRunning.value) {
+  if (isActive.value) {
     follow(activeRun.value.id)
   } else {
     // 隐藏期间作业可能已经结束：补一次详情，SSE 就不必再建
@@ -492,9 +502,9 @@ onUnmounted(() => {
             </el-tag>
             <span class="faint note mono">{{ detailRun.job || '—' }}</span>
           </div>
-          <el-icon v-if="isRunning" class="is-loading loading-icon"><Loading /></el-icon>
+          <el-icon v-if="isActive" class="is-loading loading-icon"><Loading /></el-icon>
           <el-button
-            v-if="isRunning"
+            v-if="isActive"
             size="small"
             type="danger"
             plain
@@ -562,7 +572,7 @@ onUnmounted(() => {
 
       <div class="log-head">
         <span class="faint note">日志尾部（{{ logTail.length }} 行）</span>
-        <el-tag v-if="isRunning" size="small" type="warning" effect="light">
+        <el-tag v-if="isActive" size="small" type="warning" effect="light">
           {{ watching ? '实时跟踪' : '连接中断，重连中…' }}
         </el-tag>
       </div>
