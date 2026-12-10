@@ -220,7 +220,11 @@ public class KubernetesJobExecutor implements JobExecutor {
                             if (event.failed()) {
                                 terminal = true;
                                 awaitLogDrain(stream);
-                                activeJob.complete(BatchRunStatus.FAILED, 1, "K8s Job 失败");
+                                // Job 状态里没有容器退出码，回查 Pod 才能保住 3/4 的失败分级
+                                Integer exitCode = podExitCode(name, conf);
+                                activeJob.complete(BatchRunStatus.FAILED,
+                                        exitCode == null ? 1 : exitCode,
+                                        exitCode == null ? "K8s Job 失败" : "K8s Job 失败，退出码 " + exitCode);
                                 return;
                             }
                         }
@@ -338,6 +342,48 @@ public class KubernetesJobExecutor implements JobExecutor {
             }
         }
         return pod; // 超时/取消时若已看到 Pod 名也返回，让日志线程再试一次
+    }
+
+    /**
+     * 从 Job 的 Pod 容器终态里取真实退出码；取不到返回 null，由调用方退回 1。
+     *
+     * <p>Job 的 {@code status} 只告诉成功/失败，不保留容器退出码；而 3（RETRYABLE）/
+     * 4（BLOCKING）是调度器重试策略的唯一依据，丢了这个分级等于把 K8s 模式降级成
+     * 「全部 MANUAL」。这里只做一次尽力而为的查询，失败不影响终态落库。</p>
+     */
+    private Integer podExitCode(String jobName, LakeProperties.Batch.Kubernetes conf) {
+        String url = trimSlash(conf.getApiUrl()) + "/api/v1/namespaces/" + conf.getNamespace()
+                + "/pods?labelSelector=" + enc("lake-job=" + jobName);
+        HttpRequest request = HttpRequest.newBuilder(URI.create(url))
+                .header("Authorization", "Bearer " + token())
+                .header("Accept", "application/json")
+                .GET().timeout(Duration.ofSeconds(10)).build();
+        try {
+            HttpResponse<String> response = http.send(request, HttpResponse.BodyHandlers.ofString());
+            if (response.statusCode() / 100 != 2) {
+                return null;
+            }
+            JsonNode items = JSON.readTree(response.body()).path("items");
+            if (!items.isArray()) {
+                return null;
+            }
+            for (JsonNode item : items) {
+                JsonNode statuses = item.path("status").path("containerStatuses");
+                if (!statuses.isArray()) {
+                    continue;
+                }
+                for (JsonNode status : statuses) {
+                    JsonNode terminated = status.path("state").path("terminated");
+                    if (!terminated.isMissingNode() && terminated.has("exitCode")) {
+                        return terminated.path("exitCode").asInt(1);
+                    }
+                }
+            }
+            return null;
+        } catch (Exception e) {
+            log.debug("读取 K8s Job {} 的容器退出码失败: {}", jobName, e.getMessage());
+            return null;
+        }
     }
 
     /** list 失败返回 null，调用方退化为纯 watch；假集群/老版本 API 都可能不支持 list */
@@ -665,7 +711,11 @@ public class KubernetesJobExecutor implements JobExecutor {
                 + "\"containers\":[{\"name\":\"batch\",\"image\":" + q(conf.getImage())
                 + ",\"command\":[" + q("/bin/sh") + "," + q("-c") + "," + q(run.command()) + "],"
                 + "\"env\":[{\"name\":\"BATCH_RUN_ID\",\"value\":" + q(run.id()) + "},"
-                + "{\"name\":\"BATCH_RUN_LOG\",\"value\":" + q(String.valueOf(run.logFile())) + "}]}]}}}}";
+                + "{\"name\":\"BATCH_RUN_LOG\",\"value\":" + q(String.valueOf(run.logFile())) + "},"
+                + "{\"name\":\"BATCH_LOGICAL_DATE\",\"value\":"
+                + q(run.logicalDate() == null ? "" : run.logicalDate().toString()) + "},"
+                + "{\"name\":\"BATCH_RUN_KIND\",\"value\":"
+                + q(run.runKind() == null ? "" : run.runKind().name()) + "}]}]}}}}";
     }
 
     private static String q(String value) {

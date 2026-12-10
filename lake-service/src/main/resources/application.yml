@@ -123,8 +123,20 @@ lake:
     timeout-seconds: 1800
     # 调度：超过并发上限的作业进 QUEUED，由调度器按提交顺序放行
     max-concurrent-jobs: 2
+    # 回填并发上限：回填占满后只放行日常，日常永远优先
+    max-concurrent-backfill: 2
     # 排队深度上限：满了直接 429，防止刷接口把状态库塞满（至少 1）
     max-queued-jobs: 10
+    # 依赖门（纵深防御）：job -> 前置 job（逗号分隔）。同逻辑日的前置不是 SUCCEEDED 就 409，
+    # DAG 依赖的事实源仍是调度器，这里只保证「绕过调度器直接 curl」也不会破坏数据。
+    # 不配 show/all：它们是无副作用的巡检/全链路入口，卡前置只会挡住排障。
+    dependencies:
+      transform: ingest
+      quality: transform
+    # 就绪门（默认关闭）：需要就绪信号的 job，以及 job -> 数据源映射
+    # readiness-jobs: ingest
+    # readiness-sources.ingest: orders
+    # readiness-ttl-minutes: 180
     dispatch-interval-ms: 1000
     # local=本机子进程；kubernetes=走 K8s Job API（需要 RBAC 与 ServiceAccount）
     executor: local
@@ -146,6 +158,10 @@ lake:
       heartbeat-seconds: 15
       stale-after-seconds: 120
       reconcile-seconds: 60
+      # 对账上限：每轮最多处理多少条失联 RUNNING，连续多少个对账周期拿不到湖表终态才落终态。
+      # 大批实例同时失联时，对账时长必须有界；Trino 抖动也不能一个周期就误杀
+      stale-batch: 50
+      stale-cycles: 3
       log-retention-days: 7
       # 服务侧终态（失联/停机/取消）等待湖表真实终态的窗口与每轮探测上限
       recoverable-window-minutes: 360

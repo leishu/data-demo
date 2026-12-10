@@ -1,6 +1,7 @@
 package com.demo.lake.server.batch.store;
 
 import com.demo.lake.common.batch.BatchRunStatus;
+import com.demo.lake.common.batch.RunKind;
 import com.demo.lake.server.batch.model.BatchRun;
 import org.h2.jdbcx.JdbcDataSource;
 import org.junit.jupiter.api.BeforeEach;
@@ -13,6 +14,7 @@ import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.Statement;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
@@ -165,6 +167,39 @@ class JdbcRunStateStoreTest {
             assertEquals(winnerA, store.findByIdempotencyKey("same-key").orElseThrow().id());
         } finally {
             pool.shutdownNow();
+        }
+    }
+
+    @Test
+    void 同一逻辑日不同幂等键只保留一条运行() {
+        LocalDate date = LocalDate.parse("2026-12-01");
+        Instant now = Instant.now();
+        BatchRun first = queuedLogical("logical-a", date, RunKind.DAILY, now);
+        BatchRun replay = queuedLogical("logical-b", date, RunKind.DAILY, now.plusMillis(1));
+        assertEquals("logical-a", store.submitQueued(first, "svc-a", "key-a", 10));
+        assertEquals("logical-a", store.submitQueued(replay, "svc-a", "key-b", 10),
+                "换了 Idempotency-Key 也要被 (job,date,kind) 唯一约束挡回");
+        assertEquals(1, store.queuedCount());
+        assertEquals("logical-a",
+                store.findByLogicalRun("init", date, RunKind.DAILY).orElseThrow().id());
+
+        BatchRun backfill = queuedLogical("logical-c", date, RunKind.BACKFILL, now.plusSeconds(1));
+        assertEquals("logical-c", store.submitQueued(backfill, "svc-a", "key-c", 10),
+                "daily 与 backfill 是两条独立运行");
+        assertEquals(2, store.queuedCount());
+    }
+
+    @Test
+    void 逻辑唯一索引在补列之后创建() throws Exception {
+        // 新装 H2 的基表没有 logical_date/run_kind，索引必须在 ensureColumn 之后才建得出来
+        try (
+                Connection conn = open();
+                Statement stmt = conn.createStatement();
+                ResultSet rs = stmt.executeQuery(
+                        "SELECT COUNT(*) FROM information_schema.indexes "
+                                + "WHERE LOWER(index_name) = 'uq_batch_runs_logical'")) {
+            assertTrue(rs.next());
+            assertEquals(1, rs.getInt(1), "唯一索引应在首次启动就存在，而不是等第二次重启");
         }
     }
 
@@ -363,6 +398,15 @@ class JdbcRunStateStoreTest {
     private static BatchRun queued(String id, Instant started) {
         return new BatchRun(id, "init", "--job init", BatchRunStatus.QUEUED, null,
                 started, null, null, null, "已排队");
+    }
+
+    private static BatchRun queuedLogical(
+            String id,
+            LocalDate date,
+            RunKind kind,
+            Instant started) {
+        return new BatchRun(id, "init", "--job init", BatchRunStatus.QUEUED, null,
+                started, null, null, null, "已排队", started, date, kind, null);
     }
 
     private long runningCounter() throws Exception {

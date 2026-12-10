@@ -1,0 +1,1 @@
+failure_class STRING COMMENT '失败分级：RETRYABLE / MANUAL / BLOCKING'

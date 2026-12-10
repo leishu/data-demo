@@ -12,6 +12,7 @@ import reactor.core.scheduler.Schedulers;
 
 import java.time.Instant;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -46,23 +47,40 @@ class BatchControllerTest {
     void 运行列表命中才返回304且带上当前ETag() {
         String etag = "\"" + BatchJobService.version(VIEW) + "\"";
         // 只覆盖 list()：其余依赖与本用例无关，传 null 即可
-        BatchJobService service = new BatchJobService(null, null, null, null, null, null, null, null, null,
+        BatchJobService service = new BatchJobService(null, null, null, null, null, null, null, null, null, null,
                 Schedulers.immediate()) {
             @Override
-            public RunsView list(int limit) {
+            public RunsView list(int limit, String logicalDate) {
                 return VIEW;
             }
         };
-        BatchController controller = new BatchController(service, null, null, Schedulers.immediate());
+        BatchController controller = new BatchController(service, null, null, null, Schedulers.immediate());
 
-        ResponseEntity<RunsView> notModified = controller.runs(20, etag).block();
+        ResponseEntity<RunsView> notModified = controller.runs(20, null, etag).block();
         assertEquals(HttpStatus.NOT_MODIFIED, notModified.getStatusCode());
         assertEquals(etag, notModified.getHeaders().getETag());
         assertNull(notModified.getBody(), "304 不能带旧列表，否则缓存会拿到过期数据");
 
-        ResponseEntity<RunsView> ok = controller.runs(20, "W/" + etag).block();
+        ResponseEntity<RunsView> ok = controller.runs(20, null, "W/" + etag).block();
         assertEquals(HttpStatus.OK, ok.getStatusCode());
         assertEquals(VIEW, ok.getBody());
+    }
+
+    @Test
+    void 运行列表把逻辑日透传给服务层() {
+        AtomicReference<String> askedDate = new AtomicReference<>("未调用");
+        BatchJobService service = new BatchJobService(null, null, null, null, null, null, null, null, null, null,
+                Schedulers.immediate()) {
+            @Override
+            public RunsView list(int limit, String logicalDate) {
+                askedDate.set(logicalDate);
+                return VIEW;
+            }
+        };
+        BatchController controller = new BatchController(service, null, null, null, Schedulers.immediate());
+
+        controller.runs(20, "2026-12-08", null).block();
+        assertEquals("2026-12-08", askedDate.get(), "date 查询参数必须交给服务层过滤，不能被控制器吞掉");
     }
 
     @Test
@@ -76,7 +94,7 @@ class BatchControllerTest {
                 return aborted;
             }
         };
-        BatchController controller = new BatchController(null, null, dispatcher, Schedulers.immediate());
+        BatchController controller = new BatchController(null, null, dispatcher, null, Schedulers.immediate());
         ResponseEntity<BatchRun> response = controller.cancel("run-1").block();
         assertEquals(HttpStatus.OK, response.getStatusCode());
         assertEquals(aborted, response.getBody());

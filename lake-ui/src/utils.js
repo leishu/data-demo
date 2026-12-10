@@ -40,6 +40,16 @@ export function statusTone(status) {
   }
 }
 
+/** 失败分级（RETRYABLE/MANUAL/BLOCKING）→ 页面文案 */
+export function fmtFailureClass(failureClass) {
+  const map = {
+    RETRYABLE: '可重试',
+    MANUAL: '转人工',
+    BLOCKING: '阻断下游'
+  }
+  return map[failureClass] || failureClass || '—'
+}
+
 export function fmtJobStatus(status) {
   const map = {
     QUEUED: '排队中',

@@ -2,6 +2,7 @@ package com.demo.lake.batch.job;
 
 import com.demo.lake.batch.LakeJob;
 import com.demo.lake.batch.SparkSnapshots;
+import com.demo.lake.common.batch.BlockingJobException;
 import com.demo.lake.common.batch.LakeJobs;
 import com.demo.lake.common.batch.RunIds;
 import com.demo.lake.common.catalog.LakeTables;
@@ -77,7 +78,7 @@ public class QualityJob implements LakeJob {
         System.out.printf("[quality] 结果已写入 %s（run_id=%s，ERROR 失败 %d 项，WARN 失败 %d 项）%n",
                 results.fqn(), runId, failedErrors, failedWarns);
         if (failedErrors > 0) {
-            throw new IllegalStateException("数据质量检查失败: " + failedErrors + " 项 ERROR，详见 "
+            throw new BlockingJobException("数据质量检查失败: " + failedErrors + " 项 ERROR，详见 "
                     + results.fqn() + " run_id=" + runId);
         }
     }

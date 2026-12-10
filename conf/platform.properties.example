@@ -30,6 +30,12 @@ platform.ingest.allow-fixture=false
 # 必填：上游落地根目录，按契约写成 dt=YYYY-MM-DD/ 分区目录
 # platform.ingest.source.uri=s3a://lake/landing/orders
 
+# ---- 数据就绪检查（--job readiness 的判定阈值，全部是占位值，等上游到达规律确认后再定） ----
+# 一个逻辑日的 parquet 文件少于这个数就判未就绪
+platform.readiness.min-files=1
+# 要求分区里有 _SUCCESS（上游用「整批完成后落标记」的写法时才打开）
+platform.readiness.require-success-marker=false
+
 platform.spark.master=local[*]
 platform.spark.shuffle.partitions=8
 platform.spark.timezone=UTC

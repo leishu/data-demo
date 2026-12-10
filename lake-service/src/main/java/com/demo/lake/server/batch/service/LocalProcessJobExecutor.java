@@ -66,6 +66,14 @@ public class LocalProcessJobExecutor implements JobExecutor {
             if (run.logFile() != null) {
                 pb.environment().put(BatchJobService.ENV_RUN_LOG, run.logFile());
             }
+            // 逻辑日/运行类型通过环境变量进入子进程：命令行不能统一追加 --logical-date，
+            // 因为 ingest 在非回填模式下会拒绝该参数。
+            if (run.logicalDate() != null) {
+                pb.environment().put(BatchJobService.ENV_LOGICAL_DATE, run.logicalDate().toString());
+            }
+            if (run.runKind() != null) {
+                pb.environment().put(BatchJobService.ENV_RUN_KIND, run.runKind().name());
+            }
             process = pb.start();
         } catch (Exception e) {
             log.error("批作业 {} 启动失败", run.id(), e);

@@ -43,6 +43,9 @@
 
 #### G01 — 真实数据接入与摄取（最高优先级）
 
+> 实施方案（已落地）见 [G01_DESIGN.md](G01_DESIGN.md)：落地区边界、schema 契约、回填隔离、重复量观测与 PR 拆分。
+> 本文只保留「缺什么、验收信号是什么」，怎么落以设计稿为准；源表登记见 [INGEST_CONTRACT.md](INGEST_CONTRACT.md)。
+
 **现状（代码锚点，本文写作时的旧实现）**：旧版 `spark-batch/.../job/IngestJob.java` 自己生成 `data/raw/orders/dt=YYYY-MM-DD/` 的 Parquet（`overwrite` 写整目录），再只读本次生成的目录追加进 bronze。旧注释明确写了两层语义：「raw 目录是覆盖，bronze 是 INSERT INTO 纯追加；ODS 自身只追加、不保证幂等」，去重交给 DWD 的 MERGE；故意注入 3% 重复 + 10% 迟到，固定窗口 `--days 7`。**当前已改造**为只读外部落地目录，造数迁到显式 `FixtureSourceJob`（见 [INGEST_CONTRACT.md](INGEST_CONTRACT.md)）。
 
 **不做会怎样**：造数绕过了接入的全部难点。上线后第一波数据事故几乎都出在这里，而且会一路污染到 gold，等报表被发现时已经很难回溯。
@@ -72,6 +75,9 @@
 ---
 
 #### G02 — 编排、依赖与失败恢复
+
+> 实施方案（设计稿）见 [G02_DESIGN.md](G02_DESIGN.md)：职责边界、数据模型、退出码契约与 PR 拆分。
+> 本文只保留「缺什么、验收信号是什么」，怎么落以设计稿为准。
 
 **现状（代码锚点）**：`JobDispatcher` 按提交顺序认领，名额检查（`batch_counters` 条件加一）与认领（`FOR UPDATE SKIP LOCKED`）在同一事务内原子完成，不抢全局行锁；`scheduler/README.md` 的 Airflow `lakehouse_daily`（01:00，`ingest → transform`）、`lakehouse_maintain`（周日 04:00 单独跑），`bin/scheduled-batch.sh` 用 `lake-<job>-<逻辑日期>` 做幂等键，失败靠退出码（0/1/2）。服务侧 `RunningRunRegistry` + 60s 对账负责僵死作业收敛。
 

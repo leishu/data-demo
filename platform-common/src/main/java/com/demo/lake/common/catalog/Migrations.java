@@ -26,6 +26,9 @@ public final class Migrations {
     static {
         COLUMN_FRAGMENTS.put("started_ms", SqlResources.MIGRATE_COL_STARTED_MS);
         COLUMN_FRAGMENTS.put("finished_ms", SqlResources.MIGRATE_COL_FINISHED_MS);
+        COLUMN_FRAGMENTS.put("logical_date", SqlResources.MIGRATE_COL_LOGICAL_DATE);
+        COLUMN_FRAGMENTS.put("run_kind", SqlResources.MIGRATE_COL_RUN_KIND);
+        COLUMN_FRAGMENTS.put("failure_class", SqlResources.MIGRATE_COL_FAILURE_CLASS);
     }
 
     /** 取迁移用的列定义（不含前后逗号，由调用方 join）。列名未在注册表中时直接报错。 */
@@ -62,6 +65,20 @@ public final class Migrations {
     /** V3：bronze 补 run_id 列（加列前的历史行由 IngestJob 删除）。 */
     public static String addBronzeRunId(PlatformConfig platformConfig) {
         return one(SqlResources.MIGRATE_BRONZE_ADD_RUN_ID, vars(platformConfig));
+    }
+
+    /** V5：ops.batch_runs 补逻辑日与运行类型列；missingColumns 为空时调用方不应执行本语句。 */
+    public static String addBatchRunsRunMeta(PlatformConfig platformConfig, List<String> missingColumns) {
+        Map<String, String> vars = vars(platformConfig);
+        vars.put("columns", String.join(", ", missingColumns));
+        return one(SqlResources.MIGRATE_BATCH_RUNS_ADD_RUN_META, vars);
+    }
+
+    /** V6：ops.batch_runs 补失败分级列；missingColumns 为空时调用方不应执行本语句。 */
+    public static String addBatchRunsFailureClass(PlatformConfig platformConfig, List<String> missingColumns) {
+        Map<String, String> vars = vars(platformConfig);
+        vars.put("columns", String.join(", ", missingColumns));
+        return one(SqlResources.MIGRATE_BATCH_RUNS_ADD_FAILURE_CLASS, vars);
     }
 
     /** V4：bronze 按上游新增列自动加列；columnDefinitions 每项形如 {@code `col` TYPE}。 */

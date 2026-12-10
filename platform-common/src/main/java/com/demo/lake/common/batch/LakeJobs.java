@@ -30,13 +30,15 @@ public final class LakeJobs {
     public static final String VERIFY_SQL = "verify-sql";
     public static final String QUALITY = "quality";
     public static final String RETENTION = "retention";
+    /** 数据就绪信号：只读检查落地区，不写业务数据 */
+    public static final String READINESS = "readiness";
 
     /** 跑完整条链路的快捷方式：不是作业实现，但同样是 --job 的合法取值 */
     public static final String ALL = "all";
 
     /** 已注册的作业名，顺序即 --help 与页面里的展示顺序 */
     public static final List<String> NAMES = List.of(
-            INIT, INGEST, TRANSFORM, EVOLVE, MAINTAIN, SHOW, VERIFY_SQL, QUALITY, RETENTION);
+            INIT, INGEST, TRANSFORM, EVOLVE, MAINTAIN, SHOW, VERIFY_SQL, QUALITY, RETENTION, READINESS);
 
     /** 允许作为 --job 取值的全部名字（{@link #NAMES} + {@link #ALL}），服务端白名单的默认值 */
     public static final List<String> CHOICES = choices();
@@ -75,6 +77,9 @@ public final class LakeJobs {
             JobMeta.other(RETENTION, "保留治理",
                     "按 GovernanceCatalog 的保留期列出/删除业务表的旧分区，默认 dry-run 只列不删；"
                             + "--execute 才真删，前后写 ops.retention_audit 审计事件，不改表结构"),
+            JobMeta.other(READINESS, "数据就绪",
+                    "只读检查落地区分区/文件数/schema 是否就绪，结果写 ops.data_readiness；"
+                            + "调度器通过 /api/batch/readiness/{job} 查询，不就绪时阻塞下游"),
             JobMeta.other(ALL, "全链路",
                     "按 init → ingest → transform → quality → maintain → show 顺序跑完整链路"
                             + "（加 --evolve 会插入 evolve），全程复用同一个 SparkSession").withFeatured());

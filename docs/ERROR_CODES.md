@@ -35,11 +35,12 @@ JSON 异常、鉴权短路、静态资源 404、SSE 首帧前失败都走同一�
 | `AUTH_LOGIN_UNAVAILABLE` | 400 | 本页不支持登录 | 认证由网关接管，请经网关访问 | external 模式下 /api/auth/login 不可用 |
 | `BATCH_DISABLED` | 403 | 批作业编排已关闭 | 联系管理员开启批作业能力 | lake.batch.enabled=false |
 | `BATCH_JOB_UNKNOWN` | 400 | 不支持的作业 | 用控制台列出的作业名提交 | 作业名不在 allowedJobs 白名单内 |
-| `BATCH_KEY_INVALID` | 400 | Idempotency-Key 不合法 | 只用字母数字与 . _ : -，最长 128 字符 | 请求头未通过格式校验 |
+| `BATCH_KEY_INVALID` | 400 | 提交参数不合法 | 日期用 YYYY-MM-DD；幂等键只用字母数字与 . _ : -（最长 128 字符） | Idempotency-Key / X-Logical-Date / date 查询参数未通过格式校验 |
 | `BATCH_STATE_DB_UNAVAILABLE` | 503 | 运行状态库不可用 | 稍后重试；持续失败请提供 traceId | 状态库读写失败；原始异常见日志 |
 | `BATCH_QUEUE_FULL` | 429 | 排队中的作业已达上限 | 等队列消化后再提交 | maxQueuedJobs 已满；上限见 details.limit |
 | `BATCH_RUN_NOT_FOUND` | 404 | 没有这个运行记录 | 先用 GET /api/batch/runs 确认 runId | 状态库与湖表历史都没有该 runId |
 | `BATCH_CANCEL_CONFLICT` | 409 | 当前状态无法取消作业 | 稍后重试，或联系运维处理 | 执行器不可用，或作业由其他实例执行 |
+| `BATCH_NOT_READY` | 409 | 前置条件未满足 | 等上游作业完成、数据就绪后再提交 | 运行依赖或就绪信号未通过；质量门由 quality 作业的 BLOCKING 退出码经运行依赖阻断 |
 | `GOV_TABLE_UNKNOWN` | 400 | 未知业务表 | 从表清单里选一个表名 | 表名不在 LineageCatalog 白名单内 |
 | `AUDIT_SQL_TEXT_NOT_FOUND` | 404 | 没有这条查询原文 | 确认事件 ID，或联系管理员开启原文保险箱 | 保险箱未开启或记录已过期 |
 | `CLIENT_BAD_JSON` | 400 | 请求体不是合法 JSON | 检查请求体 JSON 语法，并带上 Content-Type: application/json | 请求体解析失败（@RequestBody 的 ServerWebInputException） |

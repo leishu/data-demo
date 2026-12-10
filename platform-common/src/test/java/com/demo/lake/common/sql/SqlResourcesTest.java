@@ -55,11 +55,32 @@ class SqlResourcesTest {
         }
     }
 
+    /**
+     * 基表 DDL 必须覆盖 {@code RunRecordWriter} 显式写入的全部列。
+     *
+     * <p>Iceberg 的 {@code append()} 不做列匹配：DDL 少一列，归档写入就会以
+     * {@code INSERT_COLUMN_ARITY_MISMATCH} 失败，而且异常被旁路吞掉、作业仍显示成功。
+     * 新装环境不会跑 V5/V6 迁移，所以这些列必须同时出现在基表 DDL 里。</p>
+     */
+    @Test
+    void batchRunsDdlContainsColumnsWrittenByRunRecordWriter() {
+        String rendered = SqlTemplate.renderResource(
+                SqlResources.DDL_BATCH_RUNS, allVars(platformConfig()));
+        List<String> required = List.of(
+                "run_id", "job", "command", "status", "exit_code",
+                "started_at", "finished_at", "duration_ms", "log_file", "message",
+                "started_ms", "finished_ms", "logical_date", "run_kind", "failure_class");
+        for (String column : required) {
+            assertTrue(rendered.contains(column),
+                    "ops.batch_runs 基表 DDL 缺少 RunRecordWriter 会写的列: " + column);
+        }
+    }
+
     @Test
     void ddlRenderingKeepsTableNamesAndPropertyDifferences() {
         PlatformConfig platformConfig = platformConfig();
         List<String> ddl = LakeTables.all(platformConfig);
-        assertEquals(9, ddl.size()); // 2 建库 + 7 建表（业务 3 + ops 4）
+        assertEquals(10, ddl.size()); // 2 建库 + 8 建表（业务 3 + ops 5）
         for (String stmt : ddl) {
             assertFalse(SqlTemplate.hasUnresolved(stmt), "DDL 残留占位符: " + stmt);
         }
@@ -73,6 +94,7 @@ class SqlResourcesTest {
         assertTrue(ddl.get(6).contains(LakeTables.OPS_SCHEMA + "." + LakeTables.DQ_RESULTS));
         assertTrue(ddl.get(7).contains(LakeTables.OPS_SCHEMA + "." + LakeTables.LINEAGE_RUNS));
         assertTrue(ddl.get(8).contains(LakeTables.OPS_SCHEMA + "." + LakeTables.RETENTION_AUDIT));
+        assertTrue(ddl.get(9).contains(LakeTables.OPS_SCHEMA + "." + LakeTables.DATA_READINESS));
 
         // bronze/silver 有行级写入属性，gold/ops 没有
         assertTrue(ddl.get(2).contains("'write.merge.mode'"));

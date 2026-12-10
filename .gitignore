@@ -26,6 +26,10 @@ lake-ui/node_modules/
 lake-ui/.vite/
 lake-service/src/main/resources/static/ui/
 
+# Python 字节码（Airflow DAG 被 import 时会生成）
+__pycache__/
+*.pyc
+
 # IDE
 .idea/
 *.iml

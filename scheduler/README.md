@@ -10,6 +10,7 @@
 
 ```bash
 bin/scheduled-batch.sh --job ingest --date 2026-11-22 --wait --timeout 3600
+bin/scheduled-batch.sh --job ingest --date 2026-11-01 --kind backfill --wait
 bin/scheduled-batch.sh --job show --dry-run     # 不联网，只看会生成什么请求
 ```
 
@@ -17,22 +18,33 @@ bin/scheduled-batch.sh --job show --dry-run     # 不联网，只看会生成什
 |---|---|
 | `--job` | 作业名，必须在 `LakeJobs` 白名单内（`init/ingest/transform/maintain/show/...`） |
 | `--date` | **逻辑日期（数据日期）**，`YYYY-MM-DD`；默认今天（UTC）。Airflow 传 `{{ ds }}`，DS 传 `${bizdate}` |
+| `--kind` | 运行类型 `daily`（默认）/ `backfill`；backfill 必须带 `--date` |
 | `--wait` / `--no-wait` | 是否等到终态；默认等 |
 | `--timeout` / `--poll` | 等终态的最长秒数与查询间隔（默认 1800s / 5s） |
 | `--dry-run` | 只打印请求摘要，方便在调度器里核对幂等键 |
 
-**幂等键**：`lake-<job>-<逻辑日期>`，通过 `Idempotency-Key` 头传给服务。
-同一逻辑日的重试（调度器重试、任务重跑）只会拿到同一条运行记录，不会重复执行。
+**幂等键推导**：
+
+| 运行类型 | 幂等键 |
+|---|---|
+| `daily` | `lake-<job>-<逻辑日期>` |
+| `backfill` | `lake-backfill-<job>-<逻辑日期>` |
+
+通过 `Idempotency-Key` + `X-Logical-Date` + `X-Run-Kind` 头传给服务。
+同一 `(job, date, kind)` 的重试只会拿到同一条运行记录，不会重复执行。
+同一逻辑日的 daily 与 backfill 可以并行且互不覆盖。
 
 **退出码**（可直接当调度任务状态）：
 
-| 码 | 含义 |
-|---|---|
-| 0 | 提交成功，且（若 `--wait`）终态为 `SUCCEEDED` |
-| 1 | 提交被拒（HTTP 非 202）、查询失败、终态为 `FAILED`/`TIMEOUT`、或等待超时 |
-| 2 | 参数/环境错误（缺 curl/python3、日期格式不对等）；这类错误重试也没用 |
+| 码 | 含义 | 调度器行为 |
+|---|---|---|
+| 0 | 成功 | 继续下游 |
+| 1 | MANUAL：数据异常/未知错误 | 不重试，转人工 |
+| 2 | 参数/环境错误 | 不重试 |
+| 3 | RETRYABLE：瞬时故障（网络/S3/锁冲突） | 有上限重试 |
+| 4 | BLOCKING：质量门/口径破坏 | 不重试，阻断下游 |
 
-失败时脚本会把作业 `message` 和日志尾部打到 stderr，调度器日志里直接能看到原因。
+失败时脚本会把作业 `message`、`failureClass` 和日志尾部打到 stderr。
 
 **凭据**：HTTP Basic，默认 `operator/operator`；用环境变量覆盖：
 
@@ -47,19 +59,36 @@ export LAKE_SCHED_PASSWORD=******
 
 ## Airflow
 
-1. 把 `scheduler/airflow/dag_lakehouse_daily.py` 和 `dag_lakehouse_maintain.py`
+1. 把 `scheduler/airflow/dag_lakehouse_daily.py`、`dag_lakehouse_backfill.py` 和 `dag_lakehouse_maintain.py`
    复制到 `$AIRFLOW_HOME/dags/`（或把它挂进 Airflow 的 dags 卷）。
-2. 在 worker 上设置 `LAKEHOUSE_HOME`（仓库根目录）以及上面的 `LAKE_*` 变量；
-   `LAKEHOUSE_HOME` 也可以写进任务的 `env`，证书建议走 Airflow Connection/Secret。
-3. 两个 DAG：
+2. 在 worker 上设置 `LAKEHOUSE_HOME`（仓库根目录）以及上面的 `LAKE_*` 变量。
+3. 创建回填专用 pool：`airflow pools set lake_backfill 2 "回填专用池"`。
+4. 三个 DAG：
 
 | DAG | 调度 | 任务链 | 说明 |
 |---|---|---|---|
-| `lakehouse_daily` | 每天 01:00 | `ingest → transform` | `max_active_runs=1`，失败重试 2 次 |
-| `lakehouse_maintain` | 每周日 04:00 | `maintain` | **单独跑**，不和写入作业抢资源；失败重试 1 次 |
+| `lakehouse_daily` | 每天 01:00 | `readiness_publish → readiness(PythonSensor) → ingest → transform → quality → publish` | 先发布 `ops.data_readiness`，再用 Sensor 等待；`max_active_runs=1` |
+| `lakehouse_backfill` | 手动触发 | `readiness → ingest → transform → quality` | 独立 pool `lake_backfill`，与日常并行 |
+| `lakehouse_maintain` | 每周日 04:00 | `maintain` | **单独跑**，不和写入作业抢资源 |
 
 `{{ ds }}` 是 Airflow 的数据间隔起始日期（例如 `2026-11-22`），正好作为 `--date`，
 所以同一天的 backfill/重试幂等。
+
+**重试策略**：`scheduled-batch.sh` 的退出码直接映射任务结果。
+Airflow 的 `retries` 不能按退出码条件生效，所以 DAG 在 bash 命令里做有上限的重试循环：
+只有 RETRYABLE(3) 重试，MANUAL(1)/BLOCKING(4) 立即返回；Airflow 层统一 `retries=0`。
+需要就绪信号时用 `PythonSensor(mode="reschedule")`：未就绪继续等，503 不立刻判死。
+quality 的 BLOCKING 退出码会经运行依赖阻断下游 publish。
+
+**回填触发**：
+
+```bash
+airflow dags trigger lakehouse_backfill \
+  --conf '{"logical_date": "2026-11-01"}'
+```
+
+同一逻辑日只允许一次回填：服务端唯一约束 `(job, logical_date, run_kind)` 会返回已有运行，
+换日期才是新回填。回填作业的 `--logical-date` 由服务端通过 `BATCH_LOGICAL_DATE` 注入。
 
 ## DolphinScheduler
 
@@ -69,20 +98,24 @@ export LAKE_SCHED_PASSWORD=******
 ```bash
 cd "$LAKEHOUSE_HOME"
 ./scheduler/dolphinscheduler/run_lake_job.sh ingest ${bizdate}
+# 回填：
+./scheduler/dolphinscheduler/run_lake_job.sh ingest 2026-11-01 backfill
 ```
 
-3. 工作流 `lakehouse_daily`：`ingest → transform` 串行；
-   工作流 `lakehouse_maintain`：单独一个 `maintain` 任务，定时错开每日链（例如周日 04:00）。
-4. 任务超时设成略大于 `--timeout`（默认 1800s），失败重试 2 次；
-   脚本的退出码就是任务实例状态，DS 不需要额外解析日志。
+3. 工作流 `lakehouse_daily`：`ingest → transform → quality` 串行；
+   工作流 `lakehouse_maintain`：单独一个 `maintain` 任务，定时错开每日链。
+4. 任务超时设成略大于 `--timeout`（默认 1800s），失败重试策略同上。
 
-`run_lake_job.sh` 接收两个参数：`$1=作业名`，`$2=业务日期`；没传日期时用 UTC 今天。
+`run_lake_job.sh` 接收三个参数：`$1=作业名`，`$2=业务日期`，`$3=运行类型(daily/backfill)`；
+没传日期时用 UTC 今天，没传类型时用 daily。
 
 ## crontab（最小例子）
 
 ```cron
+0 0 * * * cd /opt/lakehouse && bin/scheduled-batch.sh --job readiness --wait >> logs/scheduler.log 2>&1
 0 1 * * * cd /opt/lakehouse && bin/scheduled-batch.sh --job ingest   --wait >> logs/scheduler.log 2>&1
 0 2 * * * cd /opt/lakehouse && bin/scheduled-batch.sh --job transform --wait >> logs/scheduler.log 2>&1
+0 3 * * * cd /opt/lakehouse && bin/scheduled-batch.sh --job quality   --wait >> logs/scheduler.log 2>&1
 0 4 * * 0 cd /opt/lakehouse && bin/scheduled-batch.sh --job maintain  --wait >> logs/scheduler.log 2>&1
 ```
 
@@ -93,9 +126,12 @@ crontab 没有逻辑日期传参，幂等键按「执行当天」生成；若某
 ```bash
 # 1. 不联网，确认幂等键
 bin/scheduled-batch.sh --job ingest --date 2026-11-22 --dry-run
+bin/scheduled-batch.sh --job ingest --date 2026-11-22 --kind backfill --dry-run
 # 2. 对已启动的 lake-service 真触发一次（服务要开批作业：local 模式）
 bin/scheduled-batch.sh --job show --date 2026-11-22 --wait --timeout 120
-# 3. 同一 (job,date) 再跑一次：拿到的 runId 和上次相同，不会重复执行
+# 3. 同一 (job,date,kind) 再跑一次：拿到的 runId 和上次相同，不会重复执行
 # 4. 看运行记录
 curl -u operator:operator http://localhost:8088/api/batch/runs?limit=5
+# 5. 查就绪信号
+curl -u operator:operator "http://localhost:8088/api/batch/readiness/ingest?date=2026-11-22"
 ```

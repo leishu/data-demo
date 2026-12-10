@@ -1,0 +1,1 @@
+run_kind STRING COMMENT '运行类型：DAILY / BACKFILL'

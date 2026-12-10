@@ -36,7 +36,11 @@ public final class StateDbDdl {
     private static final String BATCH_COUNTERS = "sql/state/35_batch_counters.sql";
     private static final String BATCH_RUNS_ADD_QUEUED = "sql/state/36_batch_runs_add_queued.sql";
     private static final String BATCH_RUNS_ADD_RECOVERABLE = "sql/state/37_batch_runs_add_recoverable.sql";
+    private static final String BATCH_RUNS_ADD_LOGICAL_DATE = "sql/state/38_batch_runs_add_logical_date.sql";
+    private static final String BATCH_RUNS_ADD_RUN_KIND = "sql/state/39_batch_runs_add_run_kind.sql";
     private static final String BATCH_LOG_LINES = "sql/state/40_batch_log_lines.sql";
+    private static final String BATCH_RUNS_ADD_FAILURE_CLASS = "sql/state/41_batch_runs_add_failure_class.sql";
+    private static final String BATCH_RUNS_LOGICAL_INDEX = "sql/state/42_batch_runs_logical_index.sql";
     private static final String QUERY_TEXT = "sql/state/50_query_text.sql";
 
     private static final List<String> ALL = Collections.unmodifiableList(Arrays.asList(
@@ -44,7 +48,9 @@ public final class StateDbDdl {
             QUERY_LEASES, QUERY_EVENTS, QUERY_INDEXES, QUERY_LEASES_ADD_SHARD,
             QUERY_WINDOWS, QUERY_COUNTERS,
             BATCH_RUNS, BATCH_RUNS_INDEX, BATCH_RUNS_ADD_HANDLE, IDEMPOTENCY, BATCH_RUNS_STATUS_INDEX,
-            BATCH_COUNTERS, BATCH_RUNS_ADD_QUEUED, BATCH_RUNS_ADD_RECOVERABLE, BATCH_LOG_LINES, QUERY_TEXT));
+            BATCH_COUNTERS, BATCH_RUNS_ADD_QUEUED, BATCH_RUNS_ADD_RECOVERABLE,
+            BATCH_RUNS_ADD_LOGICAL_DATE, BATCH_RUNS_ADD_RUN_KIND,
+            BATCH_LOG_LINES, BATCH_RUNS_ADD_FAILURE_CLASS, BATCH_RUNS_LOGICAL_INDEX, QUERY_TEXT));
 
     private StateDbDdl() {
     }
@@ -104,6 +110,26 @@ public final class StateDbDdl {
     /** 老库升级用的列定义片段（不带分号，供 ALTER TABLE ... ADD COLUMN 拼接）。 */
     public static String batchRunsAddRecoverable() {
         return one(BATCH_RUNS_ADD_RECOVERABLE);
+    }
+
+    /** 老库升级用的列定义片段（不带分号，供 ALTER TABLE ... ADD COLUMN 拼接）。 */
+    public static String batchRunsAddLogicalDate() {
+        return one(BATCH_RUNS_ADD_LOGICAL_DATE);
+    }
+
+    /** 老库升级用的列定义片段（不带分号，供 ALTER TABLE ... ADD COLUMN 拼接）。 */
+    public static String batchRunsAddRunKind() {
+        return one(BATCH_RUNS_ADD_RUN_KIND);
+    }
+
+    /** 老库升级用的列定义片段（不带分号，供 ALTER TABLE ... ADD COLUMN 拼接）。 */
+    public static String batchRunsAddFailureClass() {
+        return one(BATCH_RUNS_ADD_FAILURE_CLASS);
+    }
+
+    /** 同一 (job, logical_date, run_kind) 的唯一索引，缺了只影响性能，调用方单独吞异常。 */
+    public static String batchRunsLogicalIndex() {
+        return one(BATCH_RUNS_LOGICAL_INDEX);
     }
 
     public static String batchRuns() {

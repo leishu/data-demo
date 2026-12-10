@@ -1,6 +1,8 @@
 package com.demo.lake.server.batch.service;
 
 import com.demo.lake.common.batch.BatchRunStatus;
+import com.demo.lake.common.batch.FailureClass;
+import com.demo.lake.common.batch.RunKind;
 import com.demo.lake.common.catalog.LakeTables;
 import com.demo.lake.common.config.PlatformConfig;
 import com.demo.lake.server.batch.model.BatchRun;
@@ -13,6 +15,8 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 
 import java.time.Instant;
+import java.time.LocalDate;
+import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
@@ -65,7 +69,7 @@ public class BatchHistoryService {
 
     private static final String SELECT_RUNS = """
             SELECT run_id, job, command, status, exit_code, started_ms, finished_ms,
-            duration_ms, log_file, message FROM %s
+            duration_ms, log_file, message, logical_date, run_kind, failure_class FROM %s
             """;
     private static final String SELECT_RECENT = SELECT_RUNS + " ORDER BY started_ms DESC LIMIT %d";
     private static final String SELECT_BY_ID = SELECT_RUNS + " WHERE run_id = ? LIMIT 1";
@@ -177,21 +181,41 @@ public class BatchHistoryService {
         invalidateProbe();
     }
 
+    /** 按 id 查湖表历史的结果：区分「确实没有」和「查询不可用」，对账不能把后者当失联。 */
+    public enum LookupStatus {
+        FOUND,
+        NOT_FOUND,
+        UNAVAILABLE
+    }
+
+    public record Lookup(BatchRun run, LookupStatus status) {
+    }
+
     /** 服务重启后按 id 找回一条历史；找不到或读不到都返回 null，由调用方给 404 */
     public BatchRun find(String id) {
+        return lookup(id).run();
+    }
+
+    /**
+     * 带状态的查找：Trino 抖动返回 {@link LookupStatus#UNAVAILABLE}，
+     * 对账据此跳过本轮，而不是把仍活着的 RUNNING 记成失联。
+     */
+    public Lookup lookup(String id) {
         if (id == null || !RUN_ID.matcher(id).matches()) {
-            return null;
+            return new Lookup(null, LookupStatus.NOT_FOUND);
         }
         try {
             if (!present()) {
-                return null;
+                return new Lookup(null, LookupStatus.NOT_FOUND);
             }
             List<BatchRun> hits = select(String.format(SELECT_BY_ID, table()), id);
-            return hits.isEmpty() ? null : hits.getFirst();
+            return hits.isEmpty()
+                    ? new Lookup(null, LookupStatus.NOT_FOUND)
+                    : new Lookup(hits.getFirst(), LookupStatus.FOUND);
         } catch (RuntimeException e) {
             invalidateProbe();
             log.warn("按 id 读运行历史失败 {}: {}", id, e.getMessage());
-            return null;
+            return new Lookup(null, LookupStatus.UNAVAILABLE);
         }
     }
 
@@ -239,17 +263,29 @@ public class BatchHistoryService {
     }
 
     private static BatchRun toRun(List<String> row) {
+        Integer exitCode = toInt(text(row, 4));
+        Instant startedAt = toInstantMillis(text(row, 5));
+        // 归档新列可能为空（老数据）：failure_class 缺失时按退出码重新分级，
+        // 否则对账会把状态库里已经分好的 RETRYABLE/BLOCKING 覆盖成 NULL。
+        FailureClass failureClass = toFailureClass(text(row, 12));
+        if (failureClass == null) {
+            failureClass = FailureClass.fromExitCode(exitCode);
+        }
         return new BatchRun(
                 text(row, 0),
                 text(row, 1),
                 text(row, 2),
                 BatchRunStatus.from(text(row, 3)),
-                toInt(text(row, 4)),
-                toInstantMillis(text(row, 5)),
+                exitCode,
+                startedAt,
                 toInstantMillis(text(row, 6)),
                 toLong(text(row, 7)),
                 text(row, 8),
-                text(row, 9));
+                text(row, 9),
+                startedAt,
+                toLocalDate(text(row, 10)),
+                toRunKind(text(row, 11)),
+                failureClass);
     }
 
     private static String text(List<String> row, int index) {
@@ -274,6 +310,30 @@ public class BatchHistoryService {
         try {
             return text == null || text.isBlank() ? null : Long.valueOf(text.trim());
         } catch (NumberFormatException e) {
+            return null;
+        }
+    }
+
+    private static LocalDate toLocalDate(String text) {
+        try {
+            return text == null || text.isBlank() ? null : LocalDate.parse(text.trim());
+        } catch (DateTimeParseException e) {
+            return null;
+        }
+    }
+
+    private static RunKind toRunKind(String text) {
+        try {
+            return text == null || text.isBlank() ? null : RunKind.from(text);
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
+    }
+
+    private static FailureClass toFailureClass(String text) {
+        try {
+            return text == null || text.isBlank() ? null : FailureClass.valueOf(text.trim());
+        } catch (IllegalArgumentException e) {
             return null;
         }
     }

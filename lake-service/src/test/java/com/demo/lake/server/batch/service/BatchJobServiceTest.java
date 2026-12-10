@@ -4,6 +4,7 @@ import com.demo.lake.server.batch.store.RunningRunRegistry;
 import com.demo.lake.server.batch.model.BatchIdentity;
 import com.demo.lake.common.batch.BatchRunStatus;
 import com.demo.lake.common.batch.LakeJobs;
+import com.demo.lake.common.batch.RunKind;
 import com.demo.lake.server.batch.model.BatchRun;
 import com.demo.lake.server.batch.model.RunsView;
 import com.demo.lake.server.batch.store.LogStore;
@@ -24,6 +25,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
@@ -81,7 +83,7 @@ class BatchJobServiceTest {
         dispatcher = new JobDispatcher(store, Map.of("local", new LocalProcessJobExecutor(properties, logs)),
                 new JobCompletionService(store, liveRuns, history, auditService(), metrics()),
                 identity, liveRuns, metrics(), properties, Schedulers.immediate());
-        return new BatchJobService(properties, history, store, logs, identity, liveRuns, auditService(), auditTextStore(), metrics(), Schedulers.immediate());
+        return new BatchJobService(properties, history, store, logs, identity, liveRuns, auditService(), auditTextStore(), metrics(), null, Schedulers.immediate());
     }
 
     /** 测试里手动触发一次调度扫描（生产由 @PostConstruct 的定时器驱动） */
@@ -192,7 +194,7 @@ class BatchJobServiceTest {
         };
         BatchJobService service = new BatchJobService(properties, noHistory(), brokenLookup,
                 new InMemoryLogStore(), new BatchIdentity(), new RunningRunRegistry(),
-                auditService(), auditTextStore(), metrics(), Schedulers.immediate());
+                auditService(), auditTextStore(), metrics(), null, Schedulers.immediate());
         ApiException e = assertThrows(ApiException.class,
                 () -> service.submit(LakeJobs.INIT, "lookup-key"));
         assertEquals(ErrorCode.BATCH_STATE_DB_UNAVAILABLE, e.code());
@@ -219,7 +221,7 @@ class BatchJobServiceTest {
         };
         BatchJobService other = new BatchJobService(properties, noHistory(), brokenFind,
                 new InMemoryLogStore(), new BatchIdentity(), new RunningRunRegistry(),
-                auditService(), auditTextStore(), metrics(), Schedulers.immediate());
+                auditService(), auditTextStore(), metrics(), null, Schedulers.immediate());
         ApiException e2 = assertThrows(ApiException.class,
                 () -> other.submit(LakeJobs.INIT, "winner-key"));
         assertEquals(ErrorCode.BATCH_STATE_DB_UNAVAILABLE, e2.code());
@@ -248,7 +250,7 @@ class BatchJobServiceTest {
         identity = new BatchIdentity();
         liveRuns = new RunningRunRegistry();
         BatchJobService service = new BatchJobService(properties, history, store, logs, identity, liveRuns,
-                auditService(), auditTextStore(), metrics(), Schedulers.immediate());
+                auditService(), auditTextStore(), metrics(), null, Schedulers.immediate());
         store.insert(new BatchRun("live-1", LakeJobs.INIT, "--job init", BatchRunStatus.RUNNING, null,
                 started, null, null, null, "执行中"), identity.id());
 
@@ -315,7 +317,7 @@ class BatchJobServiceTest {
         dispatcher = new JobDispatcher(store, Map.of("local", new LocalProcessJobExecutor(properties, logs)),
                 new JobCompletionService(store, liveRuns, history, auditService(), metrics()),
                 identity, liveRuns, metrics(), properties, Schedulers.immediate());
-        BatchJobService service = new BatchJobService(properties, history, store, logs, identity, liveRuns, auditService(), auditTextStore(), metrics(), Schedulers.immediate());
+        BatchJobService service = new BatchJobService(properties, history, store, logs, identity, liveRuns, auditService(), auditTextStore(), metrics(), null, Schedulers.immediate());
         BatchRun submitted = service.submit(LakeJobs.INIT, null);
         dispatch();
         BatchRun done = await(service, submitted.id());
@@ -377,6 +379,119 @@ class BatchJobServiceTest {
                 BatchJobService.tokenize("spark-submit --conf spark.driver.memory=2g --class a.B"));
         assertEquals(List.of("/bin/sh", "-c", "echo hello world"),
                 BatchJobService.tokenize("/bin/sh -c \"echo hello world\""));
+    }
+
+    @Test
+    void 只有跑过但没成功的终态才允许原地重排() {
+        // SUCCEEDED 走幂等命中直接返回；QUEUED/RUNNING 还在被调度器推进，重排会把在跑的作业打回队列
+        assertFalse(BatchJobService.isRetryableTerminal(null));
+        assertFalse(BatchJobService.isRetryableTerminal(BatchRunStatus.SUCCEEDED));
+        assertFalse(BatchJobService.isRetryableTerminal(BatchRunStatus.QUEUED));
+        assertFalse(BatchJobService.isRetryableTerminal(BatchRunStatus.RUNNING));
+        assertTrue(BatchJobService.isRetryableTerminal(BatchRunStatus.FAILED));
+        assertTrue(BatchJobService.isRetryableTerminal(BatchRunStatus.TIMEOUT));
+        assertTrue(BatchJobService.isRetryableTerminal(BatchRunStatus.ABORTED));
+    }
+
+    @Test
+    void 同一逻辑日的失败重提复用runId重新排队() {
+        BatchJobService service = newService(props("/bin/echo {job}"));
+        BatchRun first = service.submit(LakeJobs.INGEST, null, "2026-12-08", "daily");
+        assertEquals(RunKind.DAILY, first.runKind());
+        assertEquals(LocalDate.parse("2026-12-08"), first.logicalDate());
+
+        // 模拟一次 RETRYABLE 失败：退出码 3
+        store.finish(first.finished(BatchRunStatus.FAILED, 3, "瞬时故障", 100));
+
+        BatchRun retried = service.submit(LakeJobs.INGEST, null, "2026-12-08", "daily");
+        assertEquals(first.id(), retried.id(), "同一逻辑日不能新增第二条运行记录");
+        assertEquals(BatchRunStatus.QUEUED, retried.status(), "重提必须让它真的再跑一次");
+        assertEquals(1, store.recent(10).size());
+    }
+
+    @Test
+    void 回填与日常是两条独立的逻辑运行() {
+        BatchJobService service = newService(props("/bin/echo {job}"));
+        BatchRun daily = service.submit(LakeJobs.INGEST, null, "2026-12-08", "daily");
+        BatchRun backfill = service.submit(LakeJobs.INGEST, null, "2026-12-08", "backfill");
+        assertNotEquals(daily.id(), backfill.id());
+        assertEquals(RunKind.BACKFILL, backfill.runKind());
+        assertEquals(2, store.recent(10).size());
+    }
+
+    @Test
+    void 回填必须显式带逻辑日() {
+        BatchJobService service = newService(props("/bin/echo {job}"));
+        ApiException e = assertThrows(ApiException.class,
+                () -> service.submit(LakeJobs.INGEST, null, null, "backfill"));
+        assertEquals(ErrorCode.BATCH_KEY_INVALID, e.code());
+    }
+
+    @Test
+    void 前置作业未成功时拒绝提交() {
+        LakeProperties properties = props("/bin/echo {job}");
+        properties.getBatch().setDependencies(Map.of(LakeJobs.TRANSFORM, LakeJobs.INGEST));
+        BatchJobService service = newService(properties);
+
+        ApiException blocked = assertThrows(ApiException.class,
+                () -> service.submit(LakeJobs.TRANSFORM, null, "2026-12-08", "daily"));
+        assertEquals(ErrorCode.BATCH_NOT_READY, blocked.code());
+
+        // 前置就位（同一逻辑日的 ingest 成功）后放行
+        String ingestKey = RunKind.DAILY.idempotencyKey(LakeJobs.INGEST, "2026-12-08");
+        BatchRun upstream = new BatchRun("run-upstream", LakeJobs.INGEST, "--job ingest",
+                BatchRunStatus.SUCCEEDED, 0, Instant.now(), Instant.now(), 10L, null, "完成",
+                Instant.now(), LocalDate.parse("2026-12-08"), RunKind.DAILY, null);
+        store.insert(upstream, identity.id());
+        store.recordIdempotency(ingestKey, upstream.id());
+
+        BatchRun submitted = service.submit(LakeJobs.TRANSFORM, null, "2026-12-08", "daily");
+        assertEquals(BatchRunStatus.QUEUED, submitted.status());
+    }
+
+    @Test
+    void 幂等重放不受前置状态变化影响() {
+        LakeProperties properties = props("/bin/echo {job}");
+        properties.getBatch().setDependencies(Map.of(LakeJobs.TRANSFORM, LakeJobs.INGEST));
+        BatchJobService service = newService(properties);
+
+        String upstreamKey = RunKind.DAILY.idempotencyKey(LakeJobs.INGEST, "2026-12-08");
+        BatchRun upstream = new BatchRun("run-upstream", LakeJobs.INGEST, "--job ingest",
+                BatchRunStatus.SUCCEEDED, 0, Instant.now(), Instant.now(), 10L, null, "完成",
+                Instant.now(), LocalDate.parse("2026-12-08"), RunKind.DAILY, null);
+        store.insert(upstream, identity.id());
+        store.recordIdempotency(upstreamKey, upstream.id());
+
+        BatchRun first = service.submit(LakeJobs.TRANSFORM, null, "2026-12-08", "daily");
+        // 前置后来失败了：重放仍应返回原记录，而不是变成 409
+        store.finish(upstream.finished(BatchRunStatus.FAILED, 1, "上游被重跑", 10));
+
+        BatchRun replay = service.submit(LakeJobs.TRANSFORM, null, "2026-12-08", "daily");
+        assertEquals(first.id(), replay.id(), "同一逻辑运行的重放不能因为前置变化变成 409");
+    }
+
+    @Test
+    void 运行列表可以按逻辑日过滤() {
+        BatchJobService service = newService(props("/bin/echo {job}"));
+        store.insert(runOn("run-1208", "2026-12-08"), identity.id());
+        store.insert(runOn("run-1209", "2026-12-09"), identity.id());
+
+        assertEquals(2, service.list(20).runs().size());
+        List<BatchRun> filtered = service.list(20, "2026-12-08").runs();
+        assertEquals(1, filtered.size());
+        assertEquals("run-1208", filtered.getFirst().id());
+        assertEquals(2, service.list(20, null).runs().size(), "不传 date 时不过滤");
+        assertEquals(2, service.list(20, " ").runs().size(), "空白 date 视同不过滤");
+
+        ApiException badDate = assertThrows(ApiException.class, () -> service.list(20, "2026/12/08"));
+        assertEquals(ErrorCode.BATCH_KEY_INVALID, badDate.code());
+    }
+
+    private static BatchRun runOn(String id, String logicalDate) {
+        LocalDate date = LocalDate.parse(logicalDate);
+        return new BatchRun(id, LakeJobs.INIT, "--job init", BatchRunStatus.SUCCEEDED, 0,
+                Instant.parse(logicalDate + "T01:00:00Z"), Instant.parse(logicalDate + "T01:00:05Z"),
+                5_000L, null, "完成", Instant.parse(logicalDate + "T01:00:00Z"), date, RunKind.DAILY, null);
     }
 
     private static AuditService auditService() {
@@ -445,7 +560,7 @@ class BatchJobServiceTest {
         newService(properties); // 初始化 store / logs / identity / liveRuns 等替身
         AtomicInteger polls = new AtomicInteger();
         BatchJobService service = new BatchJobService(properties, noHistory(), store, logs, identity,
-                liveRuns, auditService(), auditTextStore(), metrics(), Schedulers.immediate()) {
+                liveRuns, auditService(), auditTextStore(), metrics(), null, Schedulers.immediate()) {
             @Override
             public RunsView list(int limit) {
                 polls.incrementAndGet();
@@ -520,6 +635,35 @@ class BatchJobServiceTest {
         @Override
         public Optional<BatchRun> find(String id) {
             return Optional.ofNullable(runs.get(id));
+        }
+
+        @Override
+        public Optional<BatchRun> findByLogicalRun(
+                String job,
+                LocalDate logicalDate,
+                RunKind runKind) {
+            return runs.values().stream()
+                    .filter(run -> job.equals(run.job())
+                            && logicalDate.equals(run.logicalDate())
+                            && runKind == run.runKind())
+                    .findFirst();
+        }
+
+        /** 与 JdbcRunStateStore 同语义：只把失败终态改回 QUEUED，同一 run_id 不放新记录 */
+        @Override
+        public synchronized boolean requeue(BatchRun run, int maxQueued) {
+            if (queuedCount() >= maxQueued) {
+                return false;
+            }
+            BatchRun current = runs.get(run.id());
+            if (current == null || !BatchJobService.isRetryableTerminal(current.status())) {
+                return false;
+            }
+            Instant now = Instant.now();
+            runs.put(run.id(), new BatchRun(current.id(), current.job(), current.command(),
+                    BatchRunStatus.QUEUED, null, now, null, null, current.logFile(),
+                    "重新排队（重试）", now, current.logicalDate(), current.runKind(), null));
+            return true;
         }
 
         @Override

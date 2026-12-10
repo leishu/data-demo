@@ -70,5 +70,32 @@ public class InitJob implements LakeJob {
             System.out.println("[init] 回填旧运行记录的时间列 " + legacy + " 行（按 UTC 墙钟解释旧 timestamp）");
             spark.sql(Migrations.backfillBatchRunsEpoch(platformConfig));
         }
+        // G02：逻辑日/运行类型/失败分级列
+        addColumnsIfMissing(spark, platformConfig, columns, "logical_date", "run_kind");
+        addColumnsIfMissing(spark, platformConfig, columns, "failure_class");
+    }
+
+    /** 按实际缺失的列补 ADD COLUMNS；列已存在时跳过，幂等可重跑。 */
+    private void addColumnsIfMissing(
+            SparkSession spark,
+            PlatformConfig platformConfig,
+            List<String> existingColumns,
+            String... expectedColumns) {
+        List<String> missing = new ArrayList<>();
+        for (String col : expectedColumns) {
+            if (!existingColumns.contains(col)) {
+                missing.add(Migrations.columnDefinition(col));
+            }
+        }
+        if (missing.isEmpty()) {
+            return;
+        }
+        System.out.println("[init] ops.batch_runs 缺少列，ADD COLUMNS: " + missing);
+        // 根据列名选择迁移模板
+        if (List.of(expectedColumns).contains("failure_class")) {
+            spark.sql(Migrations.addBatchRunsFailureClass(platformConfig, missing));
+        } else {
+            spark.sql(Migrations.addBatchRunsRunMeta(platformConfig, missing));
+        }
     }
 }

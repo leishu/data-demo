@@ -1,6 +1,8 @@
 package com.demo.lake.batch;
 
 import com.demo.lake.common.batch.BatchRunStatus;
+import com.demo.lake.common.batch.FailureClass;
+import com.demo.lake.common.batch.RunKind;
 import com.demo.lake.common.catalog.LakeTables;
 import com.demo.lake.common.catalog.TableRef;
 import com.demo.lake.common.cli.Args;
@@ -13,6 +15,8 @@ import org.apache.spark.sql.types.StructType;
 
 import java.sql.Timestamp;
 import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneOffset;
 import java.util.Collections;
 
 /**
@@ -48,6 +52,7 @@ final class RunRecordWriter {
         long durationMs = finishedAt.toEpochMilli() - startedAt.toEpochMilli();
         TableRef table = TableRef.of(platformConfig.catalogName(), LakeTables.OPS_SCHEMA, LakeTables.BATCH_RUNS);
         try {
+            // 显式列清单：Iceberg 表加列后 writeTo(...).append() 不写列会挂
             StructType schema = new StructType()
                     .add("run_id", DataTypes.StringType, false)
                     .add("job", DataTypes.StringType, false)
@@ -61,8 +66,14 @@ final class RunRecordWriter {
                     .add("message", DataTypes.StringType, true)
                     // 权威时间：epoch 毫秒。旧 timestamp 列保留可读墙钟，但读取侧不再依赖它
                     .add("started_ms", DataTypes.LongType, false)
-                    .add("finished_ms", DataTypes.LongType, false);
+                    .add("finished_ms", DataTypes.LongType, false)
+                    .add("logical_date", DataTypes.DateType, true)
+                    .add("run_kind", DataTypes.StringType, true)
+                    .add("failure_class", DataTypes.StringType, true);
 
+            LocalDate logicalDate = resolveLogicalDate(args);
+            RunKind runKind = resolveRunKind(args);
+            FailureClass failureClass = FailureClass.fromExitCode(exitCode);
             Row row = RowFactory.create(
                     runId,
                     args.job(),
@@ -75,7 +86,10 @@ final class RunRecordWriter {
                     env(),
                     truncate(message, MAX_MESSAGE),
                     startedAt.toEpochMilli(),
-                    finishedAt.toEpochMilli());
+                    finishedAt.toEpochMilli(),
+                    logicalDate == null ? null : java.sql.Date.valueOf(logicalDate),
+                    runKind.name(),
+                    failureClass == null ? null : failureClass.name());
 
             spark.createDataFrame(Collections.singletonList(row), schema)
                     .writeTo(table.fqn())
@@ -85,6 +99,33 @@ final class RunRecordWriter {
             // 明确告诉人「这不是作业失败」，否则看日志的人会以为要重跑
             System.out.println("[run-record] 写入 " + table.fqn() + " 失败（不影响作业结果）: " + e.getMessage());
         }
+    }
+
+    /** 逻辑日优先级：--logical-date &gt; 服务端注入的 BATCH_LOGICAL_DATE &gt; UTC 今天。 */
+    private static LocalDate resolveLogicalDate(Args args) {
+        String raw = args.get("logical-date");
+        if (raw != null && !raw.isBlank()) {
+            return LocalDate.parse(raw.trim());
+        }
+        String fromEnv = envValue("BATCH_LOGICAL_DATE");
+        if (fromEnv != null) {
+            return LocalDate.parse(fromEnv);
+        }
+        return LocalDate.now(ZoneOffset.UTC);
+    }
+
+    /** 运行类型优先级：服务端注入的 BATCH_RUN_KIND &gt; --backfill 标志 &gt; DAILY。 */
+    private static RunKind resolveRunKind(Args args) {
+        String fromEnv = envValue("BATCH_RUN_KIND");
+        if (fromEnv != null) {
+            return RunKind.valueOf(fromEnv.toUpperCase(java.util.Locale.ROOT));
+        }
+        return args.flag("backfill") ? RunKind.BACKFILL : RunKind.DAILY;
+    }
+
+    private static String envValue(String key) {
+        String value = System.getenv(key);
+        return value == null || value.isBlank() ? null : value.trim();
     }
 
     static String env() {

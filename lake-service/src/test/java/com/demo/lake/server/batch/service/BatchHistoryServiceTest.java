@@ -57,6 +57,57 @@ class BatchHistoryServiceTest {
         }
     }
 
+    @Test
+    void 归档读取带回逻辑日运行类型与失败分级() {
+        QueryService queryService = new QueryService(null, null, null, null, null, null) {
+            @Override
+            public QueryResult executeQuiet(
+                    String sql,
+                    Integer maxRows,
+                    Object... params) {
+                if (sql.contains("information_schema.tables")) {
+                    return result(List.of(List.of("1")));
+                }
+                return result(List.of(List.of(
+                        "run-1", "quality", "--job quality", "FAILED", "4",
+                        "1761900000000", "1761900005000", "5000", "", "失败",
+                        "2026-12-01", "BACKFILL", "BLOCKING")));
+            }
+        };
+        BatchHistoryService history = new BatchHistoryService(queryService, PlatformConfig.load());
+
+        var run = history.find("run-1");
+
+        assertEquals("2026-12-01", run.logicalDate().toString());
+        assertEquals(com.demo.lake.common.batch.RunKind.BACKFILL, run.runKind());
+        assertEquals(com.demo.lake.common.batch.FailureClass.BLOCKING, run.failureClass());
+    }
+
+    @Test
+    void 老归档没有失败分级时按退出码补() {
+        QueryService queryService = new QueryService(null, null, null, null, null, null) {
+            @Override
+            public QueryResult executeQuiet(
+                    String sql,
+                    Integer maxRows,
+                    Object... params) {
+                if (sql.contains("information_schema.tables")) {
+                    return result(List.of(List.of("1")));
+                }
+                return result(List.of(List.of(
+                        "run-2", "ingest", "--job ingest", "FAILED", "3",
+                        "1761900000000", "1761900005000", "5000", "", "失败",
+                        "", "", "")));
+            }
+        };
+        BatchHistoryService history = new BatchHistoryService(queryService, PlatformConfig.load());
+
+        var run = history.find("run-2");
+
+        assertEquals(com.demo.lake.common.batch.FailureClass.RETRYABLE, run.failureClass(),
+                "老记录 failure_class 为空时必须按退出码 3 补成 RETRYABLE");
+    }
+
     private static QueryResult result(List<List<String>> rows) {
         return new QueryResult(List.of(), rows, rows.size(), false, 0, null);
     }

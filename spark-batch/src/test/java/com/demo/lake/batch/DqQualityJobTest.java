@@ -1,6 +1,7 @@
 package com.demo.lake.batch;
 
 import com.demo.lake.batch.job.QualityJob;
+import com.demo.lake.common.batch.BlockingJobException;
 import com.demo.lake.common.batch.LakeJobs;
 import com.demo.lake.common.catalog.LakeTables;
 import com.demo.lake.common.catalog.TableRef;
@@ -102,7 +103,8 @@ class DqQualityJobTest {
     void 注入重复单和负金额后作业失败且结果表留下证据() {
         Args args = Args.parse(new String[]{"--job", LakeJobs.QUALITY, "--run-id", "dq-fault-run",
                 "--inject-faults"});
-        IllegalStateException failure = assertThrows(IllegalStateException.class,
+        // ERROR 项超标走 BlockingJobException：BatchApp 映射成退出码 4，调度器不重试并阻断下游
+        BlockingJobException failure = assertThrows(BlockingJobException.class,
                 () -> new QualityJob().run(spark, platformConfig, args));
         assertTrue(failure.getMessage().contains("数据质量检查失败"), failure.getMessage());
 

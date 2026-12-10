@@ -57,6 +57,13 @@ public final class RunIds {
         if (args.has(ARG)) {
             throw new IllegalArgumentException("回填不能同时指定 --run-id，请用 --backfill-key 作为幂等键");
         }
+        // 被 lake-service 拉起时以服务端 ID 为准：归档、状态库、日志必须指向同一次运行。
+        // CLI 直跑没有该环境变量，仍按 --backfill-key 编出确定性 ID。
+        String fromEnv = env(ENV);
+        if (fromEnv != null) {
+            args.put(ARG, fromEnv);
+            return fromEnv;
+        }
         String backfillKey = args.get("backfill-key");
         if (backfillKey == null || !backfillKey.matches("[A-Za-z0-9][A-Za-z0-9_-]{0,127}")) {
             throw new IllegalArgumentException("--backfill-key 只允许字母/数字/下划线/连字符，长度 1-128");

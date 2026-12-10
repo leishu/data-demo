@@ -1,5 +1,6 @@
 package com.demo.lake.server.batch.service;
 
+import com.demo.lake.common.batch.RunKind;
 import com.demo.lake.server.exception.ApiException;
 import com.demo.lake.server.exception.ErrorCode;
 import com.demo.lake.server.batch.store.RunningRunRegistry;
@@ -35,6 +36,9 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HexFormat;
@@ -61,6 +65,8 @@ public class BatchJobService {
     private static final int MAX_IDEMPOTENCY_KEY = 128;
     /** SSE 源一次取的上限；各订阅者再按自己的 limit 截断 */
     private static final int STREAM_LIMIT = 100;
+    /** 列表接口一次最多返回多少条；按逻辑日过滤时也用它当读取窗口的上界 */
+    private static final int MAX_LIST_LIMIT = 100;
     /** 详情里等待湖表终态的探测间隔：SSE 每 500ms 调一次 get()，不能每次都打 Trino */
     private static final long ARCHIVE_CHECK_INTERVAL_MS = 2_000;
     private static final int MAX_ARCHIVE_CHECKS = 1_000;
@@ -71,6 +77,9 @@ public class BatchJobService {
     /** 子进程从这两个环境变量拿到服务端的运行 ID 与日志路径，写进 ops.batch_runs */
     static final String ENV_RUN_ID = "BATCH_RUN_ID";
     static final String ENV_RUN_LOG = "BATCH_RUN_LOG";
+    /** 逻辑日与运行类型：子进程据此写一致的归档，ingest 回填也靠它进入 --backfill 模式 */
+    static final String ENV_LOGICAL_DATE = "BATCH_LOGICAL_DATE";
+    static final String ENV_RUN_KIND = "BATCH_RUN_KIND";
     private static final String INGEST_SOURCE_ARG = "--ingest-source";
 
     private final LakeProperties properties;
@@ -82,6 +91,7 @@ public class BatchJobService {
     private final AuditService auditService;
     private final AuditTextStore auditTextStore;
     private final LakeMetrics metrics;
+    private final ReadinessService readinessService;
     private final Scheduler blocking;
     private final Disposable.Composite maintenance = Disposables.composite();
 
@@ -98,9 +108,21 @@ public class BatchJobService {
     /** 每个 run 下次允许查湖表终态的时刻，避免 SSE 轮询把 Trino 打爆 */
     private final ConcurrentMap<String, Long> archiveChecks = new ConcurrentHashMap<>();
 
+    /** 连续失联周期计数：runId -> 已连续多少轮没拿到湖表终态 */
+    private final ConcurrentMap<String, Integer> lostCycles = new ConcurrentHashMap<>();
+
     @PostConstruct
     void startMaintenance() {
         LakeProperties.Batch.State conf = properties.getBatch().getState();
+        // 配置守卫：staleAfterSeconds 必须大于 2 倍心跳周期，对账周期必须小于 staleAfterSeconds
+        if (conf.getStaleAfterSeconds() <= 2 * conf.getHeartbeatSeconds()) {
+            throw new IllegalStateException("配置非法: staleAfterSeconds(" + conf.getStaleAfterSeconds()
+                    + ") 必须大于 2 × heartbeatSeconds(" + conf.getHeartbeatSeconds() + ")");
+        }
+        if (conf.getReconcileSeconds() >= conf.getStaleAfterSeconds()) {
+            throw new IllegalStateException("配置非法: reconcileSeconds(" + conf.getReconcileSeconds()
+                    + ") 必须小于 staleAfterSeconds(" + conf.getStaleAfterSeconds() + ")");
+        }
         // concatMap 而不是 flatMap：同一时刻只有一轮在跑。
         // onBackpressureLatest + concatMap(fn, 1)：上一轮没跑完就只保留最新一个 tick，
         // 既不会叠出并发轮次，也不会让 interval 因下游暂时没需求而报 "Could not emit tick"
@@ -133,8 +155,9 @@ public class BatchJobService {
                 .subscribe(ignored -> { }, e -> log.error("运行状态对账定时器异常退出", e)));
     }
 
-    /** 失联的 RUNNING：能从湖表拿到终态就采纳，否则落「实例失联」终态；顺带重算并发计数、清理过期日志行 */
+    /** 失联的 RUNNING：能从湖表拿到终态就采纳，否则按连续失联周期落终态；顺带重算并发计数、清理过期日志行 */
     private void reconcile() {
+        long startMs = System.currentTimeMillis();
         auditTextStore.purge(Instant.now());
         int removed = logStore.purge(Instant.now().minus(
                 Math.max(1, properties.getBatch().getState().getLogRetentionDays()), java.time.temporal.ChronoUnit.DAYS));
@@ -143,23 +166,52 @@ public class BatchJobService {
         }
         // 兜底：旧版本只落终态没减计数时会留下泄漏，按真实 RUNNING 数重算（与认领/终态共用行锁）
         state.syncRunningCounter();
-        Instant cutoff = Instant.now().minusSeconds(Math.max(30, properties.getBatch().getState().getStaleAfterSeconds()));
-        for (BatchRun stale : state.staleRunning(cutoff)) {
-            BatchRun archived = history.find(stale.id());
+        LakeProperties.Batch.State conf = properties.getBatch().getState();
+        Instant cutoff = Instant.now().minusSeconds(Math.max(30, conf.getStaleAfterSeconds()));
+        List<BatchRun> staleRuns = state.staleRunning(cutoff);
+        metrics.setRunningStale(staleRuns.size());
+        // 每轮最多处理 staleBatch 条，避免大批失联时对账时长无界
+        int staleBatch = Math.max(1, conf.getStaleBatch());
+        int staleCycles = Math.max(1, conf.getStaleCycles());
+        int processed = 0;
+        for (BatchRun stale : staleRuns) {
+            if (processed >= staleBatch) {
+                log.warn("对账：本轮失联 RUNNING 超过 {} 条，剩余 {} 条下轮再处理", staleBatch,
+                        staleRuns.size() - processed);
+                break;
+            }
+            processed++;
+            BatchHistoryService.Lookup lookup = history.lookup(stale.id());
+            if (lookup.status() == BatchHistoryService.LookupStatus.UNAVAILABLE) {
+                // 查询不可用不等于作业失联：本轮跳过，不计入失联周期
+                log.info("对账：{} 湖表暂不可查，本轮跳过（不累计失联周期）", stale.id());
+                continue;
+            }
+            BatchRun archived = lookup.run();
             if (isArchivedTerminal(archived)) {
                 state.finish(archived);
+                lostCycles.remove(stale.id());
                 log.info("对账：{} 采纳湖表终态 {}", stale.id(), archived.status());
             } else {
-                state.markLost(stale.id(), "运行实例失联（心跳超时），请查看作业日志", Instant.now());
-                log.warn("对账：{} 没有可用终态，标记实例失联", stale.id());
+                // 连续失联周期计数：Trino 抖动时不急于落终态
+                int cycles = lostCycles.merge(stale.id(), 1, Integer::sum);
+                if (cycles >= staleCycles) {
+                    state.markLost(stale.id(), "运行实例失联（连续 " + cycles + " 个对账周期无心跳），请查看作业日志",
+                            Instant.now());
+                    lostCycles.remove(stale.id());
+                    metrics.batchLost();
+                    log.warn("对账：{} 连续 {} 个周期没有可用终态，标记实例失联", stale.id(), cycles);
+                } else {
+                    log.info("对账：{} 暂无湖表终态（第 {}/{} 个周期），暂不标记失联", stale.id(), cycles, staleCycles);
+                }
             }
         }
         // K8s watch 随进程消失、停机被记成 ABORTED 的作业：湖表终态写入后仍有机会被采纳。
         // 窗口 + 每轮条数都设上限，避免积压时每分钟对 Trino 发大量 find。
         Instant recoverableSince = Instant.now().minus(
-                Math.max(1, properties.getBatch().getState().getRecoverableWindowMinutes()),
+                Math.max(1, conf.getRecoverableWindowMinutes()),
                 java.time.temporal.ChronoUnit.MINUTES);
-        int recoverableBatch = Math.max(1, properties.getBatch().getState().getRecoverableBatch());
+        int recoverableBatch = Math.max(1, conf.getRecoverableBatch());
         for (BatchRun recoverable : state.recoverableTerminals(recoverableSince, recoverableBatch)) {
             BatchRun archived = history.find(recoverable.id());
             if (isArchivedTerminal(archived)) {
@@ -169,6 +221,7 @@ public class BatchJobService {
                         recoverable.status());
             }
         }
+        metrics.batchReconcileDuration(System.currentTimeMillis() - startMs);
     }
 
     /**
@@ -183,11 +236,23 @@ public class BatchJobService {
         return status != null && status.isTerminal();
     }
 
+    /** 兼容旧调用方：不带逻辑日/运行类型时退化为纯幂等键提交。 */
+    public BatchRun submit(String job, String idempotencyKey) {
+        return submit(job, idempotencyKey, null, null);
+    }
+
     /**
      * 提交作业：校验白名单后先落 QUEUED。带 Idempotency-Key 的重复请求直接返回原记录，
      * 不会重复起作业。
+     *
+     * <p>逻辑日与运行类型决定幂等键的推导：daily → {@code lake-<job>-<date>}，
+     * backfill → {@code lake-backfill-<job>-<date>}。客户端传入的 key 与推导值不一致时拒绝。</p>
      */
-    public BatchRun submit(String job, String idempotencyKey) {
+    public BatchRun submit(
+            String job,
+            String idempotencyKey,
+            String logicalDateHeader,
+            String runKindHeader) {
         LakeProperties.Batch conf = properties.getBatch();
         if (!conf.isEnabled()) {
             throw new ApiException(ErrorCode.BATCH_DISABLED, "批作业编排已关闭");
@@ -197,27 +262,47 @@ public class BatchJobService {
                     "不支持的作业: " + job + "，可选: " + conf.getAllowedJobs(),
                     Map.of("job", String.valueOf(job), "allowedJobs", conf.getAllowedJobs()));
         }
-        String key = idempotencyKey == null || idempotencyKey.isBlank() ? null : idempotencyKey.trim();
+        // 解析逻辑日：缺省 UTC 今天；backfill 必须显式带日期
+        LocalDate logicalDate = resolveLogicalDate(logicalDateHeader);
+        RunKind runKind = RunKind.from(runKindHeader);
+        if (runKind == RunKind.BACKFILL && (logicalDateHeader == null || logicalDateHeader.isBlank())) {
+            throw new ApiException(ErrorCode.BATCH_KEY_INVALID,
+                    "backfill 必须带 X-Logical-Date 头", Map.of());
+        }
+        String derivedKey = runKind.idempotencyKey(job, logicalDate.toString());
+        String key = resolveKey(idempotencyKey, derivedKey);
         if (key != null && (key.length() > MAX_IDEMPOTENCY_KEY || !IDEMPOTENCY_KEY.matcher(key).matches())) {
             throw new ApiException(ErrorCode.BATCH_KEY_INVALID,
                     "Idempotency-Key 只能是字母数字与 . _ : -，最长 128 字符",
                     Map.of("maxLength", MAX_IDEMPOTENCY_KEY));
         }
-        if (key != null) {
-            BatchRun existing;
-            try {
-                existing = state.findByIdempotencyKey(key).orElse(null);
-            } catch (RuntimeException e) {
-                // 提交快路径也必须和 submitQueued 一样映射成 503，不能漏成通用 500
-                log.error("查幂等键失败 {}", key, e);
-                throw new ApiException(ErrorCode.BATCH_STATE_DB_UNAVAILABLE,
-                        "运行状态库不可用，无法提交作业", Map.of(), e);
+        // 幂等查找必须早于前置校验：同一逻辑运行的重放应返回原记录，
+        // 不能因为上游状态已变化（readiness 过期、前置被重跑）把重放变成 409。
+        int maxQueued = Math.max(1, conf.getMaxQueuedJobs());
+        BatchRun existing = findExistingRun(job, key, logicalDate, runKind);
+        if (existing != null) {
+            // 同一逻辑运行已失败：保持 run_id 重新排队，让调度器的 RETRYABLE 重试真正再跑一次
+            if (isRetryableTerminal(existing.status())) {
+                if (!state.requeue(existing, maxQueued)) {
+                    metrics.batchQueueRejected(job);
+                    throw new ApiException(ErrorCode.BATCH_QUEUE_FULL,
+                            "排队中的作业已达上限 " + maxQueued + "，请等队列消化后再提交",
+                            Map.of("limit", maxQueued));
+                }
+                BatchRun requeued = state.find(existing.id()).orElse(existing);
+                auditService.record("batch.requeue", "batch-service", Map.of(
+                        "run_id", requeued.id(), "job", job,
+                        "logical_date", logicalDate.toString(), "run_kind", runKind.name()));
+                log.info("失败重试已重新排队 {} -> {}（date={} kind={}）",
+                        job, requeued.id(), logicalDate, runKind);
+                return requeued;
             }
-            if (existing != null) {
-                log.info("幂等命中 {} -> {}", key, existing.id());
-                return existing;
-            }
+            log.info("幂等命中 {} -> {}", key, existing.id());
+            return existing;
         }
+
+        // 前置校验（纵深防御）：运行依赖 + 就绪依赖
+        checkDependencies(job, logicalDate, runKind);
 
         String command = withIngestSource(
                 conf.getCommandTemplate().replace("{job}", job),
@@ -232,9 +317,9 @@ public class BatchJobService {
             throw new IllegalStateException("无法创建日志目录: " + logFile.getParent(), e);
         }
 
-        int maxQueued = Math.max(1, conf.getMaxQueuedJobs());
         BatchRun run = new BatchRun(id, job, command, BatchRunStatus.QUEUED, null,
-                Instant.now(), null, null, logFile.toString(), "已排队，等待调度");
+                Instant.now(), null, null, logFile.toString(), "已排队，等待调度",
+                Instant.now(), logicalDate, runKind, null);
         // 幂等查键 + 队列深度检查 + 插入在存储层的一次提交锁里完成，多实例并发刷接口也不会越过上限
         String winner;
         try {
@@ -255,24 +340,120 @@ public class BatchJobService {
         }
         if (!run.id().equals(winner)) {
             log.info("幂等命中 {} -> {}", key, winner);
-            BatchRun existing;
+            BatchRun winnerRun;
             try {
-                existing = state.find(winner).orElse(null);
+                winnerRun = state.find(winner).orElse(null);
             } catch (RuntimeException e) {
                 log.error("查幂等命中的运行记录失败 {}", winner, e);
                 throw new ApiException(ErrorCode.BATCH_STATE_DB_UNAVAILABLE,
                         "运行状态库不可用，无法提交作业", Map.of(), e);
             }
-            if (existing == null) {
+            if (winnerRun == null) {
                 throw new IllegalStateException("幂等键指向的运行记录不存在: " + winner);
             }
-            return existing;
+            return winnerRun;
         }
         metrics.batchSubmitted(job);
         auditService.record("batch.submit", "batch-service", java.util.Map.of(
-                "run_id", id, "job", job, "idempotent", String.valueOf(key != null)));
-        log.info("批作业已排队 {} -> {}", job, id);
+                "run_id", id, "job", job, "idempotent", String.valueOf(key != null),
+                "logical_date", logicalDate.toString(), "run_kind", runKind.name()));
+        log.info("批作业已排队 {} -> {}（date={} kind={}）", job, id, logicalDate, runKind);
         return run;
+    }
+
+    /**
+     * 前置校验（纵深防御）：DAG 依赖的事实源是调度器，这里只做提交时的兜底检查。
+     *
+     * <p>1. 运行依赖：同逻辑日前置 job 有 SUCCEEDED；
+     * 2. 就绪依赖：readiness-jobs 里的 job 要求同日期就绪信号 ready=true。</p>
+     *
+     * <p>质量门不单独查 {@code ops.dq_results}：quality 作业在 ERROR 项超标时以
+     * {@code BlockingJobException}（退出码 4）失败，运行依赖的 SUCCEEDED 检查已经阻断下游。
+     * 再查一遍质量表只会把同一事实源复制成两份。</p>
+     */
+    private void checkDependencies(
+            String job,
+            LocalDate logicalDate,
+            RunKind runKind) {
+        LakeProperties.Batch conf = properties.getBatch();
+        String dateStr = logicalDate.toString();
+        // 1. 运行依赖
+        String upstream = conf.getDependencies().get(job);
+        if (upstream != null && !upstream.isBlank()) {
+            for (String dep : upstream.split(",")) {
+                String depJob = dep.trim();
+                if (depJob.isEmpty()) {
+                    continue;
+                }
+                String depKey = runKind.idempotencyKey(depJob, dateStr);
+                BatchRun depRun;
+                try {
+                    depRun = state.findByIdempotencyKey(depKey).orElse(null);
+                } catch (RuntimeException e) {
+                    throw new ApiException(ErrorCode.BATCH_STATE_DB_UNAVAILABLE,
+                            "运行状态库不可用，无法校验前置依赖", Map.of(), e);
+                }
+                if (depRun == null || depRun.status() != BatchRunStatus.SUCCEEDED) {
+                    throw new ApiException(ErrorCode.BATCH_NOT_READY,
+                            "前置作业未完成: " + depJob + "（date=" + dateStr + "）",
+                            Map.of("dependency", depJob, "expected", "SUCCEEDED",
+                                    "actual", depRun == null ? "NOT_FOUND" : depRun.status().name()));
+                }
+            }
+        }
+        // 2. 就绪依赖
+        if (conf.getReadinessJobs().contains(job)) {
+            com.demo.lake.server.batch.model.ReadinessView view = readinessService.check(job, dateStr);
+            if (!view.ready()) {
+                throw new ApiException(ErrorCode.BATCH_NOT_READY,
+                        "数据未就绪: " + String.join("; ", view.reasons()),
+                        Map.of("job", job, "date", dateStr, "reasons", view.reasons()));
+            }
+        }
+    }
+
+    /** 解析逻辑日：缺省 UTC 今天；格式非法时抛 BATCH_KEY_INVALID。 */
+    private static LocalDate resolveLogicalDate(String header) {
+        if (header == null || header.isBlank()) {
+            return LocalDate.now(ZoneOffset.UTC);
+        }
+        try {
+            return LocalDate.parse(header.trim());
+        } catch (DateTimeParseException e) {
+            throw new ApiException(ErrorCode.BATCH_KEY_INVALID,
+                    "X-Logical-Date 格式非法，要 YYYY-MM-DD: " + header, Map.of());
+        }
+    }
+
+    /** 客户端显式传 key 时保持原有契约；没传 key 时按 job/date/kind 推导。 */
+    private static String resolveKey(String clientKey, String derivedKey) {
+        return clientKey == null || clientKey.isBlank() ? derivedKey : clientKey.trim();
+    }
+
+    /**
+     * 找同一逻辑运行已有的记录：先按 Idempotency-Key（兼容历史/自定义 key），
+     * 再按 {@code (job, logical_date, run_kind)} 唯一约束兜底。两者都查是因为客户端
+     * 可能用不同的 key 重放同一天的运行。
+     */
+    private BatchRun findExistingRun(
+            String job,
+            String key,
+            LocalDate logicalDate,
+            RunKind runKind) {
+        try {
+            if (key != null) {
+                BatchRun byKey = state.findByIdempotencyKey(key).orElse(null);
+                if (byKey != null) {
+                    return byKey;
+                }
+            }
+            return state.findByLogicalRun(job, logicalDate, runKind).orElse(null);
+        } catch (RuntimeException e) {
+            // 提交快路径也必须和 submitQueued 一样映射成 503，不能漏成通用 500
+            log.error("查幂等/逻辑运行失败 job={} date={} kind={}", job, logicalDate, runKind, e);
+            throw new ApiException(ErrorCode.BATCH_STATE_DB_UNAVAILABLE,
+                    "运行状态库不可用，无法提交作业", Map.of(), e);
+        }
     }
 
     /**
@@ -334,15 +515,32 @@ public class BatchJobService {
 
     /** 运行状态库 ∪ 湖表历史，按 id 去重（终态优先），再按开始时间倒序截断 */
     public RunsView list(int limit) {
-        int cappedLimit = Math.clamp(limit, 1, 100);
+        return list(limit, null);
+    }
+
+    /**
+     * 带逻辑日过滤的列表。
+     *
+     * <p>过滤在内存里做（状态库与湖表各读一次，避免为演示规模再长一条 SQL），
+     * 所以带日期时要读比 limit 更大的窗口：否则最近 N 条全是别的日期，
+     * 目标日的记录会被窗口截掉、看起来像「那天没跑过」。窗口仍按列表接口上限封顶。</p>
+     *
+     * @param logicalDate 逻辑日 YYYY-MM-DD；null/空白表示不过滤
+     */
+    public RunsView list(
+            int limit,
+            String logicalDate) {
+        int cappedLimit = Math.clamp(limit, 1, MAX_LIST_LIMIT);
+        LocalDate filter = parseFilterDate(logicalDate);
+        int window = filter == null ? cappedLimit : MAX_LIST_LIMIT;
         Map<String, BatchRun> merged = new LinkedHashMap<>();
         try {
-            state.recent(cappedLimit).forEach(run -> merged.put(run.id(), run));
+            state.recent(window).forEach(run -> merged.put(run.id(), run));
         } catch (RuntimeException e) {
             log.warn("读运行状态失败（只显示湖表历史）: {}", e.getMessage());
         }
 
-        BatchHistoryService.Result persisted = history.recent(cappedLimit);
+        BatchHistoryService.Result persisted = history.recent(window);
         for (BatchRun run : persisted.runs()) {
             BatchRun current = merged.get(run.id());
             if (current == null || (isTerminal(run.status()) && !isTerminal(current.status()))) {
@@ -351,10 +549,24 @@ public class BatchJobService {
         }
 
         List<BatchRun> ordered = merged.values().stream()
+                .filter(run -> filter == null || filter.equals(run.logicalDate()))
                 .sorted(NEWEST_FIRST)
                 .limit(cappedLimit)
                 .toList();
         return new RunsView(ordered, persisted.history());
+    }
+
+    /** 列表过滤用的逻辑日：非法格式直接 400，别静默返回空列表让人以为没数据。 */
+    private static LocalDate parseFilterDate(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return null;
+        }
+        try {
+            return LocalDate.parse(raw.trim());
+        } catch (DateTimeParseException e) {
+            throw new ApiException(ErrorCode.BATCH_KEY_INVALID,
+                    "date 必须是 YYYY-MM-DD: " + raw, Map.of());
+        }
     }
 
     /**
@@ -399,6 +611,20 @@ public class BatchJobService {
 
     private static boolean isTerminal(BatchRunStatus status) {
         return status != null && status.isTerminal();
+    }
+
+    /**
+     * 是否是「跑过但没成功」的终态：这类记录允许原地重新排队。
+     *
+     * <p>同一 {@code (job, logical_date, run_kind)} 只允许一条记录，所以调度器的 RETRYABLE
+     * 重试与人工作废重跑都只能复用原 run_id（{@link RunStateStore#requeue}），不能另起一条。
+     * SUCCEEDED 走幂等命中直接返回；QUEUED/RUNNING 还在被调度器推进，重排会把正在跑的作业
+     * 打回队列，所以都不在这里。</p>
+     */
+    static boolean isRetryableTerminal(BatchRunStatus status) {
+        return status == BatchRunStatus.FAILED
+                || status == BatchRunStatus.TIMEOUT
+                || status == BatchRunStatus.ABORTED;
     }
 
     private boolean shouldCheckArchive(String id) {
@@ -467,7 +693,10 @@ public class BatchJobService {
             String command,
             String job,
             String ingestSource) {
-        boolean needsSource = LakeJobs.INGEST.equals(job) || LakeJobs.ALL.equals(job);
+        // readiness 也读落地区：源目录必须与 ingest 看到的是同一个，否则信号会写到另一个 source 名下
+        boolean needsSource = LakeJobs.INGEST.equals(job)
+                || LakeJobs.ALL.equals(job)
+                || LakeJobs.READINESS.equals(job);
         if (!needsSource || ingestSource == null || ingestSource.isBlank()) {
             return command;
         }

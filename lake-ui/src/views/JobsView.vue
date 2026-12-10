@@ -6,7 +6,7 @@ import { ElMessageBox } from 'element-plus/es/components/message-box/index.mjs'
 import { Loading } from '@element-plus/icons-vue'
 import { api, watchRun, watchRuns } from '@/api'
 import { loadConfig, store } from '@/store'
-import { fmtDuration, fmtJobStatus, fmtTime, statusTone, tagType } from '@/utils'
+import { fmtDuration, fmtFailureClass, fmtJobStatus, fmtTime, statusTone, tagType } from '@/utils'
 import ErrorNotice from '@/components/ErrorNotice.vue'
 import JobCard from '@/components/JobCard.vue'
 
@@ -55,7 +55,8 @@ const logText = computed(() => (logTail.value.length ? logTail.value.join('\n') 
 /** 未选中时也渲染同样的详情骨架，避免点击时卡片高度突变导致页面闪一下 */
 const detailRun = computed(() => activeRun.value || {
   id: null, job: null, command: null, status: null, exitCode: null,
-  startedAt: null, finishedAt: null, durationMs: null, logFile: null, message: null
+  startedAt: null, finishedAt: null, durationMs: null, logFile: null, message: null,
+  logicalDate: null, runKind: null, failureClass: null
 })
 const isRunning = computed(() => activeRun.value && activeRun.value.status === 'RUNNING')
 const historyNotice = computed(() => {
@@ -455,6 +456,16 @@ onUnmounted(() => {
               </el-tag>
             </template>
           </el-table-column>
+          <el-table-column label="逻辑日" width="96">
+            <template #default="{ row }"><span class="mono faint">{{ row.logicalDate || '—' }}</span></template>
+          </el-table-column>
+          <el-table-column label="类型" width="76">
+            <template #default="{ row }">
+              <span :class="row.runKind === 'BACKFILL' ? 'mono warn-text' : 'mono faint'">
+                {{ row.runKind === 'BACKFILL' ? '回填' : row.runKind ? '日常' : '—' }}
+              </span>
+            </template>
+          </el-table-column>
           <el-table-column label="开始" min-width="110">
             <template #default="{ row }"><span class="faint">{{ fmtTime(row.startedAt) }}</span></template>
           </el-table-column>
@@ -503,6 +514,10 @@ onUnmounted(() => {
         <el-descriptions-item label="命令" :span="2">
           <span class="mono wrap">{{ detailRun.command || '—' }}</span>
         </el-descriptions-item>
+        <el-descriptions-item label="逻辑日">{{ detailRun.logicalDate || '—' }}</el-descriptions-item>
+        <el-descriptions-item label="运行类型">
+          {{ detailRun.runKind === 'BACKFILL' ? '回填' : detailRun.runKind === 'DAILY' ? '日常' : '—' }}
+        </el-descriptions-item>
         <el-descriptions-item label="开始">{{ fmtTime(detailRun.startedAt) }}</el-descriptions-item>
         <el-descriptions-item label="结束">{{ fmtTime(detailRun.finishedAt) }}</el-descriptions-item>
         <el-descriptions-item label="耗时">{{ fmtDuration(detailRun.durationMs) }}</el-descriptions-item>
@@ -518,6 +533,17 @@ onUnmounted(() => {
           >
             {{ detailRun.exitCode === null || detailRun.exitCode === undefined ? '—' : detailRun.exitCode }}
           </span>
+        </el-descriptions-item>
+        <el-descriptions-item label="失败分级">
+          <el-tag
+            v-if="detailRun.failureClass"
+            size="small"
+            effect="light"
+            :type="detailRun.failureClass === 'RETRYABLE' ? 'warning' : 'danger'"
+          >
+            {{ fmtFailureClass(detailRun.failureClass) }}
+          </el-tag>
+          <span v-else class="faint">—</span>
         </el-descriptions-item>
         <el-descriptions-item label="日志文件" :span="2">
           <span class="mono wrap">{{ detailRun.logFile || '—' }}</span>

@@ -57,11 +57,26 @@ class StateDbDdlTest {
 
     @Test
     void 新增列定义与建表保持一致() {
+        // G02 加的三列也必须同时出现在 CREATE TABLE 里：否则新装环境要靠 ensureColumn 补，
+        // 建表语句就不再是「最新结构」的单一事实源，老库升级路径和新装路径也会不一致
         for (String definition : List.of(
                 StateDbDdl.batchRunsAddQueued().trim(),
-                StateDbDdl.batchRunsAddRecoverable().trim())) {
+                StateDbDdl.batchRunsAddRecoverable().trim(),
+                StateDbDdl.batchRunsAddLogicalDate().trim(),
+                StateDbDdl.batchRunsAddRunKind().trim(),
+                StateDbDdl.batchRunsAddFailureClass().trim())) {
             assertTrue(StateDbDdl.batchRuns().contains(definition), "建表与迁移的列定义不一致: " + definition);
             assertFalse(definition.contains(";"), "列定义片段不能带分号");
+        }
+    }
+
+    @Test
+    void 逻辑运行唯一索引覆盖三个维度() {
+        String index = StateDbDdl.batchRunsLogicalIndex();
+        assertTrue(index.contains("UNIQUE"), "必须是唯一索引: " + index);
+        assertTrue(index.contains(StateDbTables.BATCH_RUNS), "索引要落在 " + StateDbTables.BATCH_RUNS);
+        for (String column : List.of("job", "logical_date", "run_kind")) {
+            assertTrue(index.contains(column), "索引缺列 " + column + ": " + index);
         }
     }
 }

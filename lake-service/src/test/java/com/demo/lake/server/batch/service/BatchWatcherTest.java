@@ -50,7 +50,7 @@ class BatchWatcherTest {
         store.insert(run, "svc-a");
 
         BatchJobService jobs = new BatchJobService(properties, null, store, lateStore, new BatchIdentity(),
-                new RunningRunRegistry(), null, null, null, Schedulers.boundedElastic());
+                new RunningRunRegistry(), null, null, null, null, Schedulers.boundedElastic());
         BatchWatcher watcher = new BatchWatcher(jobs, lateStore, Schedulers.boundedElastic());
 
         List<BatchEvent> events = Collections.synchronizedList(new ArrayList<>());
@@ -84,7 +84,7 @@ class BatchWatcherTest {
         AtomicInteger gets = new AtomicInteger();
         CountDownLatch release = new CountDownLatch(1);
         BatchJobService jobs = new BatchJobService(properties, null, store, logStore, new BatchIdentity(),
-                new RunningRunRegistry(), null, null, null, Schedulers.boundedElastic()) {
+                new RunningRunRegistry(), null, null, null, null, Schedulers.boundedElastic()) {
             @Override
             public BatchRun get(String id) {
                 gets.incrementAndGet();
@@ -121,7 +121,7 @@ class BatchWatcherTest {
         store.insert(run, "svc-a");
 
         BatchJobService jobs = new BatchJobService(properties, null, store, logStore, new BatchIdentity(),
-                new RunningRunRegistry(), null, null, null, Schedulers.boundedElastic());
+                new RunningRunRegistry(), null, null, null, null, Schedulers.boundedElastic());
         BatchWatcher watcher = new BatchWatcher(jobs, logStore, Schedulers.boundedElastic());
 
         CountDownLatch firstStatus = new CountDownLatch(1);
@@ -168,7 +168,7 @@ class BatchWatcherTest {
         store.insert(run, "svc-a");
 
         BatchJobService jobs = new BatchJobService(new LakeProperties(), null, store, logStore,
-                new BatchIdentity(), new RunningRunRegistry(), null, null, null, Schedulers.boundedElastic());
+                new BatchIdentity(), new RunningRunRegistry(), null, null, null, null, Schedulers.boundedElastic());
         BatchWatcher watcher = new BatchWatcher(jobs, logStore, Schedulers.boundedElastic());
 
         List<BatchEvent> events = watcher.watch("watch-drain", 40)
@@ -186,7 +186,7 @@ class BatchWatcherTest {
         BatchJobServiceTest.InMemoryRunStateStore store = new BatchJobServiceTest.InMemoryRunStateStore();
         BatchJobServiceTest.InMemoryLogStore logStore = new BatchJobServiceTest.InMemoryLogStore();
         BatchJobService jobs = new BatchJobService(properties, null, store, logStore, new BatchIdentity(),
-                new RunningRunRegistry(), null, null, null, Schedulers.boundedElastic());
+                new RunningRunRegistry(), null, null, null, null, Schedulers.boundedElastic());
         BatchWatcher watcher = new BatchWatcher(jobs, logStore, Schedulers.boundedElastic());
 
         ApiException error = assertThrows(ApiException.class,
@@ -205,7 +205,7 @@ class BatchWatcherTest {
         store.insert(run, "svc-a");
 
         BatchJobService jobs = new BatchJobService(properties, null, store, logStore, new BatchIdentity(),
-                new RunningRunRegistry(), null, null, null, Schedulers.boundedElastic());
+                new RunningRunRegistry(), null, null, null, null, Schedulers.boundedElastic());
         BatchWatcher watcher = new BatchWatcher(jobs, logStore, Schedulers.boundedElastic());
 
         List<BatchEvent> events = watcher.watch("watch-2", 40)

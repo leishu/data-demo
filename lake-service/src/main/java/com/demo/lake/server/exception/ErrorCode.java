@@ -92,9 +92,9 @@ public enum ErrorCode {
             "作业名不在 allowedJobs 白名单内"),
     BATCH_KEY_INVALID(
             HttpStatus.BAD_REQUEST,
-            "Idempotency-Key 不合法",
-            "只用字母数字与 . _ : -，最长 128 字符",
-            "请求头未通过格式校验"),
+            "提交参数不合法",
+            "日期用 YYYY-MM-DD；幂等键只用字母数字与 . _ : -（最长 128 字符）",
+            "Idempotency-Key / X-Logical-Date / date 查询参数未通过格式校验"),
     BATCH_STATE_DB_UNAVAILABLE(
             HttpStatus.SERVICE_UNAVAILABLE,
             "运行状态库不可用",
@@ -115,6 +115,11 @@ public enum ErrorCode {
             "当前状态无法取消作业",
             "稍后重试，或联系运维处理",
             "执行器不可用，或作业由其他实例执行"),
+    BATCH_NOT_READY(
+            HttpStatus.CONFLICT,
+            "前置条件未满足",
+            "等上游作业完成、数据就绪后再提交",
+            "运行依赖或就绪信号未通过；质量门由 quality 作业的 BLOCKING 退出码经运行依赖阻断"),
 
     // ── 治理 / 审计 ───────────────────────────────────────────────
     GOV_TABLE_UNKNOWN(

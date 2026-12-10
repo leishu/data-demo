@@ -67,9 +67,11 @@ public class JobDispatcher {
     void dispatch() {
         metrics.setQueueDepth(state.queuedCount());
         int max = Math.max(1, properties.getBatch().getMaxConcurrentJobs());
+        int maxBackfill = Math.max(1, properties.getBatch().getMaxConcurrentBackfill());
         while (true) {
-            // 名额是 batch_counters 的条件加一，候选由 SKIP LOCKED 取；多实例共享同一个并发上限
-            BatchRun claimed = state.claimNextIfSlotAvailable(identity.id(), max);
+            // 名额是 batch_counters 的条件加一，候选由 SKIP LOCKED 取；多实例共享同一个并发上限。
+            // 回填额外受 maxConcurrentBackfill 限制，满了只放行日常。
+            BatchRun claimed = state.claimNextIfSlotAvailable(identity.id(), max, maxBackfill);
             if (claimed == null) {
                 return;
             }

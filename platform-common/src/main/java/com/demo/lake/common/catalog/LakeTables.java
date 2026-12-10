@@ -54,6 +54,8 @@ public final class LakeTables {
     public static final String LINEAGE_RUNS = "lineage_runs";
     /** 保留作业的执行前后审计事件 */
     public static final String RETENTION_AUDIT = "retention_audit";
+    /** 数据就绪信号：readiness 作业写、调度器/服务端读 */
+    public static final String DATA_READINESS = "data_readiness";
 
     /** 建库 2 条 + 建表 4 条，顺序即执行顺序。 */
     public static List<String> all(PlatformConfig platformConfig) {
@@ -66,6 +68,7 @@ public final class LakeTables {
         out.addAll(ddl(platformConfig, SqlResources.DDL_DQ_RESULTS, false));
         out.addAll(ddl(platformConfig, SqlResources.DDL_LINEAGE_RUNS, false));
         out.addAll(ddl(platformConfig, SqlResources.DDL_RETENTION_AUDIT, false));
+        out.addAll(ddl(platformConfig, SqlResources.DDL_DATA_READINESS, false));
         return out;
     }
 

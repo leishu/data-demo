@@ -18,10 +18,12 @@ public class LakeMetrics {
 
     private final MeterRegistry registry;
     private final AtomicInteger queueDepth = new AtomicInteger();
+    private final AtomicInteger runningStale = new AtomicInteger();
 
     public LakeMetrics(MeterRegistry registry) {
         this.registry = registry;
         registry.gauge("lake.batch.queue.depth", queueDepth);
+        registry.gauge("lake.batch.running.stale", runningStale);
     }
 
     public void batchSubmitted(String job) {
@@ -72,5 +74,20 @@ public class LakeMetrics {
     /** 口令校验失败次数（登录页 / Basic 头 / 登录态回显共用），按 IP 限速由 AuthAttemptGuard 负责 */
     public void authFailed() {
         registry.counter("lake.auth.failed").increment();
+    }
+
+    /** 对账时发现实例失联并落终态的计数 */
+    public void batchLost() {
+        registry.counter("lake.batch.lost").increment();
+    }
+
+    /** 一轮对账的耗时 */
+    public void batchReconcileDuration(long elapsedMs) {
+        registry.timer("lake.batch.reconcile.duration").record(Duration.ofMillis(Math.max(0, elapsedMs)));
+    }
+
+    /** 当前心跳过期的 RUNNING 记录数（gauge 在构造器里注册一次） */
+    public void setRunningStale(int count) {
+        runningStale.set(count);
     }
 }

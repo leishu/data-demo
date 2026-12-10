@@ -1,8 +1,10 @@
 package com.demo.lake.server.batch.store;
 
+import com.demo.lake.common.batch.RunKind;
 import com.demo.lake.server.batch.model.BatchRun;
 
 import java.time.Instant;
+import java.time.LocalDate;
 import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
@@ -32,6 +34,14 @@ public interface RunStateStore {
     void finish(BatchRun run);
 
     Optional<BatchRun> find(String id);
+
+    /** 按 (job, 逻辑日, 运行类型) 找唯一一条运行记录；老库/测试替身默认找不到 */
+    default Optional<BatchRun> findByLogicalRun(
+            String job,
+            LocalDate logicalDate,
+            RunKind runKind) {
+        return Optional.empty();
+    }
 
     List<BatchRun> recent(int limit);
 
@@ -88,6 +98,19 @@ public interface RunStateStore {
     /** 当前 RUNNING 数量，用于全局并发闸门 */
     int runningCount();
 
+    /** 当前 RUNNING 的回填数量；老库 run_kind 为 NULL 时按日常处理 */
+    default int runningBackfillCount() {
+        return 0;
+    }
+
+    /**
+     * 把同一逻辑运行已失败的记录重新排队（保持 run_id 不变）。
+     * 返回 false 表示队列已满或记录已不是可重试终态；测试替身默认不支持。
+     */
+    default boolean requeue(BatchRun run, int maxQueued) {
+        return false;
+    }
+
     /** 当前 QUEUED 数量，作为队列深度指标 */
     int queuedCount();
 
@@ -132,6 +155,17 @@ public interface RunStateStore {
      * @return 认领到的 run；名额满或队列空时返回 null
      */
     BatchRun claimNextIfSlotAvailable(String owner, int maxConcurrent);
+
+    /**
+     * 在全局名额之外再加一道回填名额：回填满了只认领日常，日常永远优先。
+     * 默认实现忽略回填上限，只给内存态测试替身用。
+     */
+    default BatchRun claimNextIfSlotAvailable(
+            String owner,
+            int maxConcurrent,
+            int maxBackfillConcurrent) {
+        return claimNextIfSlotAvailable(owner, maxConcurrent);
+    }
 
     /** 记下外部执行器句柄（本地进程 PID 或 K8s Job 名），便于排障/取消 */
     void setHandle(String runId, String handle);

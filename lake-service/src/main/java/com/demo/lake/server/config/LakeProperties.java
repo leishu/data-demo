@@ -109,6 +109,17 @@ public class LakeProperties {
         /** 运行状态存储：复用 infra 的 Postgres，服务本身不再持有 RUNNING 状态 */
         private final State state = new State();
 
+        /** 回填并发上限：回填占满后只放行日常，日常永远优先 */
+        private int maxConcurrentBackfill = 2;
+        /** 就绪信号有效期（分钟），过期视为 STALE */
+        private int readinessTtlMinutes = 180;
+        /** 需要就绪信号的 job 列表；默认不启用，避免本地控制台强依赖 Trino */
+        private List<String> readinessJobs = List.of();
+        /** job → 数据源名；未配置时退回 ingest-source 目录名，多上游时应显式指定 */
+        private Map<String, String> readinessSources = new HashMap<>();
+        /** 运行依赖：job -> 前置 job（逗号分隔），提交时检查前置是否 SUCCEEDED */
+        private Map<String, String> dependencies = new HashMap<>();
+
         @Getter
         @Setter
         public static class Kubernetes {
@@ -147,6 +158,10 @@ public class LakeProperties {
             private int recoverableWindowMinutes = 360;
             /** 每轮对账最多探测多少条可恢复终态，避免积压时对 Trino 发大量查询 */
             private int recoverableBatch = 50;
+            /** 每轮对账最多处理多少条失联 RUNNING，避免大批失联时对账时长无界 */
+            private int staleBatch = 50;
+            /** 连续多少个对账周期仍失联才落终态，避免 Trino 抖动误杀 */
+            private int staleCycles = 3;
         }
     }
 

@@ -1,12 +1,15 @@
 package com.demo.lake.batch;
 
 import com.demo.lake.common.batch.BatchRunStatus;
+import com.demo.lake.common.batch.BlockingJobException;
+import com.demo.lake.common.batch.RetryableJobException;
 import com.demo.lake.batch.job.EvolveJob;
 import com.demo.lake.batch.job.FixtureSourceJob;
 import com.demo.lake.batch.job.IngestJob;
 import com.demo.lake.batch.job.InitJob;
 import com.demo.lake.batch.job.MaintainJob;
 import com.demo.lake.batch.job.QualityJob;
+import com.demo.lake.batch.job.ReadinessJob;
 import com.demo.lake.batch.job.RetentionJob;
 import com.demo.lake.batch.job.ShowJob;
 import com.demo.lake.batch.job.TransformJob;
@@ -55,6 +58,7 @@ public final class BatchApp {
         register(new VerifySqlJob());
         register(new QualityJob());
         register(new RetentionJob());
+        register(new ReadinessJob());
     }
 
     private static void register(LakeJob job) {
@@ -63,6 +67,7 @@ public final class BatchApp {
 
     public static void main(String[] argv) {
         Args args = Args.parse(argv);
+        applyRunContext(args);
         if (args.flag("help")) {
             printUsage();
             return;
@@ -107,11 +112,17 @@ public final class BatchApp {
             }
         } catch (Exception e) {
             status = BatchRunStatus.FAILED;
-            exitCode = 1;
+            // 退出码契约：BlockingJobException→4（阻断下游），RetryableJobException→3（可重试），其余→1
+            if (e instanceof BlockingJobException) {
+                exitCode = 4;
+            } else if (e instanceof RetryableJobException) {
+                exitCode = 3;
+            } else {
+                exitCode = 1;
+            }
             message = "作业失败: " + e.getMessage();
             System.err.println("作业失败: " + e.getMessage());
             e.printStackTrace();
-            throw new RuntimeException("批处理作业失败: " + plan, e);
         } finally {
             // 必须在 spark.stop() 之前写：记账要复用同一个 session
             RunRecordWriter.record(spark, platformConfig, args, runId, String.join(" ", argv),
@@ -120,6 +131,43 @@ public final class BatchApp {
                 spark.stop();
             }
         }
+        // 在 finally（记账 + spark.stop()）之后退出，让执行器拿到真实退出码
+        if (exitCode != 0) {
+            System.exit(exitCode);
+        }
+    }
+
+    /**
+     * 把 lake-service 注入的运行上下文补进参数。
+     *
+     * <p>服务端不能给所有作业统一追加 {@code --logical-date}：{@code IngestJob} 在
+     * 日常模式会明确拒绝该参数。所以只对需要它的作业补参数，其余作业通过环境变量
+     * 归档逻辑日（{@link RunRecordWriter} 直接读环境变量）。</p>
+     */
+    private static void applyRunContext(Args args) {
+        String logicalDate = env("BATCH_LOGICAL_DATE");
+        String runKind = env("BATCH_RUN_KIND");
+        if (logicalDate == null) {
+            return;
+        }
+        boolean backfill = "BACKFILL".equalsIgnoreCase(runKind);
+        String job = args.job();
+        if (backfill) {
+            args.put("backfill", "true");
+        }
+        // readiness 必须显式知道逻辑日；backfill 的 ingest 也要求 --logical-date
+        if ((backfill || LakeJobs.READINESS.equals(job)) && !args.has("logical-date")) {
+            args.put("logical-date", logicalDate);
+        }
+        if (backfill && !args.has("backfill-key")) {
+            String key = (job + "-" + logicalDate).replaceAll("[^A-Za-z0-9_-]", "-");
+            args.put("backfill-key", key);
+        }
+    }
+
+    private static String env(String key) {
+        String value = System.getenv(key);
+        return value == null || value.isBlank() ? null : value.trim();
     }
 
     /** 包可见是为了让单测能锁住 all 的作业顺序，避免新作业加进来后忘记串进链路 */
@@ -175,6 +223,10 @@ public final class BatchApp {
         System.out.println();
         System.out.println("quality:");
         System.out.println("  --inject-faults       演示用：先注入重复单 + 负金额，再跑检查（预期 FAILED）");
+        System.out.println();
+        System.out.println("readiness:");
+        System.out.println("  --logical-date <date> 检查哪个逻辑日的落地区（必填）");
+        System.out.println("  --ingest-source <uri> 覆盖 platform.ingest.source.uri");
         System.out.println();
         System.out.println("retention:");
         System.out.println("  --retention-days <n>  覆盖 GovernanceCatalog 的保留天数（演示/回归用）");

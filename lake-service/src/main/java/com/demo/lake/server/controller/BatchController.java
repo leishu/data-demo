@@ -2,10 +2,12 @@ package com.demo.lake.server.controller;
 
 import com.demo.lake.server.batch.model.BatchEvent;
 import com.demo.lake.server.batch.model.BatchRun;
+import com.demo.lake.server.batch.model.ReadinessView;
 import com.demo.lake.server.batch.model.RunsView;
 import com.demo.lake.server.batch.service.BatchJobService;
 import com.demo.lake.server.batch.service.BatchWatcher;
 import com.demo.lake.server.batch.service.JobDispatcher;
+import com.demo.lake.server.batch.service.ReadinessService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.media.Schema;
@@ -41,6 +43,7 @@ public class BatchController {
     private final BatchJobService jobService;
     private final BatchWatcher watcher;
     private final JobDispatcher dispatcher;
+    private final ReadinessService readinessService;
     private final Scheduler blocking;
 
     public record RunDetailView(
@@ -51,12 +54,14 @@ public class BatchController {
     @Operation(summary = "触发批作业", description = """
             202 表示作业已排队；进度看 /api/batch/runs/{id}/events（SSE）或 /api/batch/runs/{id}。
             job 必须在白名单内；带 Idempotency-Key 头时重复提交返回同一条运行记录，不会重复执行。
+            X-Logical-Date 指定逻辑日（默认 UTC 今天），X-Run-Kind 区分 daily/backfill。
             需要 BATCH 角色。
             """)
     @ApiResponses({
             @ApiResponse(responseCode = "202", description = "作业已接受并排队，返回体含 runId"),
             @ApiResponse(responseCode = "400", description = "BATCH_JOB_UNKNOWN / BATCH_KEY_INVALID：作业名或幂等键不合法"),
             @ApiResponse(responseCode = "403", description = "BATCH_DISABLED：批作业编排已关闭"),
+            @ApiResponse(responseCode = "409", description = "BATCH_NOT_READY：前置条件未满足"),
             @ApiResponse(responseCode = "429", description = "BATCH_QUEUE_FULL：排队作业已达上限"),
             @ApiResponse(responseCode = "503", description = "BATCH_STATE_DB_UNAVAILABLE：运行状态库不可用")
     })
@@ -65,20 +70,33 @@ public class BatchController {
             @Parameter(description = "作业名（白名单：init / ingest / transform / maintain / show 等）", example = "ingest")
             @PathVariable String job,
             @Parameter(description = "幂等键；重复提交同一键返回同一条运行记录")
-            @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey) {
+            @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey,
+            @Parameter(description = "逻辑日 YYYY-MM-DD，默认 UTC 今天")
+            @RequestHeader(value = "X-Logical-Date", required = false) String logicalDate,
+            @Parameter(description = "运行类型 daily（默认）/ backfill")
+            @RequestHeader(value = "X-Run-Kind", required = false) String runKind) {
         // 建日志目录 + 写运行状态都是阻塞动作，扔到 blocking 调度器上
-        return Mono.fromCallable(() -> jobService.submit(job, idempotencyKey))
+        return Mono.fromCallable(() -> jobService.submit(job, idempotencyKey, logicalDate, runKind))
                 .subscribeOn(blocking)
                 .map(run -> ResponseEntity.status(HttpStatus.ACCEPTED).body(run));
     }
 
-    @Operation(summary = "运行记录列表", description = "状态库 lake_batch.batch_runs ∪ ops.batch_runs 历史（按 id 合并，库内记录优先）。带 If-None-Match 时未变化返回 304")
+    @Operation(summary = "运行记录列表", description = """
+            状态库 lake_batch.batch_runs ∪ ops.batch_runs 历史（按 id 合并，库内记录优先）。
+            带 date 时只返回该逻辑日的运行；带 If-None-Match 时未变化返回 304
+            """)
+    @ApiResponses({
+            @ApiResponse(responseCode = "200", description = "运行记录列表"),
+            @ApiResponse(responseCode = "400", description = "BATCH_KEY_INVALID：date 不是 YYYY-MM-DD")
+    })
     @GetMapping("/runs")
     public Mono<ResponseEntity<RunsView>> runs(
             @Parameter(description = "最多返回多少条，默认 20") @RequestParam(defaultValue = "20") int limit,
+            @Parameter(description = "只看该逻辑日的运行，YYYY-MM-DD；不传返回最近的所有运行")
+            @RequestParam(required = false) String date,
             @Parameter(description = "上次响应的 ETag；内容未变则返回 304")
             @RequestHeader(value = "If-None-Match", required = false) String ifNoneMatch) {
-        return Mono.fromCallable(() -> jobService.list(limit)).subscribeOn(blocking).map(view -> {
+        return Mono.fromCallable(() -> jobService.list(limit, date)).subscribeOn(blocking).map(view -> {
             String etag = "\"" + BatchJobService.version(view) + "\"";
             if (isNotModified(ifNoneMatch, etag)) {
                 return ResponseEntity.status(HttpStatus.NOT_MODIFIED).eTag(etag).build();
@@ -163,6 +181,24 @@ public class BatchController {
             @Parameter(description = "日志尾部行数，默认 40") @RequestParam(defaultValue = "40") int tail) {
         // 日志尾部要读文件，同样别在事件循环上做
         return Mono.fromCallable(() -> new RunDetailView(jobService.get(id), jobService.tail(id, tail)))
+                .subscribeOn(blocking);
+    }
+
+    @Operation(summary = "数据就绪信号", description = """
+            查指定作业在某逻辑日的数据就绪信号。
+            ready=false 时 reasons 带原因（STALE / NOT_READY 等）。
+            查询引擎不可用时返回 503（fail closed）。
+            """)
+    @ApiResponses({
+            @ApiResponse(responseCode = "200", description = "返回就绪信号"),
+            @ApiResponse(responseCode = "503", description = "QUERY_ENGINE_UNAVAILABLE：查询引擎不可用")
+    })
+    @GetMapping("/readiness/{job}")
+    public Mono<ReadinessView> readiness(
+            @Parameter(description = "作业名", example = "ingest") @PathVariable String job,
+            @Parameter(description = "逻辑日 YYYY-MM-DD", example = "2026-12-08")
+            @RequestParam String date) {
+        return Mono.fromCallable(() -> readinessService.check(job, date))
                 .subscribeOn(blocking);
     }
 
