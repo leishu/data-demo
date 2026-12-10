@@ -3,6 +3,7 @@ package com.demo.lake.batch.job;
 import com.demo.lake.batch.IngestSchemaGuard;
 import com.demo.lake.batch.IngestSourceGuard;
 import com.demo.lake.common.batch.LakeJobs;
+import com.demo.lake.common.batch.RetryableJobException;
 import com.demo.lake.common.batch.RunIds;
 import com.demo.lake.common.cli.Args;
 import com.demo.lake.batch.LakeJob;
@@ -35,6 +36,12 @@ import java.util.List;
  * <p>检查项：分区存在、parquet 文件数达标、schema 契约兼容。
  * 结果追加写 {@code ops.data_readiness}（时间序列，最新一条生效）。
  * 调度器通过 lake-service 的 {@code /api/batch/readiness/{job}} 查询。</p>
+ *
+ * <p>退出码契约：本作业的全部价值就是「发布一条信号」，所以<b>信号没写进去就是失败</b>。
+ * 表不存在 / append 失败一律抛 {@link RetryableJobException}（退出码 3，failure_class=RETRYABLE），
+ * 不能像旁路记账那样只打一行提示就返回 0：那样服务侧会记 SUCCEEDED，同逻辑日的幂等键被占死，
+ * 当天再也提交不出第二次检查（{@code (job, logical_date, run_kind)} 唯一），
+ * 下游只能一直看到 STALE。落地分区不存在则是正常的「未就绪」结论，照常发布 ready=false 并返回 0。</p>
  */
 public class ReadinessJob implements LakeJob {
 
@@ -165,8 +172,8 @@ public class ReadinessJob implements LakeJob {
             String runId) {
         TableRef table = TableRef.of(platformConfig.catalogName(), LakeTables.OPS_SCHEMA, LakeTables.DATA_READINESS);
         if (!spark.catalog().tableExists(table.fqn())) {
-            System.out.println("[readiness] 表不存在，先跑一次 init: " + table.fqn());
-            return;
+            // 没表 = 这一轮检查的结论发布不出去，作业不能算成功（理由见类注释）
+            throw new RetryableJobException("就绪信号表不存在，先跑一次 init: " + table.fqn());
         }
         StructType schema = new StructType()
                 .add("source", DataTypes.StringType, false)
@@ -194,8 +201,9 @@ public class ReadinessJob implements LakeJob {
             System.out.printf("[readiness] 已写入 %s source=%s date=%s ready=%s%n",
                     table.fqn(), source, logicalDate, ready);
         } catch (Exception e) {
-            // 写不进去只打提示，不改变作业退出码：信号缺失时服务端会按 STALE 处理
-            System.out.println("[readiness] 写入失败（不影响作业结果）: " + e.getMessage());
+            // 写不进去不是「旁路失败」：信号没落地，下游永远等不到，必须让调度器看到可重试的失败
+            System.out.println("[readiness] 写入失败: " + e.getMessage());
+            throw new RetryableJobException("写就绪信号失败: " + e.getMessage(), e);
         }
     }
 

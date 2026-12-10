@@ -14,6 +14,8 @@
 | **snapshot / 快照** | Iceberg 快照；`$snapshots` 是访问元数据的 Trino 表（要双引号）；时间旅行用 `FOR VERSION AS OF` / `FOR TIMESTAMP AS OF` |
 | **TableRef / catalog.db.table** | 项目统一的表引用形式（platform-common `TableRef`） |
 | **batch_runs** | 三张表：`lake_batch.batch_runs`（服务写的运行记录/终态）、`ops.batch_runs`（BatchApp 写终态，跨引擎归档）、`lake_batch.batch_log_lines`（每 run 尾部日志） |
+| **DAG** | 作业依赖图的事实源是外部调度器，不是 lake-service（服务只做提交校验/幂等/状态机，不跑 cron 也不持有 DAG）。`scheduler/airflow/` 三条链：日常 `lakehouse_daily`（01:00，`readiness_publish → readiness(PythonSensor) → ingest → transform → quality → publish(=show)`，`max_active_runs=1`）、手动回填 `lakehouse_backfill`（`readiness → ingest → transform → quality`，独立 pool `lake_backfill`，与日常并行）、维护 `lakehouse_maintain`（周日 04:00，单独跑，不与写入作业抢资源）。改依赖只改 DAG |
+| **依赖门 / 就绪门** | 依赖门：`lake.batch.dependencies`（`transform←ingest`、`quality←transform`）在提交时查同逻辑日、同 run-kind 的前置 `batch_runs` 是否 SUCCEEDED，否则 409 `BATCH_NOT_READY`；只防「绕过调度器直接 curl」，不替代 DAG。就绪门：`readiness` 作业把上游就绪信号写 `ops.data_readiness`，DAG 用 `PythonSensor` 轮询 `GET /api/batch/readiness/{job}` 等待（503 不立刻判死） |
 | **quota** | 查询配额：全局并发上限用 Postgres `lake_batch.query_counters` 分片原子计数（`query_leases` 只做崩溃回收），单账号滑动窗口用 `query_windows` 一秒桶，超限返回 429 |
 | **CoW（copy-on-write）** | 默认写入模式（`platform.write-mode=copy-on-write`）；Trino 读 MoR 表跨引擎静默出错风险下，CoW 是更安全默认 |
 | **epoch 毫秒** | 时间的权威表示；`spark.sql.session.timeZone=UTC` 钉死，不依赖会话时区 |

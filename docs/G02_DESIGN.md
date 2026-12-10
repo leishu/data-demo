@@ -74,7 +74,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_batch_runs_logical
 |---|---|---|
 | `X-Logical-Date` | 建议 | `YYYY-MM-DD`；daily 默认 UTC 今天 |
 | `X-Run-Kind` | 否 | `daily`（默认）/ `backfill` |
-| `Idempotency-Key` | 否 | 服务端按 `(job, date, kind)` 重新推导并校验 |
+| `Idempotency-Key` | 否 | 服务端按 `(job, date, kind)` 重新推导并校验；控制台**不传**该头，只有脚本/调度器需要跨客户端复用时才显式传 |
 
 推导规则：
 

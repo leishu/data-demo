@@ -126,39 +126,17 @@ async function request(path, { method = 'GET', body, headers } = {}) {
 }
 
 /**
- * 幂等键：后端只接受 [A-Za-z0-9._:-]，UUID 的连字符合法；
- * crypto.randomUUID 需要安全上下文（https / localhost），非安全上下文用时间戳+随机数兜底。
+ * 不传 Idempotency-Key：键由服务端按 (job, 逻辑日, 运行类型) 派生为
+ * `lake-<job>-<date>` / `lake-backfill-<job>-<date>`（RunKind.idempotencyKey）。
+ *
+ * 早期这里发的是随机 `ui-<uuid>`，看似更「幂等」，实际把派生键挤掉了：
+ * `lake_batch.idempotency` 里只剩客户端键，下游依赖门按派生键查前置作业时查不到，
+ * 上游明明 SUCCEEDED 也会 409「前置作业未完成」。随机键也没有换来任何好处——
+ * 同一天重复提交本来就被 `uq_batch_runs_logical` + submitQueued 的逻辑运行回查挡住，
+ * 而失败重试（含响应丢失）用派生键天然命中同一条 run，比缓存 pendingKey 更可靠。
  */
-function newIdempotencyKey() {
-  const uuid = globalThis.crypto?.randomUUID?.()
-  return uuid
-    ? `ui-${uuid}`
-    : `ui-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
-}
-
-/**
- * 同一作业提交失败（含响应丢失）时重试复用上一个 key，让后端返回原运行记录；
- * 提交成功后清掉，下次点击才算一次新作业。
- */
-const pendingSubmitKeys = new Map()
-
 async function submitJob(job) {
-  let key = pendingSubmitKeys.get(job)
-  if (!key) {
-    key = newIdempotencyKey()
-    pendingSubmitKeys.set(job, key)
-  }
-  try {
-    const run = await request(`/api/batch/${encodeURIComponent(job)}`, {
-      method: 'POST',
-      headers: { 'Idempotency-Key': key }
-    })
-    pendingSubmitKeys.delete(job)
-    return run
-  } catch (e) {
-    // 保留 key：请求可能已到达服务端并落库，重试必须命中同一条 run
-    throw e
-  }
+  return request(`/api/batch/${encodeURIComponent(job)}`, { method: 'POST' })
 }
 
 export const api = {

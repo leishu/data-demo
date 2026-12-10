@@ -410,6 +410,21 @@ class BatchJobServiceTest {
     }
 
     @Test
+    void 不传幂等键时按job与逻辑日和运行类型派生() {
+        BatchJobService service = newService(props("/bin/echo {job}"));
+        // 控制台不传 Idempotency-Key：键必须落成派生形式，下游依赖门才查得到这条前置
+        BatchRun run = service.submit(LakeJobs.INGEST, null, "2026-12-08", "daily");
+
+        assertEquals(run.id(),
+                store.findByIdempotencyKey("lake-ingest-2026-12-08").map(BatchRun::id).orElse(null),
+                "不传键时必须按 lake-<job>-<date> 落库");
+        assertEquals(run.id(),
+                store.findByIdempotencyKey(
+                        RunKind.DAILY.idempotencyKey(LakeJobs.INGEST, "2026-12-08"))
+                        .map(BatchRun::id).orElse(null));
+    }
+
+    @Test
     void 回填与日常是两条独立的逻辑运行() {
         BatchJobService service = newService(props("/bin/echo {job}"));
         BatchRun daily = service.submit(LakeJobs.INGEST, null, "2026-12-08", "daily");
@@ -447,6 +462,27 @@ class BatchJobServiceTest {
 
         BatchRun submitted = service.submit(LakeJobs.TRANSFORM, null, "2026-12-08", "daily");
         assertEquals(BatchRunStatus.QUEUED, submitted.status());
+    }
+
+    @Test
+    void 前置作业用客户端幂等键提交时下游依然放行() {
+        LakeProperties properties = props("/bin/echo {job}");
+        properties.getBatch().setDependencies(Map.of(LakeJobs.TRANSFORM, LakeJobs.INGEST));
+        BatchJobService service = newService(properties);
+
+        // 控制台提交时带的是 ui-<uuid>，库里只有这把键，没有派生键 lake-ingest-<date>
+        BatchRun upstream = new BatchRun("run-upstream", LakeJobs.INGEST, "--job ingest",
+                BatchRunStatus.SUCCEEDED, 0, Instant.now(), Instant.now(), 10L, null, "完成",
+                Instant.now(), LocalDate.parse("2026-12-08"), RunKind.DAILY, null);
+        store.insert(upstream, identity.id());
+        store.recordIdempotency("ui-ccaa4601-741c-4445-9b42-fd30bfc65678", upstream.id());
+        assertTrue(store.findByIdempotencyKey(
+                        RunKind.DAILY.idempotencyKey(LakeJobs.INGEST, "2026-12-08")).isEmpty(),
+                "前提：派生幂等键不存在，依赖检查必须回落到 (job, 逻辑日, 运行类型)");
+
+        BatchRun submitted = service.submit(LakeJobs.TRANSFORM, null, "2026-12-08", "daily");
+        assertEquals(BatchRunStatus.QUEUED, submitted.status(),
+                "上游已 SUCCEEDED，不能因为幂等键对不上就判前置未完成");
     }
 
     @Test

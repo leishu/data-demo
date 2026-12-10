@@ -113,6 +113,8 @@ public class BatchJobService {
 
     @PostConstruct
     void startMaintenance() {
+        // 配置守卫：依赖门配错是静默失效（typo / 成环 / 空依赖），必须启动就炸，不能等第一次 409
+        new BatchDependencyGuard(properties.getBatch()).check();
         LakeProperties.Batch.State conf = properties.getBatch().getState();
         // 配置守卫：staleAfterSeconds 必须大于 2 倍心跳周期，对账周期必须小于 staleAfterSeconds
         if (conf.getStaleAfterSeconds() <= 2 * conf.getHeartbeatSeconds()) {
@@ -388,7 +390,12 @@ public class BatchJobService {
                 String depKey = runKind.idempotencyKey(depJob, dateStr);
                 BatchRun depRun;
                 try {
-                    depRun = state.findByIdempotencyKey(depKey).orElse(null);
+                    // 幂等键只是索引，事实源是 (job, 逻辑日, 运行类型)：客户端自带 key
+                    // （控制台提交的是 ui-<uuid>）时派生键根本不存在，只看键会把已 SUCCEEDED 的
+                    // 上游误判成 NOT_FOUND，这里必须和 findExistingRun 一样回落到逻辑运行查询。
+                    depRun = state.findByIdempotencyKey(depKey)
+                            .or(() -> state.findByLogicalRun(depJob, logicalDate, runKind))
+                            .orElse(null);
                 } catch (RuntimeException e) {
                     throw new ApiException(ErrorCode.BATCH_STATE_DB_UNAVAILABLE,
                             "运行状态库不可用，无法校验前置依赖", Map.of(), e);
