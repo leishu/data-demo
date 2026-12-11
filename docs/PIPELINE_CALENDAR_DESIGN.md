@@ -7,6 +7,8 @@
 > v4 同日按逐条核实修正 8 处：触发路径（`readiness-scan` 作业名）、`arrival_basis` 独立列、
 > 目录 pattern 多一层、查询计数、对账口径（改成以 `T(D)` 为事实）、示例时间戳互不相符、
 > 取消单归属、轮询与缓存节奏。**其中三处是上一版写下去会直接做错的**（§13 第二张表）。
+> v5 同日补 P0 的前置条件：基表 DDL 与 `V10` 必须同构（否则新环境首跑就缺列）、`writeReadiness`
+> 要提成共用 writer 且 `GATE` 行写 `check_kind`、`92` 必须是单一常量、P0-1→P0-2 不能并行（§10）。
 > 前置已落地：`bronze_orders.source_dt`（V9 / V9b）与 `sql/ingest/bronze_source_dt_accounting.sql`
 > 入湖账——没有这两样，本设计的 ODS 行只能靠猜。
 > 本文只定义要做什么、口径是什么、接口长什么样；不含实现，决策已定（§13），按 §10 分期落地。
@@ -35,8 +37,9 @@
    （断链 / 残差 / 未扫描）、应到未到（§4.5 的成文期限）。区间聚合与今日聚合是两个作用域，
    不许互相引用。
 
-交付物是三样：只读作业 `readiness-scan`（INVENTORY 模式，作业名即触发）、`GET /api/pipeline/calendar`
-（+ 单日详情）、一个监控页（顶部 KPI + 一条时间轴 + 明细表，§7）。
+交付物是四样，且有先后依赖（§10）：`ops.data_readiness` 的基表与迁移各补四列（缺一处就会在
+"新环境首跑"或"老库升级"其中一边炸）、只读作业 `readiness-scan`（INVENTORY 模式，作业名即触发）、
+`GET /api/pipeline/calendar`（+ 单日详情）、一个监控页（顶部 KPI + 一条时间轴 + 明细表，§7）。
 
 ## 2. 现状：事实源齐了，缺的是聚合
 
@@ -205,6 +208,19 @@ transform 自动消失。一条迟到记录就让整行变黄，等于让页面�
 它们满足 `B_biz(D) = S(D) - staleRows(D) + missing(D) + movedOut(D) + dupEvents(D)`。这是**由定义
 推出的等式**，恒成立，不是校验项；页面要展示的是其中那几个可行动的数字，而不是这条等式。
 
+把定义代进去就能看出它为什么恒成立（`E - inSilver` 就是 `missing`，`O - E` 就是 `movedOut`）：
+
+```
+S - staleRows + missing + movedOut + dupEvents
+= S - (S - inSilver) + (E - inSilver) + (O - E) + (B_biz - O)
+= inSilver + E - inSilver + O - E + B_biz - O
+= B_biz                                    ✓
+```
+
+所以不要为它写断言。**真正值得写断言的是 `dupEvents` 的构造**：取一个"当天有事件、最新事件在次日"的
+订单，`dupEvents` 必须仍为 0——如果实现里用 `B_biz - E` 代替 `B_biz - O`，这个用例会挂，
+而用真实夹具跑日常数据时它不会挂（夹具里搬日比例低，差额被当成重复事件吞掉了）。
+
 **迟到宽限。** `lateMissing > 0` 时，在 `D + platform.pipeline.reconcile-grace-days`（默认 `2`，即 D+3）
 之内只做灰标记，超过才变黄并给回填命令。不要按 D+1 就要求归零：真实链路里"次日到、次日跑"本身就有一天的
 天然错位，按 D+1 归零会把每个正常日都标黄，页面立刻失去信号。
@@ -322,8 +338,11 @@ gold 由 `status <> 'CANCELLED'` 排除，差额落在恒等式 1 里，不进 `
 INVENTORY 行和 GATE 行混在一张表里不加区分，一次扫描会让闸门**跳过 schema 校验**直接放行：
 库存行只数了文件、`ready=true`，但它比 GATE 行新，于是闸门读到它。这不是理论风险，是必然发生。
 
-所以本设计包含一次 DDL 变更（`V10`），并且顺带补四列——它们都是 `FileStatus` 已经免费给出的字段，
-不读文件内容：
+所以本设计包含一次 DDL 变更，落在**两个地方**（缺任一处都会在某种部署下炸）：基表
+`sql/ddl/55_ops_data_readiness.sql` 补成 12 列（新环境 `init` 建表即有），
+`V10__ops_readiness_add_scan_columns.sql` 给已建表的环境补列。两处的**列名、类型、注释必须逐字
+相同**（基表是 `CREATE TABLE` 里的列定义，`V10` 是 `ADD COLUMNS` 里的列定义，形不同、字要同），
+由 §9 的 DDL 漂移守卫挡住。顺带补的四列都是 `FileStatus` 已经免费给出的字段，不读文件内容：
 
 ```sql
 ALTER TABLE ${catalog}.ops.data_readiness ADD COLUMNS (
@@ -340,6 +359,9 @@ ALTER TABLE ${catalog}.ops.data_readiness ADD COLUMNS (
 `README` 里的"到达时间仅供参考"才有判据。
 
 - 老行为 `check_kind IS NULL`，读取侧按 `GATE` 处理（迁移不猜也不回填）。
+- **写入侧双轨**：`GATE` 行显式写 `check_kind='GATE'`，四个库存列写 `NULL`；`INVENTORY` 行写
+  `'INVENTORY'`。只有迁移前的历史行是 `NULL`。别让 `GATE` 行顺带长出 `bytes`/`arrived_ms`——
+  那会让"到达量"在闸门行上也有值，读侧迟早有人拿错行（§8 配套改动第 2 条）。
 - `ReadinessService.check()` 的 SQL 增加 `AND (check_kind = 'GATE' OR check_kind IS NULL)`，
   这是**行为不变的兼容条件**，必须与迁移同一个 PR，且补一条单测（库存行更晚也不能改变闸门结论）。
 - 库存读取一律 `check_kind = 'INVENTORY'`。
@@ -487,6 +509,10 @@ FROM ranked WHERE rn = 1
 
 - `cells[].status` 见 §4.3；`landing.status` 的 `UNKNOWN` 表示"没扫过"，前端文案必须写成
   「未扫描」而不是「无数据」。
+- **`expected` / `overdue` 是 `days[]` 上的日级标记，不是 `cells[]` 的状态。** 接口里没有
+  `status: "OVERDUE"` 这个取值，也不打算有：`overdue=true` 可以和 `LANDING.status="OK"` 同时成立
+  （到晚了，但确实到了，示例里 `12-10` 就是这种情况）。**实现时不要把它归约进状态判定**——
+  那会把"晚到"和"没到"画成同一个颜色，运维会去催一批已经躺在落地区的文件。
 - `arrivalBasis`：**直读 `ops.data_readiness.arrival_basis`**（`SUCCESS_MARKER` / `FILE_MTIME` /
   `null`），不从 `reason` 派生——就绪日的 `reason` 是空的，派不出来（§5.3）。前端在 `FILE_MTIME`
   时给"到达时间仅供参考"，不要让人拿它做考核。
@@ -768,18 +794,35 @@ P2 再按角色给默认视图。订阅通知（邮件/IM）不在本期范围�
 | `.../pipeline/model/PipelineDayView.java` | 单日详情 |
 | `.../pipeline/model/PipelineStatus.java` | 状态枚举 + 判定（纯函数，单测主战场） |
 | `.../controller/PipelineController.java` | 两个 GET，参数校验，`Mono.fromCallable` 包 blocking |
-| `platform-common/.../sql/migrate/V10__ops_readiness_add_scan_columns.sql` | §5.3（`check_kind` / `bytes` / `arrived_ms` / `arrival_basis`） |
-| `spark-batch/.../job/ReadinessScanJob.java` | INVENTORY 模式：扫窗口内每天、写库存行；复用 `ReadinessJob` 的来源校验与写表代码 |
+| `platform-common/.../sql/migrate/V10__ops_readiness_add_scan_columns.sql` | §5.3（四列）；**同时改 `sql/ddl/55_ops_data_readiness.sql`**，两处逐字一致 |
+| `spark-batch/.../ReadinessWriter.java` | 从 `ReadinessJob.writeReadiness` 抽出的共用 writer，12 字段 + 双轨 `check_kind`（§8 配套改动第 2 条） |
+| `spark-batch/.../job/ReadinessScanJob.java` | INVENTORY 模式：扫窗口内每天、写库存行；复用 `ReadinessJob` 的来源校验与 `ReadinessWriter` |
 | `lake-ui/src/views/PipelineView.vue` | 状态条 + KPI + 时间轴 + 明细表 + 抽屉 |
 | `lake-ui/src/api.js` | `pipelineCalendar()` / `pipelineDay()` |
 | `lake-ui/src/router.js` + `AppShell.vue` NAV | 新路由「到达与处理」 |
 
 配套改动（不改会出错的地方）：
 
-1. `Migrations` 增加 `addReadinessScanColumns`；`InitJob` / `EvolveJob` 的补列路径带上前提判断
-   （列已存在则跳过），与 V9 同模式。
-2. `ReadinessService.check()` 的 SQL 加 `GATE` 过滤 + 单测（§5.3）。
-3. `LakeJobs` 新增 `READINESS_SCAN`（进 `NAMES` / `METAS`，`RunSemantics.AUDIT_WRITE`，**不进**
+1. **基表 DDL 与 `V10` 必须同构，且 `InitJob` 要兜底——三处都要落，不能假设互相带动。**
+   现在 `55_ops_data_readiness.sql` 只有 8 列；新环境 `init` 建出来的表就是这 8 列，`readiness-scan`
+   第一轮写入会因缺列直接失败（而老库走 `V10` 反而没事）。所以：
+   - `sql/ddl/55_ops_data_readiness.sql` 直接补成 12 列，**列定义与 `V10` 逐字相同**（含 `COMMENT`，
+     否则 Spark 侧和 Trino 侧 `DESCRIBE` 出来两套注释）；
+   - `V10__ops_readiness_add_scan_columns.sql` 服务"已建表但没这四列"的环境，与 `V9` 同模式；
+   - `InitJob` 新增 `prepareReadiness`，用已有的 `addColumnsIfMissing`（它本来就是"按列组渲染迁移"
+     的通用方法，只是没给 readiness 用过）；`EvolveJob` **不参与**——它现在只处理 silver 的 `channel`，
+     没有通用补列能力，把 readiness 塞进去会把它变成杂物间。
+2. **`ReadinessJob.writeReadiness` 要提成共用 writer，不能复制一份。** 它现在是 `private`、硬编码
+   8 字段 `StructType`、`RowFactory.create` 位置构造。抽成 `spark-batch/.../ReadinessWriter.java`
+   （与 `RunRecordWriter` 同层同风格，package-private + 静态方法），schema 扩到 12 字段。
+   两条必须写明的语义差异：
+   - **`RunRecordWriter` 是旁路，写失败不改退出码；`ReadinessWriter` 相反**——就绪信号就是这个作业的
+     产物，写不进去必须非 0（沿用现在 `RetryableJobException` 的语义，"结论发布不出去不算成功"）。
+   - **`GATE` 行显式写 `check_kind='GATE'`**，四个库存列写 `NULL`。新数据双轨带值，只有迁移前的历史行
+     是 `NULL`（读侧已用 `GATE OR NULL` 兼容）。别让 `GATE` 行顺带长出 `bytes`/`arrived_ms`——
+     那会让"到达量"在闸门行上也有值，读侧迟早有人拿错行。
+3. `ReadinessService.check()` 的 SQL 加 `GATE` 过滤 + 单测（§5.3）。
+4. `LakeJobs` 新增 `READINESS_SCAN`（进 `NAMES` / `METAS`，`RunSemantics.AUDIT_WRITE`，**不进**
    `ORDERS_PIPELINE_JOBS`——不写业务表就不该抢管道租约；同时它必须进 `NAMES`，否则
    `allowed-jobs` 白名单与页面卡片都看不到它，等于没有触发入口）；`BatchApp.register(new ReadinessScanJob())`。
    `readiness` 的原文案若按"单日闸门"描述，补一句说明两个作业的分工（`LakeJobs` 是页面文案的单一事实源）。
@@ -787,15 +830,19 @@ P2 再按角色给默认视图。订阅通知（邮件/IM）不在本期范围�
    `ingest` / `all` / `readiness` 补 `--ingest-source`，漏了它，服务提交的扫描会读
    `platform.ingest.source` 而不是 `lake.batch.ingest-source`，库存写到另一个 source 名下，
    页面按 `orders` 查永远是 `UNKNOWN`——这正是该方法注释里警告过的坑。
-4. `ApiAuthWebFilter.requiredRoles`：`/api/pipeline` 归入 `QUERY`（与 `/api/governance` 同级）；
+5. `ApiAuthWebFilter.requiredRoles`：`/api/pipeline` 归入 `QUERY`（与 `/api/governance` 同级）；
    `readiness-scan` 的提交走既有 `/api/batch/{job}`，自动继承 `BATCH` 角色，不需要新规则。
-5. 新配置项进 `conf/platform.properties` 与 `LakeProperties`：
+6. 新配置项进 `conf/platform.properties` 与 `LakeProperties`：
    `platform.pipeline.arrival-deadline-hour`（默认 `6`，UTC；`-1` = 不判到期，§4.5）、
    `platform.pipeline.reconcile-grace-days`（默认 `2`，§4.4）、
    `lake.pipeline.cache-seconds`（默认 `120`，必须大于前端轮询间隔，§6.4）。
    固定值不进代码常量——期限是业务约定，必须能在部署侧改（§13.1）。
-   `--days` 默认 `92` 与接口跨度的硬上限是同一个数，**写成常量并加断言**，别做成第三个配置项。
-6. `docs/ARCHITECTURE.md` §2 与 `AGENTS.md` 目录树补 `pipeline/` 包与文档链接。
+7. **`92` 是一个常量，不是两处字面量，也不是第三个配置项。** 它同时是 `ReadinessScanJob` 的 `--days`
+   默认值和接口跨度硬上限，两边必须引用同一个符号（放 `platform-common`，例如
+   `PipelineLimits.MAX_WINDOW_DAYS`），并加一条断言 `ReadinessScanJob.DEFAULT_DAYS ==
+   PipelineLimits.MAX_WINDOW_DAYS`。在作业里写 92、在 Controller 里再写 92，就是本文反复警告的
+   "看起来对、实则复制两份"——而且它不会报错，只会在某天有人调大窗口时让作业少扫几天。
+8. `docs/ARCHITECTURE.md` §2 与 `AGENTS.md` 目录树补 `pipeline/` 包与文档链接。
 
 ## 9. 测试与验收
 
@@ -816,7 +863,12 @@ P2 再按角色给默认视图。订阅通知（邮件/IM）不在本期范围�
 - 到期判定：`D+1 06:00 UTC` 前不判 `overdue`、之后判、库存过期时不判、`arrival-deadline-hour=-1`
   时恒不判（§4.5 四条边界）；
 - 窗口缺省：不传 `from`/`to` 时返回 14 个业务日（`from = to - 13`），且 `kpi.range.bizDates = days.length`；
-- 参数校验：`from > to`、跨度 93 天、非法日期 → 400。
+- 参数校验：`from > to`、跨度 93 天、非法日期 → 400；
+- **常量同源**：`PipelineLimits.MAX_WINDOW_DAYS == ReadinessScanJob` 的 `--days` 默认值（§8 配套改动第 7 条）。
+  这条断言的作用不是测数，是防止两处各写一个 92；
+- **DDL 漂移守卫**：读 `sql/ddl/55_ops_data_readiness.sql` 与 `V10` 的文本，断言四列都在、且列定义
+  逐字相同（`SqlResourcesTest` 已有目录级覆盖的先例，`IngestGuardsTest` 是同类守卫的样板）。
+  这条挡的是"新环境建表缺列、老库升级正常"这种只在第一次部署时才炸的问题。
 
 **集成（spark-batch）**
 
@@ -827,7 +879,12 @@ P2 再按角色给默认视图。订阅通知（邮件/IM）不在本期范围�
 - 同一个目录放一个晚于 parquet 的 `_SUCCESS`，断言 `arrived_ms` 取的是 `_SUCCESS` 的 mtime 而不是文件 mtime；
 - 触发路径：`LakeJobs.NAMES` 含 `readiness-scan`、`METAS` 有对应文案、`lockKeyOf("readiness-scan") == null`、
   `BatchJobService.withIngestSource("… --job readiness-scan", "readiness-scan", "data/fixtures/orders")`
-  返回的命令**带 `--ingest-source`**——这四条任一缺失，P0 做完也没有调用方或扫错目录（§5.2.1 / §8.3）；
+  返回的命令**带 `--ingest-source`**——这四条任一缺失，P0 做完也没有调用方或扫错目录（§5.2.1 / §8 配套改动第 4 条）；
+- **全新仓库直跑扫描**：`init` 之后不跑 `V10`，直接 `readiness-scan`，断言写入成功——覆盖"基表 DDL
+  已带四列"这条路径。只测老库升级（先建 8 列表再补列）会漏掉第一次部署的情况；
+- **`GATE` 行不携带库存字段**：跑一次 `readiness --logical-date D`，断言新行 `check_kind='GATE'`
+  且 `bytes` / `arrived_ms` / `arrival_basis` 均为 `NULL`；再跑 `readiness-scan`，
+  断言 `ReadinessService.check` 仍返回原来那条 `GATE` 结论（§5.3 / §8 配套改动第 2 条）；
 - `ReadinessService` 的兼容测试可在 `lake-service` 用假 `QueryResult` 直接喂两行（GATE 旧、INVENTORY 新），
   断言仍返回 GATE 的结论。
 
@@ -851,12 +908,19 @@ P2 再按角色给默认视图。订阅通知（邮件/IM）不在本期范围�
 
 | 期 | 内容 | 完成标志 |
 |---|---|---|
-| **P0** | `V10`（`check_kind`/`bytes`/`arrived_ms`/`arrival_basis`）+ `readiness-scan` 作业（含 `LakeJobs`/`BatchApp` 注册）+ `GET /api/pipeline/calendar`（含 `kpi`） | 用 curl 能拿到正确的 `date × layer` 矩阵与 KPI，`POST /api/batch/readiness-scan` 能真正产出库存行，口径单测全绿 |
-| **P0** | `PipelineView.vue`：状态条 + KPI + 时间轴 + 明细表 + 抽屉 | 第一眼能答"今天到没到、覆盖几天、还有多少没处理、有没有该到没到" |
+| **P0-1 表结构** | `sql/ddl/55` 补四列 + `V10` 迁移 + `Migrations.addReadinessScanColumns` + `InitJob.prepareReadiness` + `ReadinessWriter`（12 字段、双轨 `check_kind`） | 新仓库 `init` 建出的表就有 12 列；老库跑一次 `init` 后同样 12 列 |
+| **P0-2 作业** | `ReadinessScanJob`（`--days` 默认取 `PipelineLimits.MAX_WINDOW_DAYS`、缺目录也写行）+ `LakeJobs` / `BatchApp` 注册 + `withIngestSource` 加白名单 | `POST /api/batch/readiness-scan` 返回 202，`ops.data_readiness` 出现 `check_kind='INVENTORY'` 的窗口行 |
+| **P0-3 接口** | `GET /api/pipeline/calendar`（含 `kpi`）+ `GET /api/pipeline/days/{date}`，8 条查询 | 用 curl 拿到正确的 `date × layer` 矩阵与 KPI，口径单测全绿 |
+| **P0-4 页面** | `PipelineView.vue`：状态条 + KPI + 时间轴 + 明细表 + 抽屉 | 第一眼能答"今天到没到、覆盖几天、还有多少没处理、有没有该到没到" |
 | **P1** | `--days 7` 改为读水位线（`max(source_dt)`）；`nextAction` 命令文案 | 窗口从"猜"变成"定义" |
 | **P1** | `dq_results` 的逐日覆盖：日常 quality 顺便给 `--days` 窗口内每天都写一条 | 历史日的 DQ 不再是空白 |
 | **P1** | `data_readiness` 的 retention：按 `checked_ms` 只留最近 30 天（§5.6） | 库存表不退化成年积月累的日志 |
 | **P2** | 月历视图（`view=calendar`）与角色默认视图；bronze 增加 `source_dt` 分区或日汇总；silver 加 `dt` 分区 | 业务可用、92 天窗口成本可控 |
+
+**P0-1 → P0-2 是硬依赖，不能并行。** 表结构没就位时，`ReadinessScanJob` 的写入会因缺列失败，
+矩阵里 LANDING 那行永远是空列——先写作业的人会对着"跑成功了但什么都没写进去"调半天（如果
+`ReadinessWriter` 按旁路语义静默失败，连报错都没有）。P0-3 的验收同理依赖 P0-2 真的产出过行，
+否则只能拿手工插的假数据试口径。**先 `init` 一次，确认 `DESCRIBE` 是 12 列，再动作业。**
 
 P1 第一条依赖本设计的口径：水位线本身就是"上游最新一天"，与页面读的是同一个事实。
 
