@@ -36,7 +36,7 @@ public final class BatchDependencyGuard {
     /** DAG 链定义位置（相对 {@code work-dir}）；容器镜像里通常没有仓库，找不到就跳过顺序校验 */
     private static final String DAG_FILE = "scheduler/airflow/dag_lakehouse_daily.py";
 
-    /** 链式声明整行：{@code readiness_publish >> readiness >> ingest >> transform} */
+    /** 链式声明整行：{@code readiness >> ingest >> transform} */
     private static final Pattern CHAIN_LINE = Pattern.compile("^\\s*\\w+(\\s*>>\\s*\\w+)+\\s*$");
 
     /** BashOperator 的 {@code task_id="publish"} */

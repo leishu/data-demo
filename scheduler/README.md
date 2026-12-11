@@ -77,7 +77,7 @@ export LAKE_SCHED_PASSWORD=******
 
 | DAG | 调度 | 任务链 | 说明 |
 |---|---|---|---|
-| `lakehouse_daily` | 每天 01:00 | `readiness_publish → readiness(PythonSensor) → ingest → transform → quality → publish` | 先发布 `ops.data_readiness`，再用 Sensor 等待；`max_active_runs=1` |
+| `lakehouse_daily` | 每天 01:00 | `readiness(PythonSensor) → ingest → transform → quality → publish` | Sensor 未就绪时每轮重跑一次 `readiness` 刷新 `ops.data_readiness`，再继续等；`max_active_runs=1` |
 | `lakehouse_backfill` | 手动触发 | `readiness → ingest → transform → quality` | 独立 pool `lake_backfill`，与日常并行 |
 | `lakehouse_maintain` | 每周日 04:00 | `maintain` | **单独跑**，不和写入作业抢资源 |
 
@@ -87,7 +87,8 @@ export LAKE_SCHED_PASSWORD=******
 **重试策略**：`scheduled-batch.sh` 的退出码直接映射任务结果。
 Airflow 的 `retries` 不能按退出码条件生效，所以 DAG 在 bash 命令里做有上限的重试循环：
 只有 RETRYABLE(3) 重试，MANUAL(1)/BLOCKING(4) 立即返回；Airflow 层统一 `retries=0`。
-需要就绪信号时用 `PythonSensor(mode="reschedule")`：未就绪继续等，503 不立刻判死。
+需要就绪信号时用 `PythonSensor(mode="reschedule")`：未就绪时每轮 poke 重新跑一次 `readiness`
+（`ops.data_readiness` 是时间序列，旧信号不会自己变），5xx/网络错误继续等而不是立刻判死。
 quality 的 BLOCKING 退出码会经运行依赖阻断下游 publish。
 
 **回填触发**：

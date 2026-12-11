@@ -356,18 +356,20 @@ lake.batch.readiness-jobs=ingest
 `dag_lakehouse_daily.py` 改为：
 
 ```
-readiness_publish  →  readiness(PythonSensor)  →  ingest  →  transform  →  quality  →  publish
+readiness(PythonSensor)  →  ingest  →  transform  →  quality  →  publish
 ```
 
-- `readiness_publish`：先跑一次 `--job readiness` 产出 `ops.data_readiness`；
-  没有生产者时 Sensor 永远等不到信号。
-- `readiness`：`PythonSensor` 轮询 `/api/batch/readiness/ingest?date={{ ds }}`，
-  `mode="reschedule"`、`poke_interval=300`、`timeout` 按 SLA；未就绪继续等，
-  503 不立即判死；超时走 `on_failure_callback`。
+- `readiness`：`PythonSensor` 先读 `/api/batch/readiness/ingest?date={{ ds }}`；
+  未就绪时重新触发一次 `readiness` 作业，把落地区的最新状态追加成新信号。
+  `ops.data_readiness` 是时间序列（最新一条生效），Sensor 只读旧信号的话，
+  晚到的数据永远等不到 `ready=true`，只能在 `timeout` 后失败。
+  `mode="reschedule"`、`poke_interval=300`、`timeout` 按 SLA；5xx/网络错误继续等，
+  4xx 直接失败；同一时刻只保留一个在跑的 readiness（runId 记在 XCom，避免叠跑）。
 - 作业任务：`BashOperator` 调
   `bin/scheduled-batch.sh --job X --date "{{ ds }}" --kind daily --wait`。
 - `max_active_runs=1`；`quality` 无重试；`publish` 只在前置全成功时运行。
-- 新增 `dag_lakehouse_backfill.py`：参数 `logical_date`/`backfill_key`，`--kind backfill`，
+- 新增 `dag_lakehouse_backfill.py`：只声明 `logical_date` 参数（幂等键由服务端按
+  `job + logical_date + run_kind` 派生，不需要调度侧再传 `backfill_key`），`--kind backfill`，
   独立 pool（如 `lake_backfill`），与日常并行。
 - `maintain` 保持独立 DAG，不挂日常链。
 - 同步更新 `scheduler/README.md`（Airflow / DolphinScheduler / crontab）与 `bin/README.md`。
