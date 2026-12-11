@@ -161,6 +161,7 @@ mvn -pl lake-service -am package          # 必须 JDK 21
 - [docs/PRODUCTION_GAP.md](docs/PRODUCTION_GAP.md)：从 demo 到生产的差距分析（已覆盖能力 + P0/P1/P2 gap + 实施顺序）
 - [docs/G01_DESIGN.md](docs/G01_DESIGN.md)：G01 接入边界/ schema 契约/回填隔离的实施设计（已落地 + 未覆盖项）
 - [docs/G02_DESIGN.md](docs/G02_DESIGN.md)：G02 编排/依赖/失败恢复的实施设计（数据模型、退出码契约、PR 拆分）
+- [docs/PIPELINE_CALENDAR_DESIGN.md](docs/PIPELINE_CALENDAR_DESIGN.md)：日期 × 层 的链路分布视图设计（状态未实现：上游库存物化、接口契约、对账口径）
 - [docs/INGEST_CONTRACT.md](docs/INGEST_CONTRACT.md)：G01 入湖契约登记表 + 没上游数据时的夹具验收边界（external / fixture 两种来源语义）
 - [docs/NAMING.md](docs/NAMING.md)：类名后缀决策树 + 变量黑名单 + 命名门禁（AI 写类/变量前必读）
 - [docs/CODING_STANDARDS.md](docs/CODING_STANDARDS.md)：命名/异常/SQL/测试规范
