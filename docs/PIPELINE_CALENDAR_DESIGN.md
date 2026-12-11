@@ -812,6 +812,14 @@ P2 再按角色给默认视图。订阅通知（邮件/IM）不在本期范围�
    - `InitJob` 新增 `prepareReadiness`，用已有的 `addColumnsIfMissing`（它本来就是"按列组渲染迁移"
      的通用方法，只是没给 readiness 用过）；`EvolveJob` **不参与**——它现在只处理 silver 的 `channel`，
      没有通用补列能力，把 readiness 塞进去会把它变成杂物间。
+     **两处实现细节，照抄 `V9` 会踩**：
+     (a) `addColumnsIfMissing` 内部用 `Migrations.columnDefinition(col)` 拼列定义，而它查的是
+     `COLUMN_FRAGMENTS` 注册表，**未注册的列名直接抛 `IllegalArgumentException`**。四列只属于
+     `data_readiness`（同名不同表注释还会不一样），所以应该走 `dqResultsLogicalDate()` 那种
+     "按表专用"的先例（`Migrations.readinessColumnDefinition(String)`），不要把四个片段塞进通用注册表。
+     (b) `prepareBatchRuns` 里那个 `columns` 变量取的是 `batch_runs` 的列；`prepareReadiness` 必须
+     自己 `spark.table(readiness.fqn()).columns()`，照抄会把 batch_runs 的列名当成 readiness 的现有列，
+     于是四列永远"缺失"、每次 init 都重跑一遍 ADD COLUMNS（第二次就因列已存在而失败）。
 2. **`ReadinessJob.writeReadiness` 要提成共用 writer，不能复制一份。** 它现在是 `private`、硬编码
    8 字段 `StructType`、`RowFactory.create` 位置构造。抽成 `spark-batch/.../ReadinessWriter.java`
    （与 `RunRecordWriter` 同层同风格，package-private + 静态方法），schema 扩到 12 字段。
