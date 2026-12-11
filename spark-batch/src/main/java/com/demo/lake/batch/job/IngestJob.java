@@ -45,17 +45,18 @@ import java.util.function.Supplier;
  * 分区仍由 Iceberg 按 days(event_time) 路由，与上游文件目录解耦。</p>
  *
  * <p>bronze 是 INSERT INTO 纯追加；同一批日期重投会在 bronze 里叠出重复行，去重交给 DWD 的 MERGE。
- * 每行带 run_id（与 {@code ops.batch_runs.run_id} 同一个值），老仓库首次跑本作业会 ADD COLUMNS 补列，
- * 并删掉无法归属批次的旧行（run_id 为空）。</p>
+ * 每行带 run_id（与 {@code ops.batch_runs.run_id} 同一个值）与 source_dt（上游 dt= 目录名）：
+ * 前者回答「哪一批写的」，后者回答「哪天的投递里进来的」。收尾按 source_dt 打印入湖账，
+ * 批次号数 &gt; 1 即视为重投，行数不能直接当业务量读。</p>
+ *
+ * <p>老仓库首次跑本作业会 ADD COLUMNS 补 run_id / source_dt，并从 source_file 回填历史行的
+ * source_dt；无法归属批次（run_id 为空）的旧行直接删除。</p>
  *
  * <p>上游加列走兼容路径：schema 守卫确认契约列没缺没改类型后，额外列先 ADD COLUMNS（纯元数据），
  * 当次 INSERT 就按「源 ∩ bronze」的显式列清单写入；已存在的额外列被改类型则直接拒绝。</p>
  */
 public class IngestJob implements LakeJob {
 
-    private static final String BRONZE_DAILY_STATS =
-            "SELECT CAST(event_time AS DATE) AS dt, COUNT(*) AS cnt, COUNT(DISTINCT order_id) AS distinct_orders "
-            + "FROM %s GROUP BY 1 ORDER BY 1";
     private static final String DELETE_LEGACY = "DELETE FROM %s WHERE run_id IS NULL";
     private static final String DELETE_BACKFILL = "DELETE FROM %s WHERE run_id = '%s'";
     private static final String DT_PREFIX = "dt=";
@@ -131,7 +132,9 @@ public class IngestJob implements LakeJob {
         spark.sql(insertBronzeSql(spark, platformConfig, bronze, raw.schema()));
 
         System.out.println("[ingest] bronze 总行数 = " + spark.table(bronze.fqn()).count());
-        spark.sql(String.format(BRONZE_DAILY_STATS, bronze.fqn())).show(false);
+        // 入湖账按上游落地日算，不按 event_time 分组：后者会把「重投」显示成「业务量增长」
+        System.out.println("[ingest] 入湖账（按上游落地日；batch_cnt > 1 = 同一天重投过，行数不能直接当业务量）：");
+        spark.sql(IngestSql.bronzeSourceDtAccounting(platformConfig)).show(false);
     }
 
     /**
@@ -258,14 +261,20 @@ public class IngestJob implements LakeJob {
         return switch (column) {
             case "ingest_time" -> "CURRENT_TIMESTAMP()";
             case "source_file" -> "INPUT_FILE_NAME()";
+            // 落地区路径形如 .../orders/dt=2026-11-12/part-xxx.parquet；TRY_CAST 让解析不出 dt= 的文件
+            // 落成 NULL（入湖账会单独列出），而不是抛错或臆造一个日期
+            case "source_dt" ->
+                    "TRY_CAST(regexp_extract(INPUT_FILE_NAME(), '/dt=([0-9]{4}-[0-9]{2}-[0-9]{2})/', 1) AS DATE)";
             case "run_id" -> "run_id";
             default -> throw new IllegalStateException("未定义的入湖生成列: " + column);
         };
     }
 
     /**
-     * 老仓库升级：run_id 是后加的列，旧表先 ADD COLUMNS 补上（纯元数据变更），
-     * 再加列前写入的历史行没有 run_id，按「旧数据删除」清掉，保证表里每行都能追到批次。
+     * 老仓库升级：run_id / source_dt 是后加的列，旧表先 ADD COLUMNS 补上（纯元数据变更）。
+     *
+     * <p>run_id 补列前的历史行无法归属批次，直接删除；source_dt 补列前的历史行可以从
+     * source_file 里的 /dt= 段回填，所以不删——否则「上游某天入湖了没有」会凭空少几天。</p>
      */
     private void prepareBronze(
             SparkSession spark,
@@ -274,18 +283,50 @@ public class IngestJob implements LakeJob {
         if (!spark.catalog().tableExists(bronze.fqn())) {
             return; // 表还没建：init 会按最新 DDL 建好，这里不越权
         }
-        if (!Arrays.asList(spark.table(bronze.fqn()).columns()).contains("run_id")) {
+        if (!hasColumn(spark, bronze, "run_id")) {
             System.out.println("[ingest] 旧表结构缺少 run_id，ADD COLUMNS 补列（仅元数据变更）");
             retryAddColumns(
                     List.of("run_id STRING"),
                     definitions -> spark.sql(Migrations.addBronzeRunId(platformConfig)),
-                    () -> hasRunIdColumn(spark, bronze) ? List.of() : List.of("run_id STRING"));
+                    () -> hasColumn(spark, bronze, "run_id") ? List.of() : List.of("run_id STRING"));
             spark.catalog().refreshTable(bronze.fqn());
         }
+        if (!hasColumn(spark, bronze, "source_dt")) {
+            System.out.println("[ingest] 旧表结构缺少 source_dt，ADD COLUMNS 补列（仅元数据变更）");
+            retryAddColumns(
+                    List.of("source_dt DATE"),
+                    definitions -> spark.sql(Migrations.addBronzeSourceDt(platformConfig)),
+                    () -> hasColumn(spark, bronze, "source_dt") ? List.of() : List.of("source_dt DATE"));
+            spark.catalog().refreshTable(bronze.fqn());
+        }
+        backfillSourceDt(spark, platformConfig, bronze);
         long legacy = spark.table(bronze.fqn()).filter("run_id IS NULL").count();
         if (legacy > 0) {
             System.out.println("[ingest] 删除无法归属批次的旧数据 " + legacy + " 行（run_id IS NULL）");
             spark.sql(String.format(DELETE_LEGACY, bronze.fqn()));
+        }
+    }
+
+    /**
+     * 从 source_file 回填 source_dt：只更新仍为 NULL 的行，可重复执行。
+     *
+     * <p>解析不出 dt= 段的旧行（早期自造数时代写下的行）保持 NULL 并显式报数，
+     * 让它们进不了任何一天的账，而不是被悄悄归到某天。</p>
+     */
+    private void backfillSourceDt(
+            SparkSession spark,
+            PlatformConfig platformConfig,
+            TableRef bronze) {
+        long unknown = spark.table(bronze.fqn()).filter("source_dt IS NULL").count();
+        if (unknown == 0) {
+            return;
+        }
+        System.out.println("[ingest] 回填历史行的 source_dt " + unknown + " 行（从 source_file 的 /dt= 段解析）");
+        spark.sql(Migrations.backfillBronzeSourceDt(platformConfig));
+        long remaining = spark.table(bronze.fqn()).filter("source_dt IS NULL").count();
+        if (remaining > 0) {
+            System.out.println("[ingest] 仍有 " + remaining + " 行无法归属落地区日（source_file 里没有 dt= 段），"
+                    + "入湖账里单独成一行");
         }
     }
 
@@ -322,12 +363,13 @@ public class IngestJob implements LakeJob {
         }
     }
 
-    /** 重读表元数据后判断 run_id 是否已存在（并发实例可能刚补上）。 */
-    private boolean hasRunIdColumn(
+    /** 重读表元数据后判断某列是否已存在（并发实例可能刚补上）。 */
+    private boolean hasColumn(
             SparkSession spark,
-            TableRef bronze) {
+            TableRef bronze,
+            String column) {
         spark.catalog().refreshTable(bronze.fqn());
-        return Arrays.asList(spark.table(bronze.fqn()).columns()).contains("run_id");
+        return Arrays.asList(spark.table(bronze.fqn()).columns()).contains(column);
     }
 
     /**

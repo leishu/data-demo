@@ -53,13 +53,15 @@ class DqQualityJobTest {
         LakeTables.all(platformConfig).forEach(ddl -> spark.sql(ddl));
         TableRef bronze = TableRef.of(platformConfig, LakeTables.BRONZE_ORDERS);
         String day = "date_sub(current_date(), 1)";
-        spark.sql("INSERT INTO " + bronze.fqn() + " VALUES "
+        spark.sql("INSERT INTO " + bronze.fqn()
+                + " (order_id, user_id, merchant_id, category, amount, currency, status, event_time,"
+                + " ingest_time, source_file, source_dt, run_id) VALUES "
                 + "('Q1','U1','M1','3C', CAST(100.00 AS DECIMAL(12,2)), 'CNY','PAID',"
                 + " to_timestamp(concat(cast(" + day + " AS string), ' 10:00:00')),"
-                + " current_timestamp(), 'f1', 'run-dq-fixture'),"
+                + " current_timestamp(), 'f1', " + day + ", 'run-dq-fixture'),"
                 + "('Q2','U2','M1','3C', CAST(100.00 AS DECIMAL(12,2)), 'CNY','REFUNDED',"
                 + " to_timestamp(concat(cast(" + day + " AS string), ' 11:00:00')),"
-                + " current_timestamp(), 'f1', 'run-dq-fixture')");
+                + " current_timestamp(), 'f1', " + day + ", 'run-dq-fixture')");
         spark.sql(TransformSql.mergeBronzeIntoSilver(platformConfig, 7));
         spark.sql(TransformSql.rebuildGold(platformConfig));
     }

@@ -4,6 +4,7 @@ import com.demo.lake.batch.job.FixtureSourceJob;
 import com.demo.lake.batch.job.IngestJob;
 import com.demo.lake.common.batch.BatchRunStatus;
 import com.demo.lake.common.batch.RunIds;
+import com.demo.lake.common.catalog.IngestSql;
 import com.demo.lake.common.catalog.LakeTables;
 import com.demo.lake.common.catalog.TableRef;
 import com.demo.lake.common.catalog.TransformSql;
@@ -82,19 +83,21 @@ class IcebergLocalRoundTripTest {
 
         // O1 出现两次（先 PAID 后 REFUNDED），O3 是取消单
         // 时间固定到 10:00/12:00，避免测试在 UTC 深夜跨天导致分区漂移
-        spark.sql("INSERT INTO " + bronze.fqn() + " VALUES "
+        spark.sql("INSERT INTO " + bronze.fqn()
+                + " (order_id, user_id, merchant_id, category, amount, currency, status, event_time,"
+                + " ingest_time, source_file, source_dt, run_id) VALUES "
                 + "('O1','U1','M1','3C',   CAST(100.00 AS DECIMAL(12,2)), 'CNY', 'PAID',"
                 + " to_timestamp(concat(cast(date_sub(current_date(), 1) AS string), ' 10:00:00')),"
-                + " current_timestamp(), 'f1', 'run-unit-1'),"
+                + " current_timestamp(), 'f1', date_sub(current_date(), 1), 'run-unit-1'),"
                 + "('O1','U1','M1','3C',   CAST(100.00 AS DECIMAL(12,2)), 'CNY', 'REFUNDED',"
                 + " to_timestamp(concat(cast(date_sub(current_date(), 1) AS string), ' 12:00:00')),"
-                + " current_timestamp(), 'f1', 'run-unit-1'),"
+                + " current_timestamp(), 'f1', date_sub(current_date(), 1), 'run-unit-1'),"
                 + "('O2','U2','M1','3C',   CAST(50.00  AS DECIMAL(12,2)), 'CNY', 'PAID',"
                 + " to_timestamp(concat(cast(date_sub(current_date(), 1) AS string), ' 11:00:00')),"
-                + " current_timestamp(), 'f1', 'run-unit-1'),"
+                + " current_timestamp(), 'f1', date_sub(current_date(), 1), 'run-unit-1'),"
                 + "('O3','U3','M2','HOME', CAST(30.00  AS DECIMAL(12,2)), 'CNY', 'CANCELLED',"
                 + " to_timestamp(concat(cast(date_sub(current_date(), 2) AS string), ' 09:00:00')),"
-                + " current_timestamp(), 'f1', 'run-unit-1')");
+                + " current_timestamp(), 'f1', date_sub(current_date(), 2), 'run-unit-1')");
 
         assertEquals(4L, spark.table(bronze.fqn()).count());
         assertEquals(4L, spark.sql("SELECT count(*) FROM " + bronze.fqn()
@@ -200,6 +203,10 @@ class IcebergLocalRoundTripTest {
         new IngestJob().run(spark, platformConfig, args);
 
         assertTrue(List.of(spark.table(bronze.fqn()).columns()).contains("run_id"), "旧表应被补上 run_id 列");
+        assertTrue(List.of(spark.table(bronze.fqn()).columns()).contains("source_dt"),
+                "旧表应被补上 source_dt 列");
+        assertEquals(0L, spark.table(bronze.fqn()).filter("source_dt IS NULL").count(),
+                "本次写入的行都应带上游落地日（source_dt）");
         assertEquals(0L, spark.sql("SELECT count(*) FROM " + bronze.fqn()
                 + " WHERE order_id = 'LEGACY'").head().getLong(0), "补列前的历史行应被清掉");
         assertTrue(spark.sql("SELECT count(*) FROM " + bronze.fqn()
@@ -228,6 +235,15 @@ class IcebergLocalRoundTripTest {
         Args replay = Args.parse(new String[]{"--days", "1", "--run-id", "run-fixture-replay"});
         new IngestJob().run(spark, platformConfig, replay);
         assertTrue(spark.table(bronze.fqn()).count() > bronzeBefore, "bronze 允许重投产生重复行");
+
+        // 重投必须能从账上读出来：同一天两批，而不是让行数悄悄翻倍被当成业务增长
+        String today = LocalDate.now(ZoneOffset.UTC).toString();
+        Row account = spark.sql("SELECT * FROM (" + IngestSql.bronzeSourceDtAccounting(platformConfig)
+                + ") WHERE source_dt = DATE '" + today + "'").head();
+        assertEquals(2L, account.getLong(account.fieldIndex("batch_cnt")),
+                "同一天入湖两批，入湖账必须显示 batch_cnt=2");
+        assertEquals("run-fixture-replay", account.getString(account.fieldIndex("last_run_id")),
+                "最后写入批次应是本次重投的 run_id");
 
         spark.sql(TransformSql.mergeBronzeIntoSilver(platformConfig, 7));
         assertEquals(before, spark.table(silver.fqn()).count(), "silver 必须靠 MERGE 收敛到同一行数");
@@ -330,5 +346,35 @@ class IcebergLocalRoundTripTest {
         IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
                 () -> new IngestJob().run(spark, platformConfig, args));
         assertTrue(error.getMessage().contains("channel"), error.getMessage());
+    }
+
+    @Test
+    @Order(13)
+    void 旧表缺source_dt时从source_file回填而不是删行() throws Exception {
+        // 真实升级路径：表里已有 run_id（能归属批次），只是没有 source_dt。
+        // 这类历史行不能像 run_id 为空的行那样删掉，否则「上游某天入湖了没有」会凭空少几天。
+        LocalDate day = LocalDate.now(ZoneOffset.UTC).minusDays(3);
+        spark.sql("DROP TABLE IF EXISTS " + bronze.fqn());
+        spark.sql("CREATE TABLE " + bronze.fqn() + " ("
+                + "order_id STRING, user_id STRING, merchant_id STRING, category STRING,"
+                + "amount DECIMAL(12,2), currency STRING, status STRING, event_time TIMESTAMP,"
+                + "ingest_time TIMESTAMP, source_file STRING, run_id STRING)"
+                + " USING iceberg PARTITIONED BY (days(event_time))");
+        spark.sql("INSERT INTO " + bronze.fqn() + " VALUES ('OLD-1','U1','M1','3C',"
+                + " CAST(9.00 AS DECIMAL(12,2)), 'CNY', 'PAID',"
+                + " TIMESTAMP '" + day + " 10:00:00', current_timestamp(),"
+                + " 'file:/landing/orders/dt=" + day + "/part-00000.parquet', 'run-old')");
+
+        new FixtureSourceJob().run(spark, platformConfig,
+                Args.parse(new String[]{"--days", "1", "--orders-per-day", "5"}));
+        new IngestJob().run(spark, platformConfig,
+                Args.parse(new String[]{"--days", "1", "--run-id", "run-source-dt-backfill"}));
+
+        Row row = spark.sql("SELECT source_dt FROM " + bronze.fqn()
+                + " WHERE order_id = 'OLD-1'").head();
+        assertEquals(java.sql.Date.valueOf(day), row.getDate(0),
+                "历史行应能从 source_file 的 /dt= 段回填出 source_dt");
+        assertEquals(0L, spark.table(bronze.fqn()).filter("source_dt IS NULL").count(),
+                "回填后不应再有无法归属落地区日的行");
     }
 }

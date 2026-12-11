@@ -143,9 +143,11 @@ class IngestGuardsTest {
         StructType source = contractWith(Map.of())
                 .add("channel", DataTypes.StringType)
                 .add("run_id", DataTypes.StringType)
+                .add("source_dt", DataTypes.DateType)
                 .add("ingest_time", DataTypes.TimestampType);
         assertEquals(List.of("channel"), IngestSchemaGuard.extraColumns(source));
         assertTrue(IngestSchemaGuard.isGeneratedColumn("run_id"));
+        assertTrue(IngestSchemaGuard.isGeneratedColumn("source_dt"), "上游自带 source_dt 也不能覆盖入湖生成值");
     }
 
     @Test
@@ -170,7 +172,9 @@ class IngestGuardsTest {
                         && sql.contains(LakeTables.BRONZE_ORDERS))
                 .findFirst()
                 .orElseThrow();
-        List<String> ingestsGenerated = List.of("ingest_time", "source_file", "run_id");
+        List<String> ingestsGenerated = List.of("ingest_time", "source_file", "source_dt", "run_id");
+        assertEquals(ingestsGenerated, IngestSchemaGuard.generatedColumns(),
+                "新增入湖生成列必须同步这里的排除清单，否则下面的 DDL 漂移断言会漏检");
         List<String> ddlColumns = new ArrayList<>();
         for (String line : bronzeDdl.split("\\R")) {
             Matcher matcher = COLUMN_LINE.matcher(line);

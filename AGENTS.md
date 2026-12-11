@@ -29,8 +29,8 @@ lakehouse-demo/
 │   └── src/main/resources/sql/
 │       ├── ddl/                           建库/建表 + 表属性片段（_ 前缀为片段）
 │       ├── transform/                     bronze→silver / silver→gold
-│       ├── ingest/                        入湖 INSERT 模板（显式列清单）
-│       ├── migrate/                       V1–V4 迁移 + 列定义片段
+│       ├── ingest/                        入湖 INSERT 模板（显式列清单）+ 入湖账（按 source_dt 汇总）
+│       ├── migrate/                       V1–V9 迁移 + 列定义片段
 │       ├── quality/                       七项数据质量检查 SQL
 │       └── view/                          Trino 脱敏视图模板
 ├── spark-batch/              批处理：init / ingest / transform / evolve / maintain / show / verify-sql / quality / retention（+ CLI 专用 fixture-source）

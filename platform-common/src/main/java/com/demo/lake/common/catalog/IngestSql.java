@@ -40,4 +40,22 @@ public final class IngestSql {
         }
         return SqlScript.stripComments(statements.get(0)).trim();
     }
+
+    /**
+     * 入湖账：按 {@code source_dt}（上游落地日）汇总 bronze，含行数、批次号数、去重订单数与最后写入批次。
+     *
+     * <p>这是「这一天入湖了没有、入了几批」的唯一口径：CLI 收尾打印与后续的链路视图共用它，
+     * 不允许各自再拼一份 count(*)，否则同一天在两处会得出不同结论。</p>
+     */
+    public static String bronzeSourceDtAccounting(PlatformConfig platformConfig) {
+        Map<String, String> vars = new LinkedHashMap<>(LakeTables.baseVars(platformConfig));
+        vars.put("bronze_table", TableRef.of(platformConfig, LakeTables.BRONZE_ORDERS).fqn());
+        List<String> statements = SqlScript.split(SqlTemplate.renderResource(
+                SqlResources.INGEST_BRONZE_SOURCE_DT_ACCOUNTING, vars));
+        if (statements.size() != 1) {
+            throw new IllegalStateException("入湖账模板应只有一条语句: "
+                    + SqlResources.INGEST_BRONZE_SOURCE_DT_ACCOUNTING);
+        }
+        return SqlScript.stripComments(statements.get(0)).trim();
+    }
 }

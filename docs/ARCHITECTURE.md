@@ -31,6 +31,7 @@ Iceberg 是存储/表格式层（format-version=2）；catalog：本地为 hadoo
 - **运行/元数据时间的权威表示是 epoch 毫秒**（`bigint`），编进 schema，不靠会话时区解释：`ops.batch_runs` 的 `started_ms/finished_ms`、`ops.dq_results.checked_ms`、`ops.lineage_runs.recorded_ms` 都是绝对时刻，由 JVM 侧（`Instant.toEpochMilli()` / `System.currentTimeMillis()`）写入（`unix_millis` 只出现在 V1b 迁移里，用来把旧的 `started_at/finished_at` 墙钟回填成 epoch）。
 - 业务表的 `event_time` 仍是 `TIMESTAMP`，靠上一条的 UTC 会话时区保证解释唯一。
 - ODS/DWD 用 `days(event_time)` **隐藏分区**（不入湖日期）：迟到数据自动落到正确的历史分区；落地目录的 `dt=` 与 Iceberg 分区故意不绑定，`ingest` 只按事件时间路由。
+- 要回答「上游某天入湖了没有」，看 `bronze_orders.source_dt`（入湖时从 `source_file` 路径解析出的 `dt=` 目录名），**不看分区**：两者允许不一致——迟到数据分区落在历史业务日，`source_dt` 仍是投递日。没有这一列时，只能靠翻 `source_file` 字符串或 stdout 日志反推。
 
 ## 3. 关键设计决策（为什么这样选）
 

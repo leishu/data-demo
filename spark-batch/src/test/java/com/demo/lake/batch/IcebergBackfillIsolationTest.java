@@ -80,9 +80,13 @@ class IcebergBackfillIsolationTest {
             String category,
             String amount,
             String eventTime) {
-        spark.sql("INSERT INTO " + bronze.fqn() + " VALUES ('" + orderId + "','" + userId + "','"
+        spark.sql("INSERT INTO " + bronze.fqn()
+                + " (order_id, user_id, merchant_id, category, amount, currency, status, event_time,"
+                + " ingest_time, source_file, source_dt, run_id)"
+                + " VALUES ('" + orderId + "','" + userId + "','"
                 + merchantId + "','" + category + "', CAST(" + amount + " AS DECIMAL(12,2)), 'CNY', 'PAID', "
-                + "TIMESTAMP '" + eventTime + "', current_timestamp(), 'f1', 'run-baseline')");
+                + "TIMESTAMP '" + eventTime + "', current_timestamp(), 'f1', DATE '"
+                + eventTime.substring(0, 10) + "', 'run-baseline')");
     }
 
     private static List<String> rows(

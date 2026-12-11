@@ -15,8 +15,9 @@ import java.util.Map;
 /**
  * 入湖前 schema 契约守卫：缺列/改类型直接拒绝，加列不阻断入湖。
  *
- * <p>契约是 bronze_orders 的落地列（不含 ingest_time / source_file / run_id 这三个入湖时生成的列），
- * 与 {@code sql/ddl/10_bronze_orders.sql} 的一致性由 {@code IngestGuardsTest} 守卫。</p>
+ * <p>契约是 bronze_orders 的落地列（不含 ingest_time / source_file / source_dt / run_id 这
+ * 四个入湖时生成的列），与 {@code sql/ddl/10_bronze_orders.sql} 的一致性由
+ * {@code IngestGuardsTest} 守卫。</p>
  *
  * <p>额外列（上游加列）由 {@code IngestJob} 走 V4 迁移 ADD COLUMNS 自动补进 bronze，
  * 当次 INSERT 就会带上；已存在的额外列若被上游改类型，由 {@link #evolutionViolations} 拒绝。</p>
@@ -30,7 +31,7 @@ public final class IngestSchemaGuard {
 
     private static final Map<String, DataType> REQUIRED = contractDefinition();
     /** 入湖时由作业生成、不接受上游同名列的列（否则会污染溯源） */
-    private static final List<String> GENERATED = List.of("ingest_time", "source_file", "run_id");
+    private static final List<String> GENERATED = List.of("ingest_time", "source_file", "source_dt", "run_id");
 
     /** 返回不兼容的原因；为空表示可以入湖 */
     public static List<String> violations(StructType schema) {
@@ -106,7 +107,7 @@ public final class IngestSchemaGuard {
         }
     }
 
-    /** 入湖时生成的列：ingest_time / source_file / run_id */
+    /** 入湖时生成的列：ingest_time / source_file / source_dt / run_id */
     public static List<String> generatedColumns() {
         return GENERATED;
     }

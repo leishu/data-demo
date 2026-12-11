@@ -15,7 +15,7 @@ import java.util.Map;
  *
  * <p>语句文本放在 classpath 的 {@code sql/migrate/} 下，按 V1/V2 编号。
  * 本类只负责绑定表名、组装缺失列，以及把「列是否已存在 / 是否有旧行要回填」的判断
- * 留给调用方（InitJob / EvolveJob）——SQL 文件里不放控制流。</p>
+ * 留给调用方（InitJob / EvolveJob / IngestJob）——SQL 文件里不放控制流。</p>
  */
 @UtilityClass
 public final class Migrations {
@@ -67,6 +67,19 @@ public final class Migrations {
     /** V3：bronze 补 run_id 列（加列前的历史行由 IngestJob 删除）。 */
     public static String addBronzeRunId(PlatformConfig platformConfig) {
         return one(SqlResources.MIGRATE_BRONZE_ADD_RUN_ID, vars(platformConfig));
+    }
+
+    /** V9：bronze 补 source_dt 列（上游落地日，纯元数据变更，历史行由 V9b 回填）。 */
+    public static String addBronzeSourceDt(PlatformConfig platformConfig) {
+        return one(SqlResources.MIGRATE_BRONZE_ADD_SOURCE_DT, vars(platformConfig));
+    }
+
+    /**
+     * V9b：从 source_file 回填历史行的 source_dt，只更新仍为 NULL 的行，可重复执行。
+     * CoW 下会重写受影响的数据文件；解析不出 dt= 段的旧行保持 NULL，由入湖账单独显示。
+     */
+    public static String backfillBronzeSourceDt(PlatformConfig platformConfig) {
+        return one(SqlResources.MIGRATE_BRONZE_BACKFILL_SOURCE_DT, vars(platformConfig));
     }
 
     /** V5：ops.batch_runs 补逻辑日与运行类型列；missingColumns 为空时调用方不应执行本语句。 */

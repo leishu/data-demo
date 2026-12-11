@@ -143,7 +143,7 @@ lake.batch.ingest-source=data/fixtures/orders
 | `amount` | `DECIMAL(12,2)` |
 | `event_time` | `TIMESTAMP` |
 
-入湖生成列固定为 `ingest_time` / `source_file` / `run_id`，不接受上游同名列，避免污染溯源。
+入湖生成列固定为 `ingest_time` / `source_file` / `source_dt` / `run_id`，不接受上游同名列，避免污染溯源。
 
 契约与 `sql/ddl/10_bronze_orders.sql` 的一致性由 `IngestGuardsTest` 的 DDL 漂移测试守卫。
 当前只校验列名与类型，**不校验可空性和列顺序**。
@@ -183,11 +183,17 @@ INSERT INTO ${bronze_table} (${columns})
 SELECT ${expressions} FROM raw_orders
 ```
 
-列清单由 `IngestJob` 按「源 schema ∩ bronze schema」生成，再补三个生成列：
+列清单由 `IngestJob` 按「源 schema ∩ bronze schema」生成，再补四个生成列：
 
 - `ingest_time` → `CURRENT_TIMESTAMP()`
 - `source_file` → `INPUT_FILE_NAME()`
+- `source_dt` → `TRY_CAST(regexp_extract(INPUT_FILE_NAME(), '/dt=([0-9]{4}-[0-9]{2}-[0-9]{2})/', 1) AS DATE)`
 - `run_id` → 本次运行 ID
+
+`source_dt` 是「这行来自上游哪天的投递」的唯一判据：Iceberg 分区按 `days(event_time)` 走，
+落地目录的 `dt=` 与分区故意不绑定，所以「上游某天入湖了没有」只能看这一列，不能看分区。
+解析不出 `dt=` 段的行落成 NULL（迁移前的历史行由 V9b 从 `source_file` 回填），
+入湖账会把它们单独列成一行，不并进任何一天。
 
 **必须显式列**：bronze 被上游自动加列后，`INSERT *` 或位置匹配会直接挂。
 `IngestSql` 只负责绑定模板，并断言渲染结果恰好一条语句。

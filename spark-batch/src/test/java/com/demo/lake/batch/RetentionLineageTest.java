@@ -57,9 +57,13 @@ class RetentionLineageTest {
         LakeTables.all(platformConfig).forEach(ddl -> spark.sql(ddl));
         String old = "CAST(date_sub(current_date(), 10) AS TIMESTAMP)";
         String recent = "CAST(date_sub(current_date(), 1) AS TIMESTAMP)";
-        spark.sql("INSERT INTO " + bronze.fqn() + " VALUES "
-                + "('R-OLD','U1','M1','3C',CAST(10 AS DECIMAL(12,2)),'CNY','PAID'," + old + ",current_timestamp(),'f','run-x'),"
-                + "('R-NEW','U2','M1','3C',CAST(20 AS DECIMAL(12,2)),'CNY','PAID'," + recent + ",current_timestamp(),'f','run-x')");
+        spark.sql("INSERT INTO " + bronze.fqn()
+                + " (order_id, user_id, merchant_id, category, amount, currency, status, event_time,"
+                + " ingest_time, source_file, source_dt, run_id) VALUES "
+                + "('R-OLD','U1','M1','3C',CAST(10 AS DECIMAL(12,2)),'CNY','PAID'," + old
+                + ",current_timestamp(),'f',date_sub(current_date(), 10),'run-x'),"
+                + "('R-NEW','U2','M1','3C',CAST(20 AS DECIMAL(12,2)),'CNY','PAID'," + recent
+                + ",current_timestamp(),'f',date_sub(current_date(), 1),'run-x')");
         spark.sql("INSERT INTO " + silver.fqn() + " (order_id, user_id, merchant_id, category, amount, currency, "
                 + "status, is_refund, dt, event_time, updated_at) VALUES "
                 + "('R-OLD','U1','M1','3C',CAST(10 AS DECIMAL(12,2)),'CNY','PAID',false,"

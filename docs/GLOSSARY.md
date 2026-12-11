@@ -7,7 +7,9 @@
 | **ODS** | 写入最贴源，稳定不改的数据；对应表 `bronze_orders` |
 | **DWD** | 稳定基础分析层，去重后的事实表；对应表 `silver_orders` |
 | **ADS** | 面向分析的汇总表，一般一个度量一张表；对应表 `gold_daily_revenue`（按 天×商户×品类 聚合的 GMV / 退款 / 净收入） |
-| **bronze_orders** | ODS 层表：带 `run_id` 回溯来源批次；`INSERT` 纯追加，同一批重投会叠重复行（由 silver 的 MERGE 收敛）；3% 重复 + 10% 迟到是夹具属性，不是表的保证 |
+| **bronze_orders** | ODS 层表：带 `run_id`（来源批次）与 `source_dt`（上游落地日）；`INSERT` 纯追加，同一批重投会叠重复行（由 silver 的 MERGE 收敛）；3% 重复 + 10% 迟到是夹具属性，不是表的保证 |
+| **source_dt** | `bronze_orders.source_dt`：这一行来自上游哪个 `dt=YYYY-MM-DD` 目录，入湖时从 `source_file` 路径解析生成（`TRY_CAST`，解析不出即为 NULL）。它与 Iceberg 分区是两个口径：分区 `days(event_time)` 回答「业务上属于哪天」，`source_dt` 回答「哪天的投递里进来的」；迟到数据会让两者不一致。`source_dt IS NULL` = 迁移前的历史行，不并进任何一天 |
+| **入湖账** | 按 `source_dt` 汇总 bronze 的唯一口径（`IngestSql.bronzeSourceDtAccounting`）：`row_cnt` / `batch_cnt` / `distinct_orders` / `last_ingest` / `last_run_id`。`batch_cnt > 1` 即同一天重投过，此时行数不能直接当业务量读；CLI 收尾与链路视图共用这一份定义，不各自再拼 `count(*)` |
 | **silver_orders** | DWD 层表：`MERGE bronze→silver` 去重，一行一个订单；`WHEN MATCHED AND s.event_time > t.event_time` 只更新变化行 |
 | **gold_daily_revenue** | ADS 层表：`INSERT OVERWRITE` 生成（按 天/商户/品类），口径由语义层维护 |
 | **run_id** | 批作业运行 ID（`ops.batch_runs` 落位），落到 `bronze_orders.run_id` 可直接定位数据来自哪次批次 |

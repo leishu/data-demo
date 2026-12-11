@@ -35,6 +35,8 @@ public final class SqlResources {
     public static final String PROPS_PLAIN = "sql/ddl/_properties_plain.sql";
 
     public static final String INGEST_BRONZE_INSERT = "sql/ingest/bronze_orders_insert.sql";
+    public static final String INGEST_BRONZE_SOURCE_DT_ACCOUNTING =
+            "sql/ingest/bronze_source_dt_accounting.sql";
 
     public static final String TRANSFORM_MERGE = "sql/transform/bronze_to_silver.sql";
     public static final String TRANSFORM_GOLD = "sql/transform/silver_to_gold.sql";
@@ -53,6 +55,9 @@ public final class SqlResources {
     public static final String MIGRATE_BATCH_RUNS_ADD_RUN_SEQ = "sql/migrate/V7__ops_batch_runs_add_run_seq.sql";
     public static final String MIGRATE_DQ_RESULTS_ADD_LOGICAL_DATE =
             "sql/migrate/V8__ops_dq_results_add_logical_date.sql";
+    public static final String MIGRATE_BRONZE_ADD_SOURCE_DT = "sql/migrate/V9__bronze_add_source_dt.sql";
+    public static final String MIGRATE_BRONZE_BACKFILL_SOURCE_DT =
+            "sql/migrate/V9b__bronze_backfill_source_dt.sql";
     public static final String MIGRATE_COL_LOGICAL_DATE = "sql/migrate/_col_logical_date.sql";
     public static final String MIGRATE_COL_DQ_LOGICAL_DATE = "sql/migrate/_col_logical_date_dq.sql";
     public static final String MIGRATE_COL_RUN_KIND = "sql/migrate/_col_run_kind.sql";
@@ -72,7 +77,7 @@ public final class SqlResources {
             DDL_LINEAGE_RUNS, DDL_RETENTION_AUDIT, DDL_DATA_READINESS,
             VIEW_BRONZE_MASKED, VIEW_BRONZE_RESTRICTED, VIEW_SILVER_MASKED, VIEW_SILVER_RESTRICTED,
             PROPS_ROW_LEVEL, PROPS_PLAIN,
-            INGEST_BRONZE_INSERT,
+            INGEST_BRONZE_INSERT, INGEST_BRONZE_SOURCE_DT_ACCOUNTING,
             TRANSFORM_MERGE, TRANSFORM_GOLD, TRANSFORM_DELETE_GOLD_DAY,
             QUALITY_BRONZE_DUPLICATE_RATE,
             QUALITY_SILVER_UNIQUE, QUALITY_SILVER_NOT_NULL, QUALITY_SILVER_AMOUNT_RANGE,
@@ -81,6 +86,7 @@ public final class SqlResources {
             MIGRATE_COL_STARTED_MS, MIGRATE_COL_FINISHED_MS,
             MIGRATE_SILVER_ADD_CHANNEL, MIGRATE_SILVER_BACKFILL_CHANNEL,
             MIGRATE_BRONZE_ADD_RUN_ID, MIGRATE_BRONZE_ADD_COLUMNS,
+            MIGRATE_BRONZE_ADD_SOURCE_DT, MIGRATE_BRONZE_BACKFILL_SOURCE_DT,
             MIGRATE_BATCH_RUNS_ADD_RUN_META, MIGRATE_BATCH_RUNS_ADD_FAILURE_CLASS,
             MIGRATE_BATCH_RUNS_ADD_RUN_SEQ, MIGRATE_DQ_RESULTS_ADD_LOGICAL_DATE,
             MIGRATE_COL_LOGICAL_DATE, MIGRATE_COL_DQ_LOGICAL_DATE,
