@@ -70,10 +70,9 @@ public class TransformJob implements LakeJob {
         if (range == null) {
             spark.sql(TransformSql.rebuildGold(platformConfig));
         } else {
-            // 与 gold 的过滤条件逐字对齐：只有 CANCELLED 或 event_time 越界时也必须走空日分支，
-            // 否则动态覆盖产出 0 行、旧分区残留。
-            String scopedFilter = "dt = " + range.startDateLiteral() + " AND "
-                    + range.eventTimeFilter("event_time") + " AND status <> 'CANCELLED'";
+            // 与 TransformSql.rebuildGold(range) 的过滤条件逐字对齐：只有 CANCELLED 或 event_time
+            // 越界时也必须走空日分支，否则静态覆盖产出 0 行、旧分区残留。
+            String scopedFilter = range.eventTimeFilter("event_time") + " AND status <> 'CANCELLED'";
             long dayRows = spark.table(silver.fqn()).filter(scopedFilter).count();
             if (dayRows == 0) {
                 spark.sql(TransformSql.deleteGoldDay(platformConfig, range));

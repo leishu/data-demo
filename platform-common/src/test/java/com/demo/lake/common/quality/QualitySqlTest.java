@@ -1,17 +1,34 @@
 package com.demo.lake.common.quality;
 
 import com.demo.lake.common.batch.LogicalDateRange;
+import com.demo.lake.common.catalog.LakeTables;
+import com.demo.lake.common.catalog.TableRef;
 import com.demo.lake.common.config.PlatformConfig;
 import com.demo.lake.common.sql.SqlTemplate;
 import org.junit.jupiter.api.Test;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-/** 质量检查的日常渲染保持原样，回填渲染的 observed 与 detail 必须同范围。 */
+/**
+ * 质量检查的日常渲染保持原样，回填渲染的 observed 与 detail 必须同范围。
+ *
+ * <p>「日常不能变」靠 {@code golden/quality/*.sql} 全文比对守住：子串断言只能证明
+ * 某段谓词还在，模板里别的改动（多一个 WHERE、少一个 LIMIT）它看不见。
+ * 有意改模板时用 {@code GOLDEN_UPDATE=1} 重跑本类重新生成。</p>
+ */
 class QualitySqlTest {
+
+    private static final String GOLDEN_DIR = "src/test/resources/golden/quality";
 
     private static PlatformConfig config() {
         return PlatformConfig.load();
@@ -91,6 +108,45 @@ class QualitySqlTest {
                         check.name() + " 范围渲染不应与日常一致");
             }
         }
+    }
+
+    @Test
+    void dailyRenderingMatchesGolden() throws IOException {
+        PlatformConfig config = config();
+        for (QualityCheck check : QualityChecks.ALL) {
+            String actual = withPlaceholders(QualitySql.render(check, config), config);
+            Path golden = Paths.get(GOLDEN_DIR).resolve(check.name() + ".sql");
+            if (updateGolden()) {
+                Files.createDirectories(golden.getParent());
+                Files.writeString(golden, actual + "\n", StandardCharsets.UTF_8);
+                continue;
+            }
+            assertEquals(readGolden(check.name()).stripTrailing(), actual,
+                    check.name() + " 的日常渲染变了；确认是有意改动后 GOLDEN_UPDATE=1 重跑本类");
+        }
+    }
+
+    /** 表名换成占位符再比对：golden 不能把本机配置里的 catalog/schema 固化进去。 */
+    private static String withPlaceholders(String sql, PlatformConfig config) {
+        return sql
+                .replace(TableRef.of(config, LakeTables.SILVER_ORDERS).fqn(), "${silver_table}")
+                .replace(TableRef.of(config, LakeTables.BRONZE_ORDERS).fqn(), "${bronze_table}")
+                .replace(TableRef.of(config, LakeTables.GOLD_DAILY_REVENUE).fqn(), "${gold_table}");
+    }
+
+    private static String readGolden(String check) throws IOException {
+        String resource = "golden/quality/" + check + ".sql";
+        try (InputStream in = QualitySqlTest.class.getClassLoader().getResourceAsStream(resource)) {
+            if (in == null) {
+                throw new IllegalStateException("缺少 golden 样本: " + resource
+                        + "（GOLDEN_UPDATE=1 重跑本类生成）");
+            }
+            return new String(in.readAllBytes(), StandardCharsets.UTF_8);
+        }
+    }
+
+    private static boolean updateGolden() {
+        return Boolean.getBoolean("golden.update") || "1".equals(System.getenv("GOLDEN_UPDATE"));
     }
 
     private static int countOf(

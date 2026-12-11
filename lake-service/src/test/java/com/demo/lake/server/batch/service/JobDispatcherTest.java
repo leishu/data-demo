@@ -8,6 +8,7 @@ import com.demo.lake.server.batch.model.PipelineLease;
 import com.demo.lake.server.batch.store.PipelineLeaseStore;
 import com.demo.lake.server.batch.store.RunningRunRegistry;
 import com.demo.lake.server.config.LakeProperties;
+import com.demo.lake.server.observability.service.AuditService;
 import com.demo.lake.server.observability.service.LakeMetrics;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import com.demo.lake.server.exception.ApiException;
@@ -85,41 +86,7 @@ class JobDispatcherTest {
                 null, Instant.now(), null, null, "pid:1", "执行中"), "svc-a");
 
         List<String> events = new ArrayList<>();
-        PipelineLeaseStore leases = new PipelineLeaseStore() {
-            @Override
-            public void ensure(String... lockKeys) {
-            }
-
-            @Override
-            public Optional<PipelineLease> find(String lockKey) {
-                return Optional.empty();
-            }
-
-            @Override
-            public boolean acquire(
-                    String lockKey,
-                    String runId,
-                    Instant now,
-                    Duration staleAfter) {
-                events.add("acquire");
-                return true;
-            }
-
-            @Override
-            public void release(String lockKey, String runId) {
-                events.add("release");
-            }
-
-            @Override
-            public boolean heldBy(String lockKey, String runId) {
-                return false;
-            }
-
-            @Override
-            public List<PipelineLease> stale(Instant now, Duration staleAfter) {
-                return List.of(new PipelineLease(LakeJobs.ORDERS_PIPELINE, "old-1", 0L, 0L));
-            }
-        };
+        PipelineLeaseStore leases = fakeLeases(events, "old-1");
         JobExecutor executor = new JobExecutor() {
             @Override
             public String start(BatchRun run, JobOutcomeListener listener) {
@@ -140,6 +107,119 @@ class JobDispatcherTest {
         dispatcher.dispatch();
 
         assertEquals(List.of("cancel", "release"), events, "确认旧执行器已终止之前不能释放租约");
+    }
+
+    /** 停不掉旧执行器时保持租约占用，不落假终态 */
+    @Test
+    void 停止失败时租约保持占用() {
+        BatchJobServiceTest.InMemoryRunStateStore store = new BatchJobServiceTest.InMemoryRunStateStore();
+        RunningRunRegistry liveRuns = new RunningRunRegistry();
+        store.insert(new BatchRun("old-2", LakeJobs.TRANSFORM, "--job transform", BatchRunStatus.RUNNING,
+                null, Instant.now(), null, null, "pid:2", "执行中"), "svc-a");
+
+        List<String> events = new ArrayList<>();
+        JobDispatcher dispatcher = newDispatcher(store, fakeLeases(events, "old-2"), liveRuns,
+                Map.of("local", fakeExecutor(events, false)));
+
+        dispatcher.dispatch();
+
+        assertEquals(List.of("cancel"), events, "未确认停止前不得释放租约");
+        assertEquals(BatchRunStatus.RUNNING, store.find("old-2").orElseThrow().status(),
+                "停不掉时不能写「已中止」的假状态");
+    }
+
+    /** 停不掉的租约每轮都会被扫到，但审计只能记一次，否则秒级刷屏把真正要处理的那条淹掉 */
+    @Test
+    void 停不掉的租约只记一次隔离审计() {
+        BatchJobServiceTest.InMemoryRunStateStore store = new BatchJobServiceTest.InMemoryRunStateStore();
+        RunningRunRegistry liveRuns = new RunningRunRegistry();
+        store.insert(new BatchRun("old-3", LakeJobs.TRANSFORM, "--job transform", BatchRunStatus.RUNNING,
+                null, Instant.now(), null, null, "pid:3", "执行中"), "svc-a");
+
+        List<String> events = new ArrayList<>();
+        List<String> auditEvents = new ArrayList<>();
+        JobDispatcher dispatcher = newDispatcher(store, fakeLeases(events, "old-3"), liveRuns,
+                Map.of("local", fakeExecutor(events, false)), recordingAudit(auditEvents));
+
+        dispatcher.dispatch();
+        dispatcher.dispatch();
+
+        assertEquals(1, auditEvents.stream().filter("batch.lease_quarantined"::equals).count(),
+                "同一 (lockKey, owner) 只记一次: " + auditEvents);
+        assertEquals(2, events.stream().filter("cancel"::equals).count(), "每轮仍要重试终止旧执行器");
+    }
+
+    private static AuditService recordingAudit(
+            List<String> events) {
+        return new AuditService(null) {
+            @Override
+            public String record(
+                    String event,
+                    String actor,
+                    Map<String, Object> fields) {
+                events.add(event);
+                return event;
+            }
+        };
+    }
+
+    private static PipelineLeaseStore fakeLeases(
+            List<String> events,
+            String staleRunId) {
+        return new PipelineLeaseStore() {
+            @Override
+            public void ensure(String... lockKeys) {
+            }
+
+            @Override
+            public Optional<PipelineLease> find(String lockKey) {
+                return Optional.empty();
+            }
+
+            @Override
+            public boolean acquire(
+                    String lockKey,
+                    String runId,
+                    Instant now) {
+                events.add("acquire");
+                return true;
+            }
+
+            @Override
+            public void release(String lockKey, String runId) {
+                events.add("release");
+            }
+
+            @Override
+            public boolean heldBy(String lockKey, String runId) {
+                return false;
+            }
+
+            @Override
+            public List<PipelineLease> stale(Instant now, Duration staleAfter) {
+                return List.of(new PipelineLease(LakeJobs.ORDERS_PIPELINE, staleRunId, 0L, 0L));
+            }
+        };
+    }
+
+    private static JobExecutor fakeExecutor(
+            List<String> events,
+            boolean cancelResult) {
+        return new JobExecutor() {
+            @Override
+            public String start(BatchRun run, JobOutcomeListener listener) {
+                throw new UnsupportedOperationException("测试替身不启动作业");
+            }
+
+            @Override
+            public boolean cancel(
+                    BatchRun run,
+                    String handle,
+                    JobOutcomeListener listener) {
+                events.add("cancel");
+                return cancelResult;
+            }
+        };
     }
 
     private static JobDispatcher newDispatcher(
@@ -165,6 +245,15 @@ class JobDispatcherTest {
             PipelineLeaseStore leases,
             RunningRunRegistry liveRuns,
             Map<String, JobExecutor> executors) {
+        return newDispatcher(store, leases, liveRuns, executors, null);
+    }
+
+    private static JobDispatcher newDispatcher(
+            BatchJobServiceTest.InMemoryRunStateStore store,
+            PipelineLeaseStore leases,
+            RunningRunRegistry liveRuns,
+            Map<String, JobExecutor> executors,
+            AuditService audit) {
         JobCompletionService completion = new JobCompletionService(store, liveRuns, null, null, null) {
             @Override
             public void completed(
@@ -177,6 +266,6 @@ class JobDispatcherTest {
             }
         };
         return new JobDispatcher(store, leases, executors, completion, new BatchIdentity(), liveRuns,
-                new LakeMetrics(new SimpleMeterRegistry()), null, new LakeProperties(), Schedulers.immediate());
+                new LakeMetrics(new SimpleMeterRegistry()), audit, new LakeProperties(), Schedulers.immediate());
     }
 }

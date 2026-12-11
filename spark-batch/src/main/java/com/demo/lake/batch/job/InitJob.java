@@ -90,8 +90,12 @@ public class InitJob implements LakeJob {
             return;
         }
         List<String> columns = Arrays.asList(spark.table(table.fqn()).columns());
-        addColumnsIfMissing(spark, platformConfig, columns,
-                Migrations::addDqResultsLogicalDate, "ops.dq_results", "logical_date");
+        if (columns.contains("logical_date")) {
+            return;
+        }
+        // 列定义按表取：dq_results.logical_date 与 batch_runs.logical_date 同名不同注释
+        applyColumns(spark, platformConfig, Migrations::addDqResultsLogicalDate, "ops.dq_results",
+                List.of(Migrations.dqResultsLogicalDate()));
     }
 
     /**
@@ -113,6 +117,16 @@ public class InitJob implements LakeJob {
                 missing.add(Migrations.columnDefinition(col));
             }
         }
+        applyColumns(spark, platformConfig, renderMigration, table, missing);
+    }
+
+    /** 列定义已就绪时执行 ADD COLUMNS；列定义可以来自列名注册表，也可以由调用方按表给出。 */
+    private void applyColumns(
+            SparkSession spark,
+            PlatformConfig platformConfig,
+            BiFunction<PlatformConfig, List<String>, String> renderMigration,
+            String table,
+            List<String> missing) {
         if (missing.isEmpty()) {
             return;
         }

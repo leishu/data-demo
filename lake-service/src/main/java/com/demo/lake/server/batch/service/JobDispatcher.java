@@ -27,6 +27,8 @@ import reactor.core.scheduler.Scheduler;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * 调度器：从 Postgres 里按提交顺序认领 QUEUED 作业，受全局并发闸门约束。
@@ -50,6 +52,13 @@ public class JobDispatcher {
     private final LakeProperties properties;
     private final Scheduler blocking;
     private final Disposable.Composite timer = Disposables.composite();
+    /**
+     * 已记过 {@code batch.lease_quarantined} 的 {@code lockKey#owner}。
+     *
+     * <p>派发间隔是秒级，而「停不掉」会一直成立；不收敛的话审计表每秒多一行，
+     * 真正需要人工处理的那条反而被淹掉。</p>
+     */
+    private final Set<String> quarantineReported = ConcurrentHashMap.newKeySet();
 
     @PostConstruct
     void start() {
@@ -90,7 +99,7 @@ public class JobDispatcher {
             liveRuns.add(claimed.id());
             String lockKey = LakeJobs.lockKeyOf(claimed.job());
             if (lockKey != null && audit != null) {
-                audit.record("batch.lease_taken", identity.id(),
+                audit.record("batch.lease_acquired", identity.id(),
                         Map.of("lock_key", lockKey, "run_id", claimed.id()));
             }
             JobExecutor executor = executors.get(properties.getBatch().getExecutor());
@@ -115,22 +124,34 @@ public class JobDispatcher {
 
     /**
      * 失联租约的旧 owner 必须先停执行器才允许被接管。
-     * local 执行器跨实例停不了进程时退回「按失败落终态」——这是文档里写明的秒级近似，不是严格互斥。
+     *
+     * <p>心跳过期或运行已是终态都不等于「写者已停止」（markLost 就没停执行器），
+     * 所以只有 cancel 返回 true 才放锁；停不掉就保持 owner、记审计等人工处理。</p>
      */
     private void reapStaleLeases() {
         Duration staleAfter = Duration.ofSeconds(Math.max(1,
                 properties.getBatch().getState().getStaleAfterSeconds()));
         JobExecutor executor = executors.get(properties.getBatch().getExecutor());
         for (PipelineLease lease : leases.stale(Instant.now(), staleAfter)) {
+            String tag = lease.lockKey() + "#" + lease.ownerRunId();
             BatchRun run = state.find(lease.ownerRunId()).orElse(null);
-            if (run == null) {
+            boolean stopped = run != null && stopLeaseHolder(run, executor);
+            if (stopped) {
+                quarantineReported.remove(tag);
+                // cancel 自己会写终态并释放租约；这里再兜一次，release 按 owner 过滤是幂等的
                 leases.release(lease.lockKey(), lease.ownerRunId());
+                if (audit != null) {
+                    audit.record("batch.lease_taken", identity.id(),
+                            Map.of("lock_key", lease.lockKey(), "old_owner", lease.ownerRunId()));
+                }
                 continue;
             }
-            if (run.status() == BatchRunStatus.RUNNING) {
-                stopLeaseHolder(run, executor, "管道租约失联：旧执行器已终止");
+            if (audit != null && quarantineReported.add(tag)) {
+                log.warn("管道 {} 的租约仍被 {} 持有且执行器未被确认停止，暂停派发该管道", lease.lockKey(),
+                        lease.ownerRunId());
+                audit.record("batch.lease_quarantined", identity.id(),
+                        Map.of("lock_key", lease.lockKey(), "run_id", lease.ownerRunId()));
             }
-            leases.release(lease.lockKey(), lease.ownerRunId());
         }
     }
 
@@ -138,7 +159,7 @@ public class JobDispatcher {
     private void checkLeaseOwners() {
         for (String runId : liveRuns.snapshot()) {
             BatchRun run = state.find(runId).orElse(null);
-            if (run == null || run.status() == null || run.status().isTerminal()) {
+            if (run == null || run.status() != BatchRunStatus.RUNNING) {
                 continue;
             }
             String lockKey = LakeJobs.lockKeyOf(run.job());
@@ -146,15 +167,17 @@ public class JobDispatcher {
                 continue;
             }
             log.warn("作业 {} 丢失管道租约 {}，中止执行", runId, lockKey);
-            stopLeaseHolder(run, executors.get(properties.getBatch().getExecutor()),
-                    "管道租约丢失，作业已中止");
+            if (!stopLeaseHolder(run, executors.get(properties.getBatch().getExecutor()))) {
+                // 连执行器都停不掉：租约已被别人拿走，至少把本实例记录标失败告警
+                completion.completed(run, BatchRunStatus.FAILED, 1, 0, "管道租约丢失且无法中止执行器");
+            }
         }
     }
 
-    private void stopLeaseHolder(
+    /** 终止旧执行器；只有返回 true 才表示写者已停止，调用方在此之前不得放锁。 */
+    private boolean stopLeaseHolder(
             BatchRun run,
-            JobExecutor executor,
-            String reason) {
+            JobExecutor executor) {
         boolean stopped = false;
         if (executor != null) {
             String handle = state.findHandle(run.id()).orElse(null);
@@ -168,9 +191,7 @@ public class JobDispatcher {
             audit.record("batch.lease_lost", identity.id(),
                     Map.of("run_id", run.id(), "stopped", String.valueOf(stopped)));
         }
-        if (!stopped) {
-            completion.completed(run, BatchRunStatus.FAILED, 1, 0, reason);
-        }
+        return stopped;
     }
 
     /**

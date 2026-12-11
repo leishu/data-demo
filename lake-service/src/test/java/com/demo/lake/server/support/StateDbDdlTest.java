@@ -32,6 +32,7 @@ class StateDbDdlTest {
         assertTrue(StateDbDdl.queryWindows().contains(StateDbTables.QUERY_WINDOWS));
         assertTrue(StateDbDdl.queryCounters().contains(StateDbTables.QUERY_COUNTERS));
         assertTrue(StateDbDdl.batchCounters().contains(StateDbTables.BATCH_COUNTERS));
+        assertTrue(StateDbDdl.pipelineLocks().contains(StateDbTables.PIPELINE_LOCKS));
         assertTrue(StateDbDdl.batchRuns().contains(StateDbTables.BATCH_RUNS));
         assertTrue(StateDbDdl.idempotency().contains(StateDbTables.IDEMPOTENCY));
         assertTrue(StateDbDdl.batchLogLines().contains(StateDbTables.BATCH_LOG_LINES));

@@ -1,5 +1,6 @@
 -- bronze 重复量：ODS 是 INSERT 纯追加，同一批重投会在 bronze 里叠重复行。
--- 这里只观测、不阻断（WARN）：observed = 整表累计的多余副本占比，threshold 是占位值，
+-- 这里只观测、不阻断（WARN）：observed = 本次检查范围内的多余副本占比
+-- （日常是整个 bronze，回填时只算被回填的那个逻辑日），threshold 是占位值，
 -- 等真实上游的投递规律确认后再收紧；3% 重复是夹具属性，不是表的保证。
 WITH stats AS (
   SELECT count(*) AS total_rows,

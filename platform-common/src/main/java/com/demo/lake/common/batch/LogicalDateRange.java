@@ -7,8 +7,10 @@ import java.time.format.DateTimeFormatter;
 /**
  * 逻辑日的读写范围：半开区间 {@code [start, endExclusive)}。
  *
- * <p>把「重算业务日 D」表示成区间而不是单个日期，是为了让 silver / gold / quality 用同一个范围键，
- * 也让将来的多日回填（{@code --dt-range}）只改 CLI 解析，不改 SQL 渲染 API。</p>
+ * <p>把「重算业务日 D」表示成半开区间，是为了让 silver / gold / quality 用同一个范围键。
+ * 当前 silver 的 target 守卫与 gold 的静态分区覆盖都只支持单日，因此构造器强制
+ * {@code endExclusive = start + 1}。将来开放多日回填时，必须同时改这几处 SQL 渲染，
+ * 不能只改 CLI 解析——否则 D+1 的更新会匹配不上 target，gold 也只重算第一天。</p>
  *
  * <p>时间字面量按 UTC 生成，与 {@code platform.spark.timezone=UTC} 的契约一致；改时区必须同步改这里。
  * 本类只生成 SQL 片段，列名由调用方传入固定常量，不接收外部输入。</p>
@@ -22,8 +24,8 @@ public record LogicalDateRange(LocalDate start, LocalDate endExclusive) {
         if (start == null || endExclusive == null) {
             throw new IllegalArgumentException("逻辑日范围不能为空");
         }
-        if (!endExclusive.isAfter(start)) {
-            throw new IllegalArgumentException("逻辑日范围必须是非空半开区间: "
+        if (!endExclusive.equals(start.plusDays(1))) {
+            throw new IllegalArgumentException("当前只支持单日回填，区间必须是 [D, D+1): "
                     + start + " ~ " + endExclusive);
         }
     }

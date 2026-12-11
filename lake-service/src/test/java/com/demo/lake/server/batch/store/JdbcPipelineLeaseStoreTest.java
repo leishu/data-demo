@@ -15,6 +15,10 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -63,42 +67,83 @@ class JdbcPipelineLeaseStoreTest {
         insertRunning("run-1", LakeJobs.TRANSFORM);
         insertRunning("run-2", LakeJobs.TRANSFORM);
         Instant now = Instant.now();
-        assertTrue(leases.acquire(KEY, "run-1", now, STALE));
-        assertFalse(leases.acquire(KEY, "run-2", now, STALE), "租约未释放时不能被抢占");
+        assertTrue(leases.acquire(KEY, "run-1", now));
+        assertFalse(leases.acquire(KEY, "run-2", now), "租约未释放时不能被抢占");
         assertTrue(leases.heldBy(KEY, "run-1"));
         assertFalse(leases.heldBy(KEY, "run-2"));
 
         leases.release(KEY, "run-1");
         assertFalse(leases.heldBy(KEY, "run-1"));
-        assertTrue(leases.acquire(KEY, "run-2", now, STALE));
+        assertTrue(leases.acquire(KEY, "run-2", now));
     }
 
     @Test
-    void leaseValidityFollowsRunHeartbeatNotItsOwnTtl() {
+    void heartbeatExpiryAloneDoesNotGrantLease() {
         insertRunning("run-1", LakeJobs.TRANSFORM);
+        insertRunning("run-2", LakeJobs.TRANSFORM);
         Instant now = Instant.now();
-        assertTrue(leases.acquire(KEY, "run-1", now, STALE));
-        assertFalse(leases.acquire(KEY, "run-2", now, STALE), "owner 心跳新鲜时不可抢占");
+        assertTrue(leases.acquire(KEY, "run-1", now));
+        assertFalse(leases.acquire(KEY, "run-2", now), "owner 未释放时不可抢占");
 
-        // 心跳过期（即使 acquired_ms 很近）也应视为失效
+        // 心跳过期只让租约进入待收割列表，不能证明写者已停
         jdbc.update("UPDATE lake_batch.batch_runs SET heartbeat_ms=? WHERE run_id=?",
                 now.minus(STALE).minusSeconds(1).toEpochMilli(), "run-1");
         List<com.demo.lake.server.batch.model.PipelineLease> stale = leases.stale(now, STALE);
         assertEquals(1, stale.size());
         assertEquals("run-1", stale.getFirst().ownerRunId());
-        assertTrue(leases.acquire(KEY, "run-2", now, STALE));
-        assertFalse(leases.heldBy(KEY, "run-1"));
+        assertFalse(leases.acquire(KEY, "run-2", now),
+                "只把 heartbeat_ms 改旧、未确认执行器已停止时不得抢锁");
+        assertTrue(leases.heldBy(KEY, "run-1"));
+
+        // 收割器确认停止并释放后，才允许新 owner 获取
+        leases.release(KEY, "run-1");
+        assertTrue(leases.acquire(KEY, "run-2", now));
+    }
+
+    @Test
+    void concurrentAcquireGrantsLeaseToExactlyOneOwner() throws Exception {
+        insertRunning("run-a", LakeJobs.TRANSFORM);
+        insertRunning("run-b", LakeJobs.TRANSFORM);
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        CountDownLatch start = new CountDownLatch(1);
+        try {
+            Future<Boolean> firstClaim = pool.submit(() -> {
+                start.await();
+                return leases.acquire(KEY, "run-a", Instant.now());
+            });
+            Future<Boolean> secondClaim = pool.submit(() -> {
+                start.await();
+                return leases.acquire(KEY, "run-b", Instant.now());
+            });
+            start.countDown();
+            assertTrue(firstClaim.get() ^ secondClaim.get(), "并发获取只能有一个成功");
+            assertTrue(leases.heldBy(KEY, "run-a") != leases.heldBy(KEY, "run-b"));
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    @Test
+    void lockedPipelineDoesNotBlockReadOnlyJobs() {
+        insertRunning("writer", LakeJobs.TRANSFORM);
+        leases.acquire(KEY, "writer", Instant.now());
+        store.insert(run("blocked-transform", LakeJobs.TRANSFORM, BatchRunStatus.QUEUED), "owner");
+        store.insert(run("read-only", LakeJobs.SHOW, BatchRunStatus.QUEUED), "owner");
+
+        BatchRun claimed = store.claimNextIfSlotAvailable("inst-a", 10, 10);
+
+        assertEquals("read-only", claimed.id(), "队头被锁时后面的只读作业不能被阻塞");
     }
 
     @Test
     void terminalOwnerLeaseIsStaleAndCanBeTaken() {
         insertRunning("run-1", LakeJobs.TRANSFORM);
-        leases.acquire(KEY, "run-1", Instant.now(), STALE);
+        leases.acquire(KEY, "run-1", Instant.now());
         BatchRun done = run("run-1", LakeJobs.TRANSFORM, BatchRunStatus.SUCCEEDED);
         store.finish(done);
 
         assertTrue(leases.stale(Instant.now(), STALE).isEmpty(), "finish 应顺带释放租约");
-        assertTrue(leases.acquire(KEY, "run-2", Instant.now(), STALE));
+        assertTrue(leases.acquire(KEY, "run-2", Instant.now()));
     }
 
     @Test

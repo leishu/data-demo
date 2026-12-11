@@ -7,9 +7,14 @@ import jakarta.annotation.PostConstruct;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.dao.DataAccessException;
+import org.springframework.jdbc.core.ConnectionCallback;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.SQLException;
+import java.sql.Savepoint;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
@@ -26,11 +31,11 @@ import java.util.Optional;
 public class JdbcPipelineLeaseStore implements PipelineLeaseStore {
 
     private static final String TABLE = StateDbTables.PIPELINE_LOCKS;
-    /** owner 空闲，或其运行已终态 / 心跳过期 */
-    private static final String FREE = "(owner_run_id IS NULL OR NOT EXISTS ("
-            + "SELECT 1 FROM " + StateDbTables.BATCH_RUNS + " r "
-            + "WHERE r.run_id = " + TABLE + ".owner_run_id "
-            + "AND r.status = 'RUNNING' AND r.heartbeat_ms >= ?))";
+    /**
+     * 只有 owner 为空才算空闲。心跳/终态只用来发现候选，不能作为放锁依据：
+     * 作业失联不等于写者已停，凭状态放行会留下双写窗口。
+     */
+    private static final String FREE = "owner_run_id IS NULL";
     private static final String INSERT_LOCK = "INSERT INTO " + TABLE + " (lock_key) "
             + "SELECT ? WHERE NOT EXISTS (SELECT 1 FROM " + TABLE + " WHERE lock_key = ?)";
     private static final String ACQUIRE = "UPDATE " + TABLE
@@ -89,13 +94,35 @@ public class JdbcPipelineLeaseStore implements PipelineLeaseStore {
     public boolean acquire(
             String lockKey,
             String runId,
-            Instant now,
-            Duration staleAfter) {
-        long fresh = now.minus(staleAfter).toEpochMilli();
-        // 先补一次锁行：老库或自定义管道可能没有预置行
-        jdbc.update(INSERT_LOCK, lockKey, lockKey);
-        int changed = jdbc.update(ACQUIRE, runId, now.toEpochMilli(), now.toEpochMilli(), lockKey, fresh);
+            Instant now) {
+        // 先补一次锁行：老库或自定义管道可能没有预置行；并发补行撞唯一键时回滚到 savepoint
+        insertLock(lockKey);
+        int changed = jdbc.update(ACQUIRE, runId, now.toEpochMilli(), now.toEpochMilli(), lockKey);
         return changed == 1;
+    }
+
+    /** 与 DbLocks.insert 同款：重复键是预期结果，不能让整个认领事务失败。 */
+    private void insertLock(
+            String lockKey) {
+        jdbc.execute((ConnectionCallback<Void>) conn -> {
+            Savepoint savepoint = conn.getAutoCommit() ? null : conn.setSavepoint();
+            try (PreparedStatement ps = conn.prepareStatement(INSERT_LOCK)) {
+                ps.setString(1, lockKey);
+                ps.setString(2, lockKey);
+                ps.executeUpdate();
+            } catch (SQLException duplicate) {
+                if (savepoint == null) {
+                    // 自动提交：重复是预期的，直接忽略
+                    return null;
+                }
+                conn.rollback(savepoint);
+            } finally {
+                if (savepoint != null) {
+                    conn.releaseSavepoint(savepoint);
+                }
+            }
+            return null;
+        });
     }
 
     @Override

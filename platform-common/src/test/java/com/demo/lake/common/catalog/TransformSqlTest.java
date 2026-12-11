@@ -8,6 +8,7 @@ import com.demo.lake.common.sql.SqlTemplate;
 import org.junit.jupiter.api.Test;
 
 import java.time.LocalDate;
+import java.time.ZoneOffset;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -69,10 +70,13 @@ class TransformSqlTest {
         assertThrows(IllegalArgumentException.class, () -> LogicalDateRange.parse(""));
         assertThrows(IllegalArgumentException.class, () -> LogicalDateRange.parse(null));
         assertThrows(IllegalArgumentException.class,
-                () -> LogicalDateRange.parse(LocalDate.now().plusDays(1).toString()));
+                () -> LogicalDateRange.parse(LocalDate.now(ZoneOffset.UTC).plusDays(1).toString()));
         assertThrows(IllegalArgumentException.class, () -> LogicalDateRange.ofDay(null));
         assertThrows(IllegalArgumentException.class,
                 () -> new LogicalDateRange(LocalDate.parse("2026-12-02"), LocalDate.parse("2026-12-02")));
+        assertThrows(IllegalArgumentException.class,
+                () -> new LogicalDateRange(LocalDate.parse("2026-12-01"), LocalDate.parse("2026-12-03")),
+                "当前 SQL 渲染只支持单日，多日区间必须显式拒绝");
 
         LogicalDateRange range = LogicalDateRange.ofDay(LocalDate.parse("2026-12-01"));
         assertEquals("DATE '2026-12-01'", range.startDateLiteral());
@@ -81,16 +85,21 @@ class TransformSqlTest {
     }
 
     @Test
-    void goldBackfillUsesDtAndEventTimeAndDailyKeepsLegacyFilter() {
+    void goldBackfillUsesStaticPartitionAndDailyKeepsDynamicOverwrite() {
         PlatformConfig config = config();
         String daily = TransformSql.rebuildGold(config);
         assertTrue(daily.contains("WHERE status <> 'CANCELLED'"), daily);
+        assertFalse(daily.contains("PARTITION ("), "日常不应该写死分区");
+        assertTrue(daily.contains("  dt, merchant_id, category, order_cnt"), daily);
         assertFalse(daily.contains("TIMESTAMP '"), "日常不能带回填谓词");
 
         String backfill = TransformSql.rebuildGold(config, LogicalDateRange.parse("2026-12-01"));
-        assertTrue(backfill.contains("WHERE dt = DATE '2026-12-01' AND "
-                + "event_time >= TIMESTAMP '2026-12-01 00:00:00' AND "
+        assertTrue(backfill.contains("PARTITION (dt = DATE '2026-12-01')"), backfill);
+        assertTrue(backfill.contains("WHERE event_time >= TIMESTAMP '2026-12-01 00:00:00' AND "
                 + "event_time < TIMESTAMP '2026-12-02 00:00:00' AND status <> 'CANCELLED'"), backfill);
+        assertFalse(backfill.contains("WHERE dt ="), "静态覆盖已经约束目标分区，过滤条件不用再写 dt");
+        assertFalse(backfill.contains("SELECT dt,"), "静态覆盖时 SELECT 不能带分区列");
+        assertFalse(backfill.contains("  dt, merchant_id"), "列清单不能包含分区列");
         assertFalse(SqlTemplate.hasUnresolved(backfill), backfill);
 
         String delete = TransformSql.deleteGoldDay(config, LogicalDateRange.parse("2026-12-01"));
@@ -100,8 +109,11 @@ class TransformSqlTest {
 
     @Test
     void renderedSqlIsSingleStatement() {
-        assertEquals(1, SqlScript.split(TransformSql.mergeBronzeIntoSilver(config(), 7)).size());
-        assertEquals(1, SqlScript.split(
-                TransformSql.mergeBronzeIntoSilver(config(), LogicalDateRange.parse("2026-12-01"))).size());
+        PlatformConfig config = config();
+        LogicalDateRange range = LogicalDateRange.parse("2026-12-01");
+        assertEquals(1, SqlScript.split(TransformSql.mergeBronzeIntoSilver(config, 7)).size());
+        assertEquals(1, SqlScript.split(TransformSql.mergeBronzeIntoSilver(config, range)).size());
+        assertEquals(1, SqlScript.split(TransformSql.rebuildGold(config)).size());
+        assertEquals(1, SqlScript.split(TransformSql.rebuildGold(config, range)).size());
     }
 }

@@ -108,15 +108,17 @@ public class QualityJob implements LakeJob {
             boolean allowEmptyDay) {
         TableRef silver = TableRef.of(platformConfig, LakeTables.SILVER_ORDERS);
         TableRef gold = TableRef.of(platformConfig, LakeTables.GOLD_DAILY_REVENUE);
-        String scopedFilter = "dt = " + range.startDateLiteral() + " AND "
-                + range.eventTimeFilter("event_time");
+        // 与 silver 检查（QualitySql）用同一个范围：event_time 半开区间。
+        // 不能用 dt=D——injectFaults 那种 dt=D-1 但 event_time 落在 D 的行会让守卫误报「无数据」。
+        String scopedFilter = range.eventTimeFilter("event_time");
         long silverRows = spark.table(silver.fqn()).filter(scopedFilter).count();
         if (silverRows == 0) {
             if (allowEmptyDay) {
                 System.out.printf("[quality] 逻辑日=%s 无数据，--allow-empty-day 已放行%n", range.start());
                 return;
             }
-            throw new BlockingJobException("逻辑日 " + range.start() + " 无数据（silver 0 行）");
+            throw new BlockingJobException("逻辑日 " + range.start()
+                    + " 无数据（silver 在 event_time 范围内 0 行）");
         }
         long effectiveRows = spark.table(silver.fqn())
                 .filter(scopedFilter + " AND status <> 'CANCELLED'").count();

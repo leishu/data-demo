@@ -27,7 +27,6 @@ public final class Migrations {
         COLUMN_FRAGMENTS.put("started_ms", SqlResources.MIGRATE_COL_STARTED_MS);
         COLUMN_FRAGMENTS.put("finished_ms", SqlResources.MIGRATE_COL_FINISHED_MS);
         COLUMN_FRAGMENTS.put("logical_date", SqlResources.MIGRATE_COL_LOGICAL_DATE);
-        COLUMN_FRAGMENTS.put("dq_logical_date", SqlResources.MIGRATE_COL_DQ_LOGICAL_DATE);
         COLUMN_FRAGMENTS.put("run_kind", SqlResources.MIGRATE_COL_RUN_KIND);
         COLUMN_FRAGMENTS.put("failure_class", SqlResources.MIGRATE_COL_FAILURE_CLASS);
         COLUMN_FRAGMENTS.put("run_seq", SqlResources.MIGRATE_COL_RUN_SEQ);
@@ -40,6 +39,17 @@ public final class Migrations {
             throw new IllegalArgumentException("未知的迁移列定义: " + column);
         }
         return SqlScript.readResource(resource).trim();
+    }
+
+    /**
+     * ops.dq_results 的 logical_date 列定义。
+     *
+     * <p>不走 {@link #columnDefinition(String)}：同名不同表，注释不一样
+     * （dq_results 没有 run_kind，不能沿用 batch_runs 那句「与 run_kind 一起做唯一约束」），
+     * 按列名查注册表只能取到其中一份。</p>
+     */
+    public static String dqResultsLogicalDate() {
+        return SqlScript.readResource(SqlResources.MIGRATE_COL_DQ_LOGICAL_DATE).trim();
     }
 
     /** V1a：只补实际缺失的列；missingColumns 为空时调用方不应执行本语句。 */

@@ -34,6 +34,9 @@ class SqlResourcesTest {
         vars.put("event_time_filter", "event_time >= CURRENT_DATE() - INTERVAL 7 DAYS");
         vars.put("matched_condition", "s.event_time > t.event_time");
         vars.put("gold_filter", "status <> 'CANCELLED'");
+        vars.put("gold_partition", "");
+        vars.put("gold_columns", "dt, merchant_id");
+        vars.put("gold_select", "dt, merchant_id,");
         vars.put("gold_day", "DATE '2026-12-01'");
         vars.put("touched_filter", "");
         vars.put("quality_filter", "order_id IS NOT NULL");
@@ -175,6 +178,19 @@ class SqlResourcesTest {
         assertTrue(Migrations.addBronzeRunId(platformConfig).contains("ADD COLUMNS (run_id STRING"));
         assertTrue(Migrations.addBronzeColumns(platformConfig, "`channel` STRING")
                 .contains("ADD COLUMNS (`channel` STRING)"));
+    }
+
+    @Test
+    void dqLogicalDateFragmentIsNotBorrowedFromBatchRuns() {
+        // 两张表都有 logical_date，但 dq_results 没有 run_kind：
+        // 按列名查注册表会取到 batch_runs 的注释，把「唯一约束」写进 dq_results 的列注释里
+        String dq = Migrations.dqResultsLogicalDate();
+        assertTrue(dq.startsWith("logical_date DATE"), dq);
+        assertTrue(dq.contains("质量检查覆盖的逻辑日"), dq);
+        assertFalse(dq.contains("run_kind"), dq);
+        assertFalse(dq.contains(";"), "列定义片段不能带分号");
+        assertTrue(Migrations.columnDefinition("logical_date").contains("run_kind"),
+                "batch_runs 的片段保持原语义");
     }
 
     @Test

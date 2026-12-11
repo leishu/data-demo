@@ -22,16 +22,20 @@ public interface PipelineLeaseStore {
             String lockKey);
 
     /**
-     * 获取租约：仅当空闲或旧 owner 的运行已失联/终态时成功。
-     * 调用方必须在同一事务里按受影响行数决定是否继续认领。
+     * 获取租约：仅当 owner 为空时成功。
+     *
+     * <p>心跳与终态只用于 {@link #stale(Instant, java.time.Duration)} 发现候选，不能作为放锁依据：
+     * 「运行失联」不等于「写者已停止」，直接放行会留下双写窗口。</p>
      */
     boolean acquire(
             String lockKey,
             String runId,
-            Instant now,
-            Duration staleAfter);
+            Instant now);
 
-    /** 释放租约：只清自己的 owner，避免误清新持有者。 */
+    /**
+     * 释放租约：只清自己的 owner，避免误清新持有者。
+     * 调用方必须先确认执行器已停止（或作业已自行写入终态）；终态本身不代表写者已停。
+     */
     void release(
             String lockKey,
             String runId);

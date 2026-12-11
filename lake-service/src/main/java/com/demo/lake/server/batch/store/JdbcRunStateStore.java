@@ -25,7 +25,6 @@ import java.sql.Date;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Types;
-import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.Collection;
@@ -155,15 +154,19 @@ public class JdbcRunStateStore implements RunStateStore {
             WHERE run_id=? AND status=?
             """.formatted(TABLE);
     private static final String COUNT_BY_STATUS = "SELECT COUNT(*) FROM " + TABLE + " WHERE status=?";
-    /** 日常优先于回填：BACKFILL 排在后面；同优先级按入队时间先进先出 */
+    /**
+     * 日常优先于回填：BACKFILL 排在后面；同优先级按入队时间先进先出。
+     * 取一批候选而不是 LIMIT 1：管道租约被占的候选可以跳过，避免队头阻塞后面的只读作业。
+     */
     private static final String SELECT_CLAIM_CANDIDATE = """
-            SELECT run_id FROM %s
-            WHERE status=? ORDER BY CASE WHEN run_kind='BACKFILL' THEN 1 ELSE 0 END, started_ms LIMIT 1
+            SELECT run_id, job FROM %s
+            WHERE status=? ORDER BY CASE WHEN run_kind='BACKFILL' THEN 1 ELSE 0 END, started_ms LIMIT 8
             """.formatted(TABLE);
     /** 回填名额已满：候选里排除 BACKFILL，日常仍可继续认领 */
     private static final String SELECT_CLAIM_CANDIDATE_NO_BACKFILL = """
-            SELECT run_id FROM %s
-            WHERE status=? AND (run_kind IS NULL OR run_kind<>'BACKFILL') ORDER BY started_ms LIMIT 1
+            SELECT run_id, job FROM %s
+            WHERE status=? AND (run_kind IS NULL OR run_kind<>'BACKFILL')
+            ORDER BY started_ms LIMIT 8
             """.formatted(TABLE);
     /** 认领时把 started_ms 改成真正的执行开始时刻，入队时刻挪到 queued_ms（排队耗时不再混进执行耗时） */
     private static final String CLAIM_RUN = """
@@ -399,9 +402,8 @@ public class JdbcRunStateStore implements RunStateStore {
                     S_QUEUED, "重新排队（重试）",
                     now, now, now, now,
                     run.id(), S_FAILED, S_TIMEOUT, S_ABORTED);
-            if (changed == 1) {
-                releaseLease(run);
-            }
+            // 不在这里释放租约：FAILED 可能是 markLost 写的，而旧执行器未必已停。
+            // 正常失败的 finish 已经释放；失联留下的 owner 由调度器确认停止后才释放。
             return changed == 1;
         }));
     }
@@ -569,7 +571,8 @@ public class JdbcRunStateStore implements RunStateStore {
                             Types.BIGINT, Types.VARCHAR, Types.VARCHAR});
             if (changed == 1) {
                 releaseRunning();
-                find(id).ifPresent(this::releaseLease);
+                // 不释放租约：连续失联只说明状态库没收到终态，不能证明子进程 / Pod 已停。
+                // 保留 owner 让调度器走「先杀后抢」，未确认前宁可让管道占用等人工处理。
             }
             return null;
         }));
@@ -611,19 +614,24 @@ public class JdbcRunStateStore implements RunStateStore {
 
     @Override
     public void adoptTerminal(BatchRun archived) {
-        jdbc.update(ADOPT_TERMINAL,
-                new Object[]{
-                        archived.status() == null ? null : archived.status().name(),
-                        archived.exitCode(),
-                        archived.finishedAt() == null ? System.currentTimeMillis() : archived.finishedAt().toEpochMilli(),
-                        archived.durationMs(),
-                        archived.message(),
-                        System.currentTimeMillis(),
-                        archived.failureClass() == null ? null : archived.failureClass().name(),
-                        archived.id()},
-                new int[]{Types.VARCHAR, Types.INTEGER, Types.BIGINT, Types.BIGINT, Types.VARCHAR,
-                        Types.BIGINT, Types.VARCHAR, Types.VARCHAR});
-        releaseLease(archived);
+        tx.executeWithoutResult(status -> jdbc.execute((ConnectionCallback<Void>) conn -> {
+            jdbc.update(ADOPT_TERMINAL,
+                    new Object[]{
+                            archived.status() == null ? null : archived.status().name(),
+                            archived.exitCode(),
+                            archived.finishedAt() == null
+                                    ? System.currentTimeMillis() : archived.finishedAt().toEpochMilli(),
+                            archived.durationMs(),
+                            archived.message(),
+                            System.currentTimeMillis(),
+                            archived.failureClass() == null ? null : archived.failureClass().name(),
+                            archived.id()},
+                    new int[]{Types.VARCHAR, Types.INTEGER, Types.BIGINT, Types.BIGINT, Types.VARCHAR,
+                            Types.BIGINT, Types.VARCHAR, Types.VARCHAR});
+            // 湖表终态是作业自己写的，说明该写者已停；与放锁放在同一事务
+            releaseLease(archived);
+            return null;
+        }));
     }
 
     @Override
@@ -698,10 +706,9 @@ public class JdbcRunStateStore implements RunStateStore {
             }
             String lockKey = LakeJobs.lockKeyOf(claimed.job());
             if (lockKey != null) {
-                Duration staleAfter = Duration.ofSeconds(Math.max(1,
-                        properties.getBatch().getState().getStaleAfterSeconds()));
-                // 条件 UPDATE 命中行数就是互斥保证；失败时连同认领与名额一起回滚
-                if (!leases.acquire(lockKey, claimed.id(), Instant.now(), staleAfter)) {
+                // 条件 UPDATE 命中行数就是互斥保证；失败时连同认领与名额一起回滚。
+                // 只有 owner 为空才放行，心跳/终态不能替代「写者已停止」的确认。
+                if (!leases.acquire(lockKey, claimed.id(), Instant.now())) {
                     status.setRollbackOnly();
                     return null;
                 }
@@ -723,26 +730,41 @@ public class JdbcRunStateStore implements RunStateStore {
         } else {
             candidateSql = postgres ? SELECT_CLAIM_CANDIDATE_SKIP : SELECT_CLAIM_CANDIDATE;
         }
-        List<String> ids = jdbc.query(candidateSql,
-                (rs, n) -> rs.getString(1),
+        List<ClaimCandidate> candidates = jdbc.query(candidateSql,
+                (rs, n) -> new ClaimCandidate(rs.getString(1), rs.getString(2)),
                 new Object[]{S_QUEUED});
-        if (ids.isEmpty()) {
-            return null;
+        for (ClaimCandidate candidate : candidates) {
+            String lockKey = LakeJobs.lockKeyOf(candidate.job());
+            if (lockKey != null) {
+                var held = leases.find(lockKey);
+                if (held.isPresent() && held.get().ownerRunId() != null) {
+                    // 管道被占：跳过这一条，后面的只读作业仍可被认领。
+                    // 真正的互斥仍然由 acquire 的条件 UPDATE 保证，这里只是避免队头阻塞。
+                    continue;
+                }
+            }
+            long now = System.currentTimeMillis();
+            int changed = jdbc.update(CLAIM_RUN,
+                    new Object[]{S_RUNNING, owner, now, now, now, candidate.id(), S_QUEUED},
+                    new int[]{Types.VARCHAR, Types.VARCHAR, Types.BIGINT, Types.BIGINT, Types.BIGINT,
+                            Types.VARCHAR, Types.VARCHAR});
+            // 多实例可能同时看到同一个候选；只有抢到 update 的那个实例真正执行
+            if (changed == 0) {
+                continue;
+            }
+            List<BatchRun> rows = jdbc.query(SELECT_BY_ID,
+                    (rs, n) -> map(rs),
+                    new Object[]{candidate.id()});
+            if (!rows.isEmpty()) {
+                return rows.getFirst();
+            }
         }
-        String id = ids.getFirst();
-        long now = System.currentTimeMillis();
-        int changed = jdbc.update(CLAIM_RUN,
-                new Object[]{S_RUNNING, owner, now, now, now, id, S_QUEUED},
-                new int[]{Types.VARCHAR, Types.VARCHAR, Types.BIGINT, Types.BIGINT, Types.BIGINT,
-                        Types.VARCHAR, Types.VARCHAR});
-        // 多实例可能同时看到同一个候选；只有抢到 update 的那个实例真正执行
-        if (changed == 0) {
-            return null;
-        }
-        List<BatchRun> rows = jdbc.query(SELECT_BY_ID,
-                (rs, n) -> map(rs),
-                new Object[]{id});
-        return rows.isEmpty() ? null : rows.getFirst();
+        return null;
+    }
+
+    private record ClaimCandidate(
+            String id,
+            String job) {
     }
 
     @Override

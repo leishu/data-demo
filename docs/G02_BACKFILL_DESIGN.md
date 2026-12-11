@@ -142,37 +142,34 @@ WHEN MATCHED AND t.dt = DATE '2026-12-01' AND s.event_time > t.event_time THEN U
 
 ### 4.3 `transform`：gold
 
-**SQL**（`TransformSql.java:39`、`silver_to_gold.sql:19-33`）：
+**SQL**（`TransformSql.rebuildGold`、`silver_to_gold.sql`）：
 
-- 新增 `rebuildGold(config, LogicalDateRange)` 重载，模板加 `${gold_filter}`；
-- 回填渲染成
-  `WHERE dt = DATE 'D' AND event_time >= TIMESTAMP 'D 00:00:00' AND event_time < TIMESTAMP 'D+1 00:00:00' AND status <> 'CANCELLED'`：
-  `dt` 是语义过滤，`event_time` 只负责 silver 分区裁剪，两者在 `dt = date(event_time)` 不变量下等价
-  （silver 的 `dt` 只在 MERGE 里由 `event_time` 算出，`bronze_to_silver.sql:23`）。不能只留 `event_time`：
-  `QualityJob.injectFaults`（`QualityJob.java:135-140`）就造过 `dt ≠ date(event_time)` 的行，只按
-  `event_time` 过滤会把 `dt=D-1` 的行带进结果集，动态分区覆盖顺手重写 D-1 分区。如果将来允许两者不一致，
-  只能保留 `dt`、放弃裁剪；
-- 日常保持空过滤，行为不变。
+- 模板用 `${gold_partition}` / `${gold_columns}` / `${gold_select}` / `${gold_filter}` 四个变量；
+- 日常：`${gold_partition}` 为空，保持原来的动态分区覆盖与过滤条件，行为逐字节不变；
+- 回填：`INSERT OVERWRITE ${gold_table} PARTITION (dt = DATE 'D') ...`，目标分区写在语句里，
+  不再依赖 `spark.sql.sources.partitionOverwriteMode=dynamic` 这个会话开关；静态覆盖时
+  SELECT 与列清单都不能带分区列 `dt`，所以 `${gold_columns}` / `${gold_select}` 用不含 `dt` 的版本；
+- 回填过滤只保留 `event_time >= TIMESTAMP 'D 00:00:00' AND event_time < TIMESTAMP 'D+1 00:00:00'
+  AND status <> 'CANCELLED'`：`dt` 已由分区规格固定，无需再作为谓词。这也让
+  `QualityJob.injectFaults` 造出的 `dt ≠ date(event_time)` 脏行按实际事件时间参与当日重算。
 
-**分区覆盖语义**：Iceberg 的 `INSERT OVERWRITE` 是动态分区覆盖，只要结果里有 `dt=D` 的行，整个 D 分区
-会被新结果整体替换，包括这次聚合后消失的 (商户, 品类) 组。因此非空日不需要额外的删除。
+**分区覆盖语义**：`IcebergPartitionOverwriteSpikeTest`（Spark 4.1 + Iceberg 1.11）已实测锁定三点：
+静态分区语法可用；非空结果只替换 D 分区，其他分区不动；**空结果不会删分区**。因此非空日走单条原子语句，
+不需要 `DELETE`。
 
-**空日**：如果 silver 在 D 没有任何有效行，动态覆盖不会产生 D 分区，旧的 gold 分区会留下来。处理：
+**空日**：如果 silver 在 D 没有有效行，静态覆盖也会保留旧的 gold 分区，必须显式删掉：
 
 ```text
-if count(silver where dt = D) == 0:
+if count(silver where event_time ∈ [D, D+1) AND status <> 'CANCELLED') == 0:
     DELETE FROM gold WHERE dt = DATE 'D'
 else:
-    INSERT OVERWRITE ... (scoped)
+    INSERT OVERWRITE ... PARTITION (dt = DATE 'D') ...
 ```
 
 两条语句不是原子的，但持有 §5 的管道租约、且失败会重跑；中间态不是「D 分区短暂为空」，而是外部读会看到
-D 分区缺失，看板会有可见跳变。DELETE 必须放在**单独的模板**（例如 `sql/transform/delete_gold_day.sql`）并
-提供单独的 `TransformSql` 方法：`TransformSql.one()` 要求模板切分后恰好一条语句
-（`TransformSql.java:47-51`），不能把 DELETE 塞进 `silver_to_gold.sql`；新模板要登记进 `SqlResources` 与
-`SqlResourcesTest`。若集成测试确认 Spark 4.1 + Iceberg 1.11 支持静态分区覆盖
-（`INSERT OVERWRITE gold PARTITION (dt = DATE 'D') ...`），优先改成单条原子语句，删掉 DELETE 分支；
-这一点在 PR2 用集成测试验证，不靠猜。
+D 分区缺失，看板会有可见跳变。DELETE 放在**单独的模板** `delete_gold_day.sql` 并提供单独的
+`TransformSql.deleteGoldDay` 方法：`TransformSql.one()` 要求模板切分后恰好一条语句，不能把 DELETE 塞进
+`silver_to_gold.sql`；模板已登记进 `SqlResources` 与 `SqlResourcesTest`。
 
 `buyer_cnt` 是 `(dt, 商户, 品类)` 粒度的去重用户数（`silver_to_gold.sql:24-25`），单日重算与全量重算
 结果完全一致，不需要跨日状态。
@@ -206,8 +203,9 @@ PR3 要在注释里注明它仍是占位值。
 半连接范围。单测除了断言谓词落在正确的表/列上，还要断言 `detail` 只包含范围内的行。
 
 **空日守卫**：范围模式下，如果 silver 在 D 的行数为 0，所有检查都会「0 行 → 通过」，这是假绿。
-除 `--allow-empty-day` 外，直接抛 `BlockingJobException("逻辑日 D 无数据")`。另外：silver 有非 CANCELLED
-行、但 gold 的 D 分区为空，说明 transform 没跑或失败，也判 BLOCKING。
+除 `--allow-empty-day` 外，直接抛 `BlockingJobException("逻辑日 D 无数据")`。判空用与 silver 检查**相同的
+`event_time` 半开区间**，不能用 `dt = D`——`injectFaults` 那种 `dt=D-1` 但 `event_time` 落在 D 的行会让守卫
+误报「无数据」。另外：silver 有非 CANCELLED 行、但 gold 的 D 分区为空，说明 transform 没跑或失败，也判 BLOCKING。
 
 **结果记录**：给 `ops.dq_results` 加 `logical_date DATE`（NULL = 全表口径）。它是追加表，没有历史回填压力，
 现在加比事后补迁移便宜。要同步：`50_ops_dq_results.sql`、
@@ -264,17 +262,15 @@ CREATE TABLE IF NOT EXISTS lake_batch.batch_pipeline_locks (
 
 **为什么不加 `expires_ms`**：运行记录本身已有 `heartbeat_ms`（`JdbcRunStateStore.java:74`），
 再维护一套租约 TTL 就有两个时钟。心跳失败现在只 `log.warn`，状态库慢一轮就可能让租约在作业仍活着时过期、
-被另一个运行接管，正好制造本方案要消灭的双写。租约是否有效直接从 `batch_runs` 推导：
+被另一个运行接管，正好制造本方案要消灭的双写。因此**租约是否可获取只看一件事**：
 
 ```text
 owner_run_id IS NULL
-OR NOT EXISTS (
-     SELECT 1 FROM lake_batch.batch_runs r
-     WHERE r.run_id = batch_pipeline_locks.owner_run_id
-       AND r.status = 'RUNNING'
-       AND r.heartbeat_ms >= now - staleAfterSeconds
-   )
 ```
+
+`batch_runs` 的 `heartbeat_ms` / 状态只用于 `stale()` 查询**发现待收割候选**，不能作为放锁依据：
+终态（尤其是 `markLost` 写的 FAILED）并不证明子进程 / Pod 已停。不变式是
+「`owner_run_id` 非空 = 尚未确认写者停止」，放锁只能由确认过停止的路径执行。
 
 `stale-after-seconds=120`、心跳 15s（`application.yml:158-159`），启动守卫已经保证
 `staleAfter > 2 × heartbeat`、`reconcile < staleAfter`（`BatchJobService.java:122-129`），直接复用。
@@ -288,17 +284,31 @@ OR NOT EXISTS (
 
 | 阶段 | 位置 | 做法 |
 |---|---|---|
-| 获取 | 认领事务内（`JdbcRunStateStore.claimNextIfSlotAvailable`，`JdbcRunStateStore.java:659-679`） | 认领到候选 run 后，用 §5.3 的谓词做条件 `UPDATE ... SET owner_run_id=? WHERE lock_key=?`；受影响行数为 0 就 `setRollbackOnly()` 并返回 null，沿现有「候选被别人抢走」的分支回滚名额计数（`:673-676`），下一轮再试 |
-| 校验 | 服务端心跳/对账循环 | 对本实例持有的每个 RUNNING run 查 `owner_run_id`；不是自己就中止执行器（本地杀子进程 / k8s 删 Job），运行记 `FAILED(MANUAL)`，不能只记审计 |
-| 释放 | 所有终态迁移：`finish` / `markLost` / `adoptTerminal` / `abort` / `requeue`（`JdbcRunStateStore.java:113-170`） | 与状态更新同一个 JDBC 事务：`UPDATE ... SET owner_run_id=NULL WHERE owner_run_id=?` |
-| 接管 | 条件 UPDATE 命中且旧 owner 非空 | 记审计 `batch.lease_taken`（旧 owner、新 run）+ 指标；旧 owner 已是终态但没释放时也能自愈，但必须先走下面的「先杀后抢」 |
+| 获取 | 认领事务内（`JdbcRunStateStore.claimNextIfSlotAvailable`） | 认领到候选 run 后，条件 `UPDATE ... SET owner_run_id=? WHERE lock_key=? AND owner_run_id IS NULL`；受影响行数为 0 就 `setRollbackOnly()` 并返回 null，沿现有「候选被别人抢走」的分支回滚名额计数，下一轮再试。补锁行用 savepoint 包住，重复键不能让整个认领事务失败 |
+| 校验 | 服务端心跳/对账循环 | 对本实例持有的每个 RUNNING run 查 `owner_run_id`；不是自己就中止执行器（本地杀子进程 / k8s 删 Job），停不掉就至少标失败告警，不能只记审计 |
+| 释放 | 只由**已确认写者停止**的路径执行：`finish`（作业自己写终态）、`adoptTerminal`（湖表终态）、收割器确认 `cancel` 成功后 | 与状态更新同一个 JDBC 事务：`UPDATE ... SET owner_run_id=NULL WHERE owner_run_id=?`。`markLost` / `requeue` 不释放——它们只说明状态库没收到终态，不证明执行器已停 |
+| 接管 | 收割器 `cancel` 返回 true 后 | 记审计 `batch.lease_taken`（旧 owner）+ 指标；正常获取记 `batch.lease_acquired`。旧 owner 已是终态但 owner 仍非空时，说明停止未确认，必须先走下面的「先杀后抢」 |
 
 **抢占前置（先杀后抢）**：上表「接管」一行的「旧 owner 已是终态」不构成保护——终态恰恰是允许接管的输入
 条件，而旧执行器可能还在写（k8s Pod 不会因为状态库改了状态就停）。真正的顺序是：判定旧运行失联 →
 用 `findHandle(runId)`（`JdbcRunStateStore.java:726`）拿到 handle → 终止执行器（本地杀子进程 / k8s 删 Job）→
 确认停止 → 才允许条件 UPDATE 抢锁。只按 `heartbeat_ms` 过期就接管，等于把双写窗口从「无限」缩到「删 Pod
-那几秒」，不是零。确认不了停止的那类执行器，就退一步在 §10 承认「隔离开区间是秒级近似」，别让它看起来是
-严格互斥。
+那几秒」，不是零。`cancel` 返回 false 或抛异常时**保持 owner 不放锁**，记 `batch.lease_quarantined`
+等人工处理——这就是严格互斥的代价：停不掉就阻塞，而不是静默放锁。k8s `cancel` 返回 true 只代表删除请求已受理
+（`KubernetesJobExecutor:525-540`），严格口径还要等 Job/Pod 真正消失；在做到之前，§10 明确写为秒级近似。
+
+**人工放锁**：卡在 `quarantine` 的租约，审计 `batch.lease_quarantined` 对同一个 `(lock_key, owner)` 只记一次，
+之后每轮只继续重试 `cancel`（秒级一轮，不刷审计表）。确认旧子进程 / Job 确实不存在后，执行一次条件 UPDATE：
+
+```sql
+UPDATE lake_batch.batch_pipeline_locks
+   SET owner_run_id = NULL, updated_ms = :now
+ WHERE lock_key = 'orders' AND owner_run_id = '<run_id>';
+```
+
+带 `owner_run_id` 条件是为了不误清别人刚抢到的锁。**不要无条件清空该列**——它是唯一挡住双写的判据。
+同理，`markLost` 之后被 `requeue` 的那条记录会停在 QUEUED：租约还是它的，派发会跳过该管道，
+必须先把上面这条 UPDATE 执行掉，重试才会被认领。
 
 **原子性的来源要写对**：`claimNextIfSlotAvailable` 只调了 `DbLocks.setLockTimeout`
 （`JdbcRunStateStore.java:665`），并没有 `DbLocks.lock(conn, DISPATCH)`；`DISPATCH` 常量只在
@@ -378,11 +388,13 @@ DAG，并发度损失几乎为零；`maintain` 建议继续放在与日常错开
 校验规则：
 
 - 只接受 `YYYY-MM-DD`，用 `LocalDate.parse`，错误消息中文；
-- 建议拒绝晚于今天（UTC）的日期，尽早暴露手滑；是否放开由 PR 评审确认；
+- 已实现：拒绝晚于今天（UTC）的日期；真要预跑未来日期需单独评审放开；
 - 不新增参数名：沿用 `--logical-date`；
-- API 从第一天就用区间：`LogicalDateRange(start, endExclusive)`（单日 = `[D, D+1)`），与 §3.1 的半开区间
-  措辞对齐；`--dt-range START:END` 只是它的 CLI 解析，按日循环执行（gold 必须逐分区覆盖，一次 BETWEEN
-  不能正确处理空日）。`LogicalDateRange` 是领域名词，按 NAMING §1 的「都不是」分支不加后缀。
+- API 用 `LogicalDateRange(start, endExclusive)`（单日 = `[D, D+1)`），与 §3.1 的半开区间措辞对齐；
+  **当前构造器强制单日**：silver 的 target 守卫与 gold 的静态分区覆盖都只支持一天，多日区间会被直接拒绝，
+  避免「类型是区间、SQL 却是单日」的静默错。将来开放 `--dt-range START:END` 时，应在 CLI 层按日循环
+  生成多个单日区间（gold 必须逐分区覆盖，一次 BETWEEN 不能正确处理空日），不能把一个多日区间传下来。
+  `LogicalDateRange` 是领域名词，按 NAMING §1 的「都不是」分支不加后缀。
 
 示例：
 
@@ -419,12 +431,12 @@ bin/scheduled-batch.sh --job transform --date 2026-12-01 --kind backfill --wait
 
 ### 8.3 并发（`lake-service`，H2）
 
-- 两个连接：一个获取租约、一个获取失败；释放后可获取；owner 心跳过期**且**旧执行器已终止后可抢占；
-- 派发：被锁管道的 QUEUED 运行不被认领，解锁后下一轮被认领；
+- 两个连接：一个获取租约、一个获取失败；释放后可获取；并发获取时恰好一个成功；
+- 心跳过期只把租约放进 `stale()` 候选，**只把 `heartbeat_ms` 改旧、未确认执行器停止时不得抢占**；确认停止并释放后才可获取；
+- 派发：被锁管道的 QUEUED 运行不被认领，**也不阻塞后面的只读作业**（候选查询取一批并跳过已锁管道）；解锁后下一轮被认领；
 - backfill transform 与 daily transform 同时 QUEUED：断言只有一个进 RUNNING，另一个在租约释放后被认领；
-- 接管顺序（负向）：旧 owner 被判失联后，抢锁前必须先调执行器的 terminate（fake executor 记录调用序列，
-  断言 terminate 早于 acquire）；只把 `heartbeat_ms` 改旧、不走 terminate，锁不得被抢占；
-- 终态迁移会释放租约（`finish` / `requeue` / `markLost` 各一条）。
+- 接管顺序：fake executor 记录调用序列，断言 cancel 早于 release；cancel 返回 false 时既不 release 也不落假终态；
+- `finish` / `adoptTerminal` 释放租约；`markLost` 与 `requeue` **不释放**（终态不等于写者已停）。
 
 ### 8.4 端到端（`bin/smoke.sh` / Airflow 手动）
 
@@ -438,12 +450,16 @@ bin/scheduled-batch.sh --job transform --date 2026-12-01 --kind backfill --wait
 - `mvn -B -ntp validate`（命名/格式门禁）
 - `bin/dev-batch.sh --job all --conf conf/platform.fixture.properties`
 
+`platform-common/src/test/resources/golden/quality/*.sql` 是七项检查「日常渲染」的全文样本，用来保证
+PR3 之后不传逻辑日时 SQL 逐字节不变。有意改模板时用
+`GOLDEN_UPDATE=1 bin/test.sh -pl platform-common -Dtest=QualitySqlTest` 重新生成，并把 diff 一起 review。
+
 ## 9. PR 拆分
 
 | PR | 范围 | 主要文件 | 测试 |
 |---|---|---|---|
 | PR1 | silver 按逻辑日收窄 + 区间参数 | `LogicalDateRange`、`TransformJob`、`TransformSql`、`bronze_to_silver.sql` | 单测 + 8.2 第 1/2/3/5/6 条 |
-| PR2 | gold 按逻辑日覆盖 + 空日 | `TransformJob`、`TransformSql`、`silver_to_gold.sql`、`delete_gold_day.sql` | 单测 + 8.2 第 3/4 条；验证静态分区语法 |
+| PR2 | gold 按逻辑日覆盖 + 空日 | `TransformJob`、`TransformSql`、`silver_to_gold.sql`、`delete_gold_day.sql` | 单测 + 8.2 第 3/4 条 + 静态覆盖 spike |
 | PR3 | quality 按逻辑日收窄 + 空日守卫 + 结果加日期列 | `QualityJob`、`QualitySql`、`sql/quality/*`、`50_ops_dq_results.sql`、V8 迁移 | 单测 + 范围渲染 |
 | PR4 | 管道级租约 | `46_batch_pipeline_locks.sql`、`StateDbDdl`、`StateDbTables.PIPELINE_LOCKS`、`PipelineLeaseStore`、`LakeJobs.lockKeyOf`、`JdbcRunStateStore`、`BatchJobService`、`JobDispatcher` | 8.3 |
 | PR5 | 文档与调度说明 | `G02_DESIGN.md`、`scheduler/README.md`、`GLOSSARY.md`、本文 | — |
@@ -458,8 +474,8 @@ bin/scheduled-batch.sh --job transform --date 2026-12-01 --kind backfill --wait
 | 项 | 风险 | 打算怎么处理 |
 |---|---|---|
 | 迟到数据范围 | 方案 A 覆盖不到落地区 D 里 `event_time≠D` 的修正 | 文档写明；需要时再做方案 B（共享回填键/上游 run id） |
-| 静态分区覆盖语法 | Spark 4.1 + Iceberg 1.11 是否支持 `PARTITION (dt=...)` 未验证 | PR2 集成测试先验证；不支持就用持锁下的 `DELETE` + `INSERT` |
-| 租约与 k8s Pod | 服务崩溃后 Pod 可能还活着，心跳过期后会被另一个运行接管 | 按 §5.4 的「先杀后抢」：取 handle → 终止执行器 → 确认停止 → 抢锁；k8s 执行器在运行被判 LOST 时删 Job。确认不了停止就退回「秒级近似」并写进这里；后续可让 Pod 自己把心跳写回状态库 |
+| 按日 gold 覆盖 | 动态分区覆盖的正确性依赖 `spark.sql.sources.partitionOverwriteMode=dynamic` 会话开关 | 回填已改成静态分区覆盖（`IcebergPartitionOverwriteSpikeTest` 锁住行为）；日常仍走动态覆盖，代码里固定该开关 |
+| 租约与 k8s Pod | 服务崩溃后 Pod 可能还活着，心跳过期或被 `markLost` 落终态后仍可能在写 | 按 §5.4 的「先杀后抢」：取 handle → 终止执行器 → 确认停止 → 抢锁；`markLost` / `requeue` 不释放租约，收割器 `cancel` 失败则保持 owner 并记 `batch.lease_quarantined` 等人工处理。k8s `cancel` 返回 true 只是删除请求被受理，Pod 真正消失前仍有秒级双写窗口——这里是**秒级近似，不是严格互斥**；后续可等 Job 删除确认再放锁 |
 | UTC 假设 | 非 UTC 业务日会错位 | 契约写明依赖 `platform.spark.timezone=UTC`；改时区必须同步改文档与测试 |
 | 日常 gold 全量重算 | 每天重写全部 gold，表大了很贵 | 本方案不动日常；后续可把日常也收窄到最近 N 天，单独评审 |
 | 行数波动基线 | 单日回填没有「相邻天」 | 回填模式跳过该 WARN 项；不再改中位数 |

@@ -47,24 +47,31 @@ public final class TransformSql {
         return one(SqlResources.TRANSFORM_MERGE, vars);
     }
 
+    private static final String GOLD_COLUMNS =
+            "  dt, merchant_id, category, order_cnt, buyer_cnt, gmv, refund_amount, net_revenue, updated_at";
+    private static final String GOLD_COLUMNS_DAY =
+            "  merchant_id, category, order_cnt, buyer_cnt, gmv, refund_amount, net_revenue, updated_at";
+
     /**
      * DWD -&gt; ADS：按天/商户/品类重算汇总。
-     * INSERT OVERWRITE 在 Iceberg 里是动态分区覆盖，只替换出现的分区；
-     * 若要按天增量，在 WHERE 里加 dt 条件即可，例如 dt = current_date - 1。
+     * 日常走动态分区覆盖（由 SparkSession 固定 dynamic 模式），只替换读到的分区。
      *
      * <p>注意：buyer_cnt 是 (dt, 商户, 品类) 粒度下的去重用户数，跨行相加得到的是“人次”，
      * 不是全站去重买家数。</p>
      */
     public static String rebuildGold(PlatformConfig platformConfig) {
         Map<String, String> vars = vars(platformConfig);
+        vars.put("gold_partition", "");
+        vars.put("gold_columns", GOLD_COLUMNS);
+        vars.put("gold_select", "dt, merchant_id, category,");
         vars.put("gold_filter", "status <> 'CANCELLED'");
         return one(SqlResources.TRANSFORM_GOLD, vars);
     }
 
     /**
-     * 回填：只重算一个逻辑日。{@code dt} 保证结果只落 D 分区，
-     * {@code event_time} 半开区间让 silver 的 days(event_time) 分区裁剪生效；
-     * 两者在 {@code dt = CAST(event_time AS DATE)} 成立时等价，同时写是为了防御绕过 MERGE 的直插数据。
+     * 回填：只重算一个逻辑日。目标分区写进 {@code PARTITION (dt = D)}，正确性不再依赖会话开关；
+     * {@code event_time} 半开区间让 silver 的 days(event_time) 分区裁剪生效。
+     * 静态覆盖时 SELECT 不能带分区列，所以列清单与日常版本分开。
      */
     public static String rebuildGold(
             PlatformConfig platformConfig,
@@ -73,8 +80,10 @@ public final class TransformSql {
             throw new IllegalArgumentException("逻辑日范围不能为空");
         }
         Map<String, String> vars = vars(platformConfig);
-        vars.put("gold_filter", "dt = " + range.startDateLiteral() + " AND "
-                + range.eventTimeFilter("event_time") + " AND status <> 'CANCELLED'");
+        vars.put("gold_partition", " PARTITION (dt = " + range.startDateLiteral() + ")");
+        vars.put("gold_columns", GOLD_COLUMNS_DAY);
+        vars.put("gold_select", "merchant_id, category,");
+        vars.put("gold_filter", range.eventTimeFilter("event_time") + " AND status <> 'CANCELLED'");
         return one(SqlResources.TRANSFORM_GOLD, vars);
     }
 

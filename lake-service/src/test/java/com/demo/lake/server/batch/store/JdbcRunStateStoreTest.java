@@ -1,6 +1,7 @@
 package com.demo.lake.server.batch.store;
 
 import com.demo.lake.common.batch.BatchRunStatus;
+import com.demo.lake.common.batch.LakeJobs;
 import com.demo.lake.common.batch.RunKind;
 import com.demo.lake.server.batch.model.BatchRun;
 import com.demo.lake.server.config.LakeProperties;
@@ -37,15 +38,17 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class JdbcRunStateStoreTest {
 
     private JdbcRunStateStore store;
+    private JdbcPipelineLeaseStore leases;
     private JdbcDataSource ds;
 
     @BeforeEach
     void setUp() {
         ds = new JdbcDataSource();
         ds.setURL("jdbc:h2:mem:state-" + UUID.randomUUID() + ";DB_CLOSE_DELAY=-1");
+        leases = new JdbcPipelineLeaseStore(new JdbcTemplate(ds));
         store = new JdbcRunStateStore(new JdbcTemplate(ds),
                 new TransactionTemplate(new DataSourceTransactionManager(ds)),
-                new JdbcPipelineLeaseStore(new JdbcTemplate(ds)), new LakeProperties());
+                leases, new LakeProperties());
         store.init();
     }
 
@@ -425,6 +428,8 @@ class JdbcRunStateStoreTest {
             store.insert(queued("recover-limit-" + index, now.plusSeconds(index)), "svc-a");
             store.claimNextIfSlotAvailable("svc-a", 10);
             store.markLost("recover-limit-" + index, "实例失联", now.plusSeconds(index));
+            // markLost 不再自动放锁；这里模拟收割器确认停止后释放，下一条才能被认领
+            leases.release(LakeJobs.ORDERS_PIPELINE, "recover-limit-" + index);
         }
         List<BatchRun> first = store.recoverableTerminals(now.minusSeconds(1), 2);
         assertEquals(2, first.size());
