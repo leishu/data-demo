@@ -46,7 +46,8 @@ usage() {
 
 环境变量：LAKE_BASE_URL / LAKE_SCHED_USER / LAKE_SCHED_PASSWORD
 
-退出码：0 成功；1 提交失败或作业 FAILED(MANUAL)；2 参数错误；3 可重试(RETRYABLE)；4 阻断(BLOCKING)
+退出码：0 成功；1 作业失败(MANUAL)或请求被拒绝；2 参数错误；
+        3 可重试(RETRYABLE，含队列满/服务暂不可用)；4 阻断(BLOCKING，含前置未满足/数据未就绪)
 EOF
   exit 2
 }
@@ -147,7 +148,15 @@ code="$(curl -sS -o "${TMP}/submit.json" -w '%{http_code}' \
     "${URL}" 2>"${TMP}/submit.err" || true)"
 if [[ "${code}" != "202" ]]; then
   echo "提交失败（HTTP ${code}，key=${IDEM_KEY:-无}）: $(cat "${TMP}/submit.json" "${TMP}/submit.err" 2>/dev/null | head -c 500)" >&2
-  exit 1
+  # 队列满/状态库/网关抖动是可恢复的，交给调度器按 RETRYABLE 重试；
+  # 400 是作业名/幂等键/日期不合法，2 比 1 更能让人看出是参数问题；
+  # 409 是前置作业未完成或数据未就绪，属于 BLOCKING，盲目重试不会变好。
+  case "${code}" in
+    ""|000|429|503|5[0-9][0-9]) exit 3 ;;
+    400) exit 2 ;;
+    409) exit 4 ;;
+    *) exit 1 ;;
+  esac
 fi
 
 run_id="$(python3 -c 'import json,sys; print(json.load(sys.stdin).get("id", ""))' <"${TMP}/submit.json" 2>/dev/null || true)"
@@ -168,7 +177,17 @@ while :; do
       "${BASE_URL%/}/api/batch/runs/${run_id}?tail=20" 2>"${TMP}/run.err" || true)"
   if [[ "${code}" != "200" ]]; then
     echo "查询运行状态失败（HTTP ${code}）: $(head -c 500 "${TMP}/run.json" "${TMP}/run.err" 2>/dev/null)" >&2
-    exit 1
+    # 404/鉴权/参数错误重试也不会变好；其余（网关 5xx、服务重启、连接中断）继续等到超时，
+    # 避免 lake-service 短暂抖动把还在跑的作业判成 MANUAL。
+    case "${code}" in
+      400|401|403|404|409) exit 1 ;;
+    esac
+    if (( $(date +%s) >= deadline )); then
+      echo "等待运行状态超时（${TIMEOUT}s）runId=${run_id}" >&2
+      exit 3
+    fi
+    sleep "${POLL_SECONDS}"
+    continue
   fi
   status="$(python3 -c 'import json,sys; print(json.load(sys.stdin).get("run", {}).get("status", ""))' <"${TMP}/run.json" 2>/dev/null || true)"
   case "${status}" in

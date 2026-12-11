@@ -297,7 +297,14 @@ public class JdbcRunStateStore implements RunStateStore {
         try {
             return submitQueuedInLock(run, owner, key, maxQueued, semantics);
         } catch (DuplicateKeyException e) {
-            // 唯一约束事务已回滚：在新事务里回查，命中就返回已有记录，而不是把 503 抛给客户端
+            // 唯一约束事务已回滚：在新事务里回查，命中就返回已有记录，而不是把 503 抛给客户端。
+            // 先按幂等键查：可重复执行的作业同一天有多条记录，按逻辑运行回落可能拿到另一条。
+            if (key != null) {
+                BatchRun byKey = findByIdempotencyKey(key).orElse(null);
+                if (byKey != null) {
+                    return byKey;
+                }
+            }
             if (run.logicalDate() == null || run.runKind() == null) {
                 throw e;
             }

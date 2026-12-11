@@ -1,8 +1,9 @@
 """回填湖仓任务：readiness → ingest → transform → quality。
 
 与日常 DAG 隔离：使用独立 pool（lake_backfill），与日常并行互不干扰。
-同一逻辑日只允许一次回填：服务端唯一约束是 (job, logical_date, run_kind)，
-重跑会命中已有运行记录，不会重复叠数；换日期才是新回填。
+同一逻辑日只允许一次回填：业务写入作业在服务端的唯一约束是
+(job, logical_date, run_kind, run_seq) 且 run_seq 恒为 1，重跑会命中已有运行记录
+（失败时原地重排），不会重复叠数；换日期才是新回填。
 
 触发方式（Airflow CLI）：
   airflow dags trigger lakehouse_backfill \
@@ -52,7 +53,8 @@ with DAG(
         "owner": "lakehouse",
         "retries": 0,
         "retry_delay": timedelta(minutes=10),
-        "execution_timeout": timedelta(minutes=120),
+        # 命令内最多 3 × 3600s + 10min + 20min ≈ 210min；超时要比它长，否则重试循环会被 Airflow 提前杀掉
+        "execution_timeout": timedelta(minutes=240),
         "pool": "lake_backfill",
     },
     tags=["lakehouse", "batch", "backfill"],

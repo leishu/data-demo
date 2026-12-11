@@ -9,6 +9,7 @@ import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -84,6 +85,38 @@ class BatchHistoryServiceTest {
     }
 
     @Test
+    void 归档列表按runId去重且详情取最新尝试() {
+        AtomicReference<String> detailSql = new AtomicReference<>();
+        QueryService queryService = new QueryService(null, null, null, null, null, null) {
+            @Override
+            public QueryResult executeQuiet(
+                    String sql,
+                    Integer maxRows,
+                    Object... params) {
+                if (sql.contains("information_schema.tables")) {
+                    return result(List.of(List.of("1")));
+                }
+                if (sql.contains("WHERE run_id")) {
+                    detailSql.set(sql);
+                    return result(List.of(attempt("run-1", 2, 1761900100000L, 1761900105000L)));
+                }
+                // 归档按 started_ms 倒序：同一 run_id 的第二次尝试在前
+                return result(List.of(
+                        attempt("run-1", 2, 1761900100000L, 1761900105000L),
+                        attempt("run-1", 1, 1761900000000L, 1761900005000L)));
+            }
+        };
+        BatchHistoryService history = new BatchHistoryService(queryService, PlatformConfig.load());
+
+        var runs = history.recent(20).runs();
+        assertEquals(1, runs.size(), "同一 run_id 只保留一条，不能把两次尝试都列出来");
+        assertEquals(2, runs.getFirst().runSeq(), "保留的是最新一次尝试");
+        assertEquals(2, history.find("run-1").runSeq(), "详情也必须取最新尝试");
+        assertTrue(detailSql.get().contains("ORDER BY started_ms DESC"),
+                "按 id 查详情必须显式取最新尝试: " + detailSql.get());
+    }
+
+    @Test
     void 老归档没有失败分级时按退出码补() {
         QueryService queryService = new QueryService(null, null, null, null, null, null) {
             @Override
@@ -115,5 +148,15 @@ class BatchHistoryServiceTest {
     private static List<String> row(String runId) {
         return List.of(runId, "init", "--job init", "SUCCEEDED", "0",
                 "1761900000000", "1761900005000", "5000", "", "完成");
+    }
+
+    private static List<String> attempt(
+            String runId,
+            int runSeq,
+            long startedMs,
+            long finishedMs) {
+        return List.of(runId, "ingest", "--job ingest", "FAILED", "3",
+                String.valueOf(startedMs), String.valueOf(finishedMs), "5000", "", "失败",
+                "2026-12-08", "DAILY", "RETRYABLE", String.valueOf(runSeq));
     }
 }

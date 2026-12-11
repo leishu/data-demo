@@ -10,12 +10,22 @@
 set -euo pipefail
 
 JOB="${1:-}"
-DATE="${2:-$(date -u +%F)}"
+DATE="${2:-}"
 KIND="${3:-daily}"
 if [[ -z "${JOB}" ]]; then
   echo "用法: run_lake_job.sh <job> [YYYY-MM-DD] [daily|backfill]" >&2
   exit 2
 fi
+if [[ "${KIND}" != "daily" && "${KIND}" != "backfill" ]]; then
+  echo "运行类型必须是 daily 或 backfill: ${KIND}" >&2
+  exit 2
+fi
+if [[ "${KIND}" == "backfill" && -z "${DATE}" ]]; then
+  # backfill 不默认今天：漏传日期会静默回填「今天」，与 scheduled-batch.sh 的显式 --date 契约不一致
+  echo "backfill 必须显式传业务日期（YYYY-MM-DD）" >&2
+  exit 2
+fi
+DATE="${DATE:-$(date -u +%F)}"
 
 cd "$(dirname "$0")/../.."
 exec bin/scheduled-batch.sh --job "${JOB}" --date "${DATE}" --kind "${KIND}" --wait

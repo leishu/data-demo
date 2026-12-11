@@ -57,10 +57,14 @@ def _readiness_ready(**context):
             data = json.loads(resp.read())
             return bool(data.get("ready"))
     except urllib.error.HTTPError as e:
-        if e.code == 503:
-            # 查询引擎暂时不可用：继续等，不要立刻把整条 DAG 判死
+        if e.code >= 500:
+            # 查询引擎/网关暂时不可用：继续等，不要立刻把整条 DAG 判死
             return False
         raise AirflowException(f"读取就绪信号失败: HTTP {e.code}") from e
+    except (urllib.error.URLError, TimeoutError, OSError) as e:
+        # 服务重启/网络抖动同样按「未就绪」重试，Sensor 到 timeout 才失败；
+        # 直接抛异常会让一次连接拒绝就把整条 DAG 判死。
+        return False
 
 
 with DAG(
@@ -74,7 +78,9 @@ with DAG(
         "owner": "lakehouse",
         "retries": 0,
         "retry_delay": timedelta(minutes=5),
-        "execution_timeout": timedelta(minutes=70),
+        # 必须覆盖命令内 3 次重试的最坏耗时：3 × 3600s + 5min + 10min ≈ 195min。
+        # 设得比单次 --timeout 还短，Airflow 会在重试循环跑完前把任务杀掉。
+        "execution_timeout": timedelta(minutes=210),
     },
     tags=["lakehouse", "batch"],
 ) as dag:

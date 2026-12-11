@@ -389,8 +389,9 @@ readiness_publish  →  readiness(PythonSensor)  →  ingest  →  transform  �
 3. **配置守卫**：启动时校验 `staleAfterSeconds > 2 × heartbeatSeconds`、
    `reconcileSeconds < staleAfterSeconds`，不满足直接 fail fast。
 
-测试：`BatchJobServiceReconcileTest` 用内存 `RunStateStore` 覆盖「无归档 → FAILED」
-「有归档 → 采纳」「连续失联才落终态」。压测插入 N 条过期 RUNNING，断言一个周期内收敛。
+测试：`BatchJobServiceTest` 用内存 `RunStateStore` 覆盖「无归档 → FAILED」
+「有归档 → 采纳」「连续失联才落终态」，并额外覆盖「重排后旧尝试的归档终态不能秒杀当前 RUNNING」
+（判据见 `BatchJobService.isArchivedForCurrentAttempt`）。压测插入 N 条过期 RUNNING，断言一个周期内收敛。
 
 **验收**：`kill -9` 执行实例 → RUNNING 在一个对账周期内收敛为终态；大批失联时对账时长有界。
 

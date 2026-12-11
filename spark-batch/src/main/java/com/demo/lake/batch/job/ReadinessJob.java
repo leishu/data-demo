@@ -39,8 +39,7 @@ import java.util.List;
  *
  * <p>退出码契约：本作业的全部价值就是「发布一条信号」，所以<b>信号没写进去就是失败</b>。
  * 表不存在 / append 失败一律抛 {@link RetryableJobException}（退出码 3，failure_class=RETRYABLE），
- * 不能像旁路记账那样只打一行提示就返回 0：那样服务侧会记 SUCCEEDED，同逻辑日的幂等键被占死，
- * 当天再也提交不出第二次检查（{@code (job, logical_date, run_kind)} 唯一），
+ * 不能像旁路记账那样只打一行提示就返回 0：那样服务侧会记 SUCCEEDED，调度器不再重试，
  * 下游只能一直看到 STALE。落地分区不存在则是正常的「未就绪」结论，照常发布 ready=false 并返回 0。</p>
  */
 public class ReadinessJob implements LakeJob {

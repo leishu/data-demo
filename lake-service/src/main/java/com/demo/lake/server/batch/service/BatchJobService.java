@@ -193,7 +193,7 @@ public class BatchJobService {
                 continue;
             }
             BatchRun archived = lookup.run();
-            if (isArchivedTerminal(archived)) {
+            if (isArchivedForCurrentAttempt(stale, archived)) {
                 state.finish(archived);
                 lostCycles.remove(stale.id());
                 log.info("对账：{} 采纳湖表终态 {}", stale.id(), archived.status());
@@ -219,7 +219,7 @@ public class BatchJobService {
         int recoverableBatch = Math.max(1, conf.getRecoverableBatch());
         for (BatchRun recoverable : state.recoverableTerminals(recoverableSince, recoverableBatch)) {
             BatchRun archived = history.find(recoverable.id());
-            if (isArchivedTerminal(archived)) {
+            if (isArchivedForCurrentAttempt(recoverable, archived)) {
                 state.adoptTerminal(archived);
                 archiveChecks.remove(recoverable.id());
                 log.info("对账：{} 用湖表终态 {} 覆盖服务侧终态 {}", recoverable.id(), archived.status(),
@@ -239,6 +239,22 @@ public class BatchJobService {
         }
         BatchRunStatus status = archived.status();
         return status != null && status.isTerminal();
+    }
+
+    /**
+     * 归档行是否属于当前这次尝试。
+     *
+     * <p>失败重排复用同一个 {@code run_id}，归档里仍留着上一次尝试的终态。若只按 id 采纳，
+     * 重跑刚进入 RUNNING 时会被旧 FAILED 行「秒杀」：并发名额提前归还、真正跑完的结果反而写不进去。
+     * 判据用归档结束时刻与本次开始时刻比较：旧尝试必然在本次开始前就已经结束。</p>
+     */
+    static boolean isArchivedForCurrentAttempt(
+            BatchRun live,
+            BatchRun archived) {
+        if (!isArchivedTerminal(archived) || archived.finishedAt() == null) {
+            return false;
+        }
+        return live.startedAt() == null || !archived.finishedAt().isBefore(live.startedAt());
     }
 
     /** 兼容旧调用方：不带逻辑日/运行类型时退化为纯幂等键提交。 */
@@ -300,6 +316,14 @@ public class BatchJobService {
             // 只读作业不走这条路——它想要的是「再跑一次」，应该是一条新记录而不是覆盖旧记录。
             if (!semantics.allowsRepeatRuns() && isRetryableTerminal(existing.status())) {
                 if (!state.requeue(existing, maxQueued)) {
+                    // 队列满与「另一个重提已把它推进到 QUEUED/RUNNING」都会返回 false：
+                    // 后者是并发重放的正常结果，应该返回 202 原记录，不能误报 429
+                    BatchRun current = state.find(existing.id()).orElse(existing);
+                    if (!isRetryableTerminal(current.status())) {
+                        log.info("失败重试已由并发请求推进 {} -> {}（{}）",
+                                job, current.id(), current.status());
+                        return current;
+                    }
                     metrics.batchQueueRejected(job);
                     throw new ApiException(ErrorCode.BATCH_QUEUE_FULL,
                             "排队中的作业已达上限 " + maxQueued + "，请等队列消化后再提交",
@@ -569,7 +593,11 @@ public class BatchJobService {
         BatchHistoryService.Result persisted = history.recent(window);
         for (BatchRun run : persisted.runs()) {
             BatchRun current = merged.get(run.id());
-            if (current == null || (isTerminal(run.status()) && !isTerminal(current.status()))) {
+            if (current == null) {
+                // 同一 id 的归档已由 BatchHistoryService 去重成最新尝试，先到先留
+                merged.put(run.id(), run);
+            } else if (!isTerminal(current.status()) && isArchivedForCurrentAttempt(current, run)) {
+                // 本次尝试的归档终态比状态库更早可见；旧尝试的终态不能覆盖仍在跑的记录
                 merged.put(run.id(), run);
             }
         }
@@ -611,7 +639,7 @@ public class BatchJobService {
                     return live;
                 }
                 BatchRun archived = history.find(id);
-                if (isArchivedTerminal(archived)) {
+                if (isArchivedForCurrentAttempt(live, archived)) {
                     state.finish(archived);
                     liveRuns.remove(id);
                     history.invalidate();

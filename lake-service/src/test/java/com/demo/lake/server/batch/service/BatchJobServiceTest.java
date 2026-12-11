@@ -407,6 +407,45 @@ class BatchJobServiceTest {
     }
 
     @Test
+    void 重跑进行中不会被上一次尝试的归档终态秒杀() {
+        LakeProperties properties = props("/bin/echo {job}");
+        newService(properties); // 先初始化 store / logs / identity / liveRuns 等替身
+        // 上一次尝试的归档终点早于本次开始：非法“终态”不能被采纳
+        BatchRun oldAttempt = new BatchRun("ignored", LakeJobs.INGEST, "--job ingest",
+                BatchRunStatus.FAILED, 3,
+                Instant.now().minusSeconds(300), Instant.now().minusSeconds(200),
+                100_000L, null, "上次的瞬时故障", Instant.now().minusSeconds(300),
+                LocalDate.parse("2026-12-08"), RunKind.DAILY,
+                com.demo.lake.common.batch.FailureClass.RETRYABLE, 1);
+        BatchHistoryService history = new BatchHistoryService(null, null) {
+            @Override
+            public BatchRun find(String id) {
+                return oldAttempt;
+            }
+
+            @Override
+            public BatchHistoryService.Result recent(int limit) {
+                return new BatchHistoryService.Result(List.of(oldAttempt),
+                        new RunsView.History(RunsView.History.Status.OK, null, "iceberg.ops.batch_runs"));
+            }
+        };
+        BatchJobService service = new BatchJobService(properties, history, store, logs, identity,
+                liveRuns, auditService(), auditTextStore(), metrics(), null, Schedulers.immediate());
+
+        BatchRun first = service.submit(LakeJobs.INGEST, null, "2026-12-08", "daily");
+        store.finish(first.finished(BatchRunStatus.FAILED, 3, "瞬时故障", 100));
+        service.submit(LakeJobs.INGEST, null, "2026-12-08", "daily");
+        BatchRun running = store.claimNext("test");
+        assertTrue(running != null && running.status() == BatchRunStatus.RUNNING);
+
+        assertEquals(BatchRunStatus.RUNNING, service.get(running.id()).status(),
+                "旧尝试的 FAILED 不能让当前 RUNNING 提前落终态");
+        assertEquals(BatchRunStatus.RUNNING, store.find(running.id()).orElseThrow().status());
+        assertEquals(BatchRunStatus.RUNNING, service.list(10).runs().getFirst().status(),
+                "列表合并也不能把当前 RUNNING 覆盖成旧尝试的 FAILED");
+    }
+
+    @Test
     void 只读作业同一逻辑日可以跑多次且各自留痕() {
         BatchJobService service = newService(props("/bin/echo {job}"));
         BatchRun first = service.submit(LakeJobs.SHOW, null, "2026-12-08", "daily");

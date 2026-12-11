@@ -18,7 +18,9 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.ReentrantLock;
@@ -72,7 +74,9 @@ public class BatchHistoryService {
             duration_ms, log_file, message, logical_date, run_kind, failure_class, run_seq FROM %s
             """;
     private static final String SELECT_RECENT = SELECT_RUNS + " ORDER BY started_ms DESC LIMIT %d";
-    private static final String SELECT_BY_ID = SELECT_RUNS + " WHERE run_id = ? LIMIT 1";
+    // 重排复用同一 run_id，归档里会有多次尝试；详情/对账必须取最新一次，不能被旧终态盖掉
+    private static final String SELECT_BY_ID =
+            SELECT_RUNS + " WHERE run_id = ? ORDER BY started_ms DESC LIMIT 1";
     private static final String TABLE_EXISTS = """
             SELECT COUNT(*) FROM %s.information_schema.tables
             WHERE table_schema = ? AND table_name = ?
@@ -159,7 +163,7 @@ public class BatchHistoryService {
                 return new Result(List.of(), new RunsView.History(RunsView.History.Status.NOT_INITIALIZED,
                         "运行历史表 " + table + " 还没建（先跑一次 init），当前只显示本进程的记录", table));
             }
-            return new Result(List.copyOf(select(String.format(SELECT_RECENT, table(), cappedLimit))),
+            return new Result(latestAttempts(select(String.format(SELECT_RECENT, table(), cappedLimit))),
                     new RunsView.History(RunsView.History.Status.OK, null, table));
         } catch (TrinoUnavailableException e) {
             invalidateProbe();
@@ -217,6 +221,20 @@ public class BatchHistoryService {
             log.warn("按 id 读运行历史失败 {}: {}", id, e.getMessage());
             return new Lookup(null, LookupStatus.UNAVAILABLE);
         }
+    }
+
+    /**
+     * 同一 run_id 只保留最新一次尝试：重排复用 run_id，归档里会留下多条尝试记录。
+     * SQL 已按 {@code started_ms DESC} 排序，所以先到的那条就是最新尝试。
+     */
+    private static List<BatchRun> latestAttempts(List<BatchRun> runs) {
+        Map<String, BatchRun> byId = new LinkedHashMap<>();
+        for (BatchRun run : runs) {
+            if (run.id() != null) {
+                byId.putIfAbsent(run.id(), run);
+            }
+        }
+        return List.copyOf(byId.values());
     }
 
     private List<BatchRun> select(String sql, Object... params) {
