@@ -8,6 +8,7 @@ import java.util.stream.Collectors;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class LakeJobsTest {
@@ -78,6 +79,19 @@ class LakeJobsTest {
     void 未登记的作业按业务写入兜底() {
         assertEquals(RunSemantics.WRITE_BUSINESS, LakeJobs.semanticsOf("drop-everything"));
         assertEquals(RunSemantics.WRITE_BUSINESS, LakeJobs.semanticsOf(null));
+    }
+
+    @Test
+    void 管道租约覆盖所有读写作业() {
+        for (String job : List.of(LakeJobs.INIT, LakeJobs.INGEST, LakeJobs.TRANSFORM, LakeJobs.QUALITY,
+                LakeJobs.MAINTAIN, LakeJobs.EVOLVE, LakeJobs.RETENTION, LakeJobs.ALL)) {
+            assertEquals(LakeJobs.ORDERS_PIPELINE, LakeJobs.lockKeyOf(job), job + " 必须持有 orders 租约");
+        }
+        for (String job : List.of(LakeJobs.SHOW, LakeJobs.VERIFY_SQL, LakeJobs.READINESS,
+                LakeJobs.FIXTURE_SOURCE, "unknown")) {
+            assertNull(LakeJobs.lockKeyOf(job), job + " 不写业务表，不应取锁");
+        }
+        assertNull(LakeJobs.lockKeyOf(null));
     }
 
     @Test

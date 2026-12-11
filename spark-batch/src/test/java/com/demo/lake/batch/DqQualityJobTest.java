@@ -19,6 +19,8 @@ import org.junit.jupiter.api.TestMethodOrder;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.nio.file.Path;
+import java.time.LocalDate;
+import java.time.ZoneOffset;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -118,5 +120,55 @@ class DqQualityJobTest {
                 && r.getString(4).contains("DQ-DUP")), "唯一性失败应带上重复订单号证据");
         assertTrue(failed.stream().anyMatch(r -> "silver_amount_range".equals(r.getString(0))
                 && r.getString(4).contains("DQ-NEG")), "金额范围失败应带上负金额订单号证据");
+    }
+
+    @Test
+    @Order(3)
+    void 回填模式按日收窄并写出逻辑日() {
+        String day = LocalDate.now(ZoneOffset.UTC).minusDays(1).toString();
+        Args args = Args.parse(new String[]{"--job", LakeJobs.QUALITY, "--run-id", "dq-scoped-run",
+                "--logical-date", day});
+        new QualityJob().run(spark, platformConfig, args);
+
+        List<Row> rows = spark.sql("SELECT `check`, observed, threshold, detail, logical_date FROM "
+                + results.fqn() + " WHERE run_id = 'dq-scoped-run'").collectAsList();
+        assertEquals(7, rows.size());
+        for (Row row : rows) {
+            assertEquals(LocalDate.parse(day).toString(), row.getDate(4).toString(),
+                    row.getString(0) + " 应带上逻辑日列");
+            assertTrue(row.getDouble(1) <= row.getDouble(2), row.getString(0) + " 应通过");
+        }
+        assertTrue(rows.stream().anyMatch(r -> "gold_row_count".equals(r.getString(0))
+                && r.getString(3).contains("回填模式跳过")), "行数波动在回填模式应记跳过证据");
+    }
+
+    @Test
+    @Order(4)
+    void 空日默认阻断且allowEmptyDay放行() {
+        String emptyDay = LocalDate.now(ZoneOffset.UTC).minusDays(30).toString();
+        Args strict = Args.parse(new String[]{"--job", LakeJobs.QUALITY, "--run-id", "dq-empty-strict",
+                "--logical-date", emptyDay});
+        BlockingJobException failure = assertThrows(BlockingJobException.class,
+                () -> new QualityJob().run(spark, platformConfig, strict));
+        assertTrue(failure.getMessage().contains("无数据"), failure.getMessage());
+
+        Args relaxed = Args.parse(new String[]{"--job", LakeJobs.QUALITY, "--run-id", "dq-empty-relaxed",
+                "--logical-date", emptyDay, "--allow-empty-day"});
+        new QualityJob().run(spark, platformConfig, relaxed);
+        assertEquals(7L, spark.sql("SELECT count(*) FROM " + results.fqn()
+                + " WHERE run_id = 'dq-empty-relaxed'").head().getLong(0));
+    }
+
+    @Test
+    @Order(5)
+    void silver有数据但gold分区缺失时阻断() {
+        String day = LocalDate.now(ZoneOffset.UTC).minusDays(1).toString();
+        TableRef gold = TableRef.of(platformConfig, LakeTables.GOLD_DAILY_REVENUE);
+        spark.sql("DELETE FROM " + gold.fqn() + " WHERE dt = DATE '" + day + "'");
+        Args args = Args.parse(new String[]{"--job", LakeJobs.QUALITY, "--run-id", "dq-gold-missing",
+                "--logical-date", day});
+        BlockingJobException failure = assertThrows(BlockingJobException.class,
+                () -> new QualityJob().run(spark, platformConfig, args));
+        assertTrue(failure.getMessage().contains("transform"), failure.getMessage());
     }
 }

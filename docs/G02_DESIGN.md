@@ -3,6 +3,7 @@
 > 本文是 [PRODUCTION_GAP.md](PRODUCTION_GAP.md) §3.1「G02」的配套设计稿，回答「怎么实现」。
 > 状态：G02.4（运行记录 + 运行语义 + 依赖门）已实现；其余子项仍是设计稿。落地顺序见 §6。
 > 2026-12 修订：3.1 的隔离口径从「日期唯一」改为「按作业运行语义决定次数」，见 3.1 与 3.6。
+> 2026-12-11：3.6 的数据层隔离已实现（PR1–PR4），细节见 [G02_BACKFILL_DESIGN.md](G02_BACKFILL_DESIGN.md)。
 
 ## 1. 结论
 
@@ -34,7 +35,7 @@ lake-service 负责「一次运行的生命周期」——是正确的。缺口�
 | G02.1 DAG 化 | `scheduler/airflow/dag_lakehouse_daily.py`（线性 `ingest → transform`）；`scheduler/README.md` | 无就绪门/质量门；DS 只有串行两任务；回填没有独立 DAG |
 | G02.2 就绪信号 | `IngestJob` 缺目录/无文件会失败；`bin/scheduled-batch.sh` 能等到终态 | 没有独立发布/查询的就绪信号；失败语义混在一起 |
 | G02.3 失败分级 | `QualityJob` ERROR → 作业 FAILED；`bin/scheduled-batch.sh` 退出码 0/1/2 | 没有 `RETRYABLE/MANUAL/BLOCKING`；作业失败一律 exit 1（`BatchApp` 重抛异常，JVM 退出码恒为 1） |
-| G02.4 回填隔离 | `lake-<job>-<date>` 幂等键；`IngestJob --backfill` + `RunIds.resolveBackfill`；`run_seq` + `RunSemantics` | ~~`batch_runs` 无 `logical_date/run_kind`~~ 已补；数据层还没按逻辑日收窄（3.6） |
+| G02.4 回填隔离 | `lake-<job>-<date>` 幂等键；`IngestJob --backfill` + `RunIds.resolveBackfill`；`run_seq` + `RunSemantics`；transform/quality 按逻辑日收窄 + 管道租约 | ~~数据层没按逻辑日收窄~~ 已补（3.6） |
 | G02.5 对账 | `RunningRunRegistry` + 心跳 + 60s 对账 + `markLost`/`adoptTerminal` | `reconcile()` 对每条 stale 都查一次 Trino（无上限）；缺指标/压测 |
 
 ## 3. 逐项设计
@@ -186,10 +187,9 @@ WHERE status=? ORDER BY CASE WHEN run_kind='BACKFILL' THEN 1 ELSE 0 END, started
 - **写业务作业暂不支持同日重跑**（本次刻意不放）：要再算一遍只能换 `run_kind=backfill`。
   正确的做法是把「重跑」做成一等公民（attempt/`run_seq` 递增 + 同 job 互斥），
   但那要先有 job 级互斥，否则两次 `transform` 会并行重写 gold。留作后续。
-- **回填与日常在数据层还没有真正隔离**：`IngestJob --backfill` 是真按 `dt=<date>/` 收窄源目录的，
-  但 `TransformJob` 完全无视逻辑日（MERGE 扫最近 N 天、gold 全表 `INSERT OVERWRITE`）。
-  所以「daily 与 backfill 并行且互不覆盖」目前只在运行记录层成立，数据层靠 Iceberg 提交串行化兜底，
-  见 3.6。
+- **回填与日常的数据层隔离已实现**：transform / quality 按逻辑日收窄，读写作业共用一把 `orders` 管道租约；
+  同一逻辑日重跑仍由 MERGE 幂等与分区覆盖收敛，见 3.6 与 G02_BACKFILL_DESIGN。
+  已知边界：迟到数据（`event_time≠D`）不在本次回填范围内；CLI 直跑不参与租约。
 - 老记录 `logical_date` 为 NULL，不参与唯一约束，也不需要回填。
 - `RunIds.resolveBackfill` 的 `backfill-<key>` 命名空间保持不变；`run_kind` 是服务侧归因维度，两者不冲突。
 
@@ -397,29 +397,23 @@ readiness(PythonSensor)  →  ingest  →  transform  →  quality  →  publish
 
 **验收**：`kill -9` 执行实例 → RUNNING 在一个对账周期内收敛为终态；大批失联时对账时长有界。
 
-### 3.6 G02.6 回填与日常的数据层隔离（未做，先记缺口）
+### 3.6 G02.6 回填与日常的数据层隔离（已实现 2026-12-11）
 
-3.1 解决的是**运行记录层**的隔离：谁跑过、跑了几次、归到哪个逻辑日。数据层没有跟上：
+> 完整方案、参数契约与验收口径见 [G02_BACKFILL_DESIGN.md](G02_BACKFILL_DESIGN.md)。
 
-| 作业 | 现状 | 后果 |
+3.1 解决的是**运行记录层**的隔离：谁跑过、跑了几次、归到哪个逻辑日。现在数据层也按日收窄，并由管道租约串行化：
+
+| 作业 | 逻辑日语义 | 证据 |
 |---|---|---|
-| `ingest` | `--backfill` 时只读 `dt=<logical-date>/` | 唯一真正按日期收窄的作业 |
-| `transform` | MERGE 扫 `event_time >= CURRENT_DATE() - N days`；gold 是**全表**动态分区 `INSERT OVERWRITE`（无 dt 谓词） | 逻辑日只进运行记录，不进数据；daily 与 backfill 并行 = 两次全表重写抢同一张 Iceberg 表 |
-| `quality` / `show` | 读全表，不看逻辑日 | 回填期间巡检看到的是混合口径 |
+| `ingest` | 只读 `dt=<logical-date>/`，同 `run_id` 先删后写 | 原已实现 |
+| `transform` | silver 按 `event_time ∈ [D, D+1)` MERGE，target 额外要求 `t.dt = D`；gold 同时按 `dt=D` 与 event_time 区间覆盖，空日显式删分区 | `LogicalDateRange`、`bronze_to_silver.sql`、`silver_to_gold.sql`、`delete_gold_day.sql` |
+| `quality` | 七项检查按日收窄（`silver_unique` 用被 D 触达订单的半连接，保留跨日重复检测），空日默认阻断，`gold_row_count` 回填跳过 | `QualitySql`、`quality/*.sql`、`ops.dq_results.logical_date`（V8） |
+| 并发 | `lake_batch.batch_pipeline_locks` 按管道 `orders` 互斥；有效性由 `batch_runs.heartbeat_ms` 推导，不维护第二套 TTL；抢占前先终止旧执行器 | `JdbcPipelineLeaseStore`、`LakeJobs.lockKeyOf`、`JobDispatcher` |
 
-所以「同一逻辑日的 daily 与 backfill 互不覆盖」这句话，目前只在运行记录层成立；
-数据层靠 Iceberg 乐观并发保证不写坏（少数提交 `CommitFailed`），语义上并不隔离。
+`--logical-date` 由 `BatchApp.applyRunContext` 从 `BATCH_LOGICAL_DATE` 注入，与显式 `--days` 互斥；
+服务的命令模板里不再写这个参数。`lake.batch.max-concurrent-backfill` 仍只是资源闸门，不是隔离手段。
 
-**要做的事**（按依赖顺序）：
-
-1. `TransformJob` 接受 `--logical-date` / `--dt-range`，`silver_to_gold.sql` 的 `INSERT OVERWRITE`
-   加 `WHERE dt = ...`（或按目标分区动态覆盖），让「只重算这一天」成为可表达的语义；
-2. 服务侧把逻辑日透传到命令（现在靠环境变量 `BATCH_LOGICAL_DATE`，作业侧还没读）；
-3. 需要并发写同一张表的作业加 **job 级互斥**（状态表条件更新，不是事务级 `DbLocks`），
-   与 `run_kind` 无关；
-4. 做完这一步，`run_kind` 才可以真正降级成纯归因字段（甚至可由 `logical_date != 今天` 推导）。
-
-在这之前，`lake.batch.max-concurrent-backfill` 只是资源闸门，不是隔离手段——文档和 README 不要把它当隔离卖。
+直接跑 `bin/dev-batch.sh` 不经过服务端租约：写入作业只能在确定没有服务实例调度时这样跑。
 
 ## 4. 变更清单汇总
 

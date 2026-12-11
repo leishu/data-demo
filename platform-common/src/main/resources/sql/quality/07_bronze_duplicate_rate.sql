@@ -4,7 +4,7 @@
 WITH stats AS (
   SELECT count(*) AS total_rows,
          count(DISTINCT order_id) AS distinct_orders
-  FROM ${bronze_table}
+  FROM ${bronze_table}${quality_where}
 )
 SELECT CAST(
          CASE WHEN total_rows = 0 THEN 0.0

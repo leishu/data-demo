@@ -5,6 +5,8 @@ import lombok.experimental.UtilityClass;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Locale;
+import java.util.Set;
 
 /**
  * 批作业名称的唯一来源。
@@ -42,6 +44,23 @@ public final class LakeJobs {
 
     /** 允许作为 --job 取值的全部名字（{@link #NAMES} + {@link #ALL}），服务端白名单的默认值 */
     public static final List<String> CHOICES = choices();
+
+    /** 管道租约的键：这些作业读写同一批 orders 表，必须串行 */
+    public static final String ORDERS_PIPELINE = "orders";
+    private static final Set<String> ORDERS_PIPELINE_JOBS = Set.of(
+            INIT, INGEST, TRANSFORM, QUALITY, MAINTAIN, EVOLVE, RETENTION, ALL);
+
+    /**
+     * 作业所属的租约键；只读巡检、就绪检查等不写业务表的作业返回 null，不参与互斥。
+     * 将来有第二条管道时在这里加映射，不要按作业名加锁（挡不住跨作业的读写交错）。
+     */
+    public static String lockKeyOf(
+            String job) {
+        if (job == null) {
+            return null;
+        }
+        return ORDERS_PIPELINE_JOBS.contains(job.toLowerCase(Locale.ROOT)) ? ORDERS_PIPELINE : null;
+    }
 
     /**
      * 作业的展示元数据，顺序与 {@link #CHOICES} 一致。

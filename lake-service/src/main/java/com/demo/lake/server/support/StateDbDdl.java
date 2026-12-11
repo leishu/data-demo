@@ -44,6 +44,7 @@ public final class StateDbDdl {
     private static final String BATCH_RUNS_ADD_RUN_SEQ = "sql/state/43_batch_runs_add_run_seq.sql";
     private static final String BATCH_RUNS_DROP_LEGACY_LOGICAL_INDEX =
             "sql/state/45_batch_runs_drop_legacy_index.sql";
+    private static final String PIPELINE_LOCKS = "sql/state/46_batch_pipeline_locks.sql";
     private static final String QUERY_TEXT = "sql/state/50_query_text.sql";
 
     private static final List<String> ALL = Collections.unmodifiableList(Arrays.asList(
@@ -54,7 +55,8 @@ public final class StateDbDdl {
             BATCH_COUNTERS, BATCH_RUNS_ADD_QUEUED, BATCH_RUNS_ADD_RECOVERABLE,
             BATCH_RUNS_ADD_LOGICAL_DATE, BATCH_RUNS_ADD_RUN_KIND,
             BATCH_LOG_LINES, BATCH_RUNS_ADD_FAILURE_CLASS, BATCH_RUNS_LOGICAL_INDEX,
-            BATCH_RUNS_ADD_RUN_SEQ, BATCH_RUNS_DROP_LEGACY_LOGICAL_INDEX, QUERY_TEXT));
+            BATCH_RUNS_ADD_RUN_SEQ, BATCH_RUNS_DROP_LEGACY_LOGICAL_INDEX,
+            PIPELINE_LOCKS, QUERY_TEXT));
 
     private StateDbDdl() {
     }
@@ -170,6 +172,10 @@ public final class StateDbDdl {
 
     public static String batchLogLines() {
         return one(BATCH_LOG_LINES);
+    }
+
+    public static String pipelineLocks() {
+        return one(PIPELINE_LOCKS);
     }
 
     public static String queryText() {

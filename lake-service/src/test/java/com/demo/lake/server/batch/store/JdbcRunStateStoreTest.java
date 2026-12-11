@@ -3,6 +3,7 @@ package com.demo.lake.server.batch.store;
 import com.demo.lake.common.batch.BatchRunStatus;
 import com.demo.lake.common.batch.RunKind;
 import com.demo.lake.server.batch.model.BatchRun;
+import com.demo.lake.server.config.LakeProperties;
 import org.h2.jdbcx.JdbcDataSource;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -43,7 +44,8 @@ class JdbcRunStateStoreTest {
         ds = new JdbcDataSource();
         ds.setURL("jdbc:h2:mem:state-" + UUID.randomUUID() + ";DB_CLOSE_DELAY=-1");
         store = new JdbcRunStateStore(new JdbcTemplate(ds),
-                new TransactionTemplate(new DataSourceTransactionManager(ds)));
+                new TransactionTemplate(new DataSourceTransactionManager(ds)),
+                new JdbcPipelineLeaseStore(new JdbcTemplate(ds)), new LakeProperties());
         store.init();
     }
 
@@ -348,7 +350,8 @@ class JdbcRunStateStoreTest {
             }
         };
         JdbcRunStateStore brittle = new JdbcRunStateStore(failing,
-                new TransactionTemplate(new DataSourceTransactionManager(ds)));
+                new TransactionTemplate(new DataSourceTransactionManager(ds)),
+                new JdbcPipelineLeaseStore(new JdbcTemplate(ds)), new LakeProperties());
         BatchRun done = new BatchRun("atomic-1", "init", "--job init", BatchRunStatus.SUCCEEDED, 0,
                 now, Instant.now(), 100L, null, "完成");
         assertThrows(IllegalStateException.class, () -> brittle.finish(done));

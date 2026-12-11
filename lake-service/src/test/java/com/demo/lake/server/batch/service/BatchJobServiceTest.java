@@ -81,9 +81,9 @@ class BatchJobServiceTest {
         identity = new BatchIdentity();
         liveRuns = new RunningRunRegistry();
         BatchHistoryService history = noHistory();
-        dispatcher = new JobDispatcher(store, Map.of("local", new LocalProcessJobExecutor(properties, logs)),
+        dispatcher = new JobDispatcher(store, null, Map.of("local", new LocalProcessJobExecutor(properties, logs)),
                 new JobCompletionService(store, liveRuns, history, auditService(), metrics()),
-                identity, liveRuns, metrics(), properties, Schedulers.immediate());
+                identity, liveRuns, metrics(), null, properties, Schedulers.immediate());
         return new BatchJobService(properties, history, store, logs, identity, liveRuns, auditService(), auditTextStore(), metrics(), null, Schedulers.immediate());
     }
 
@@ -311,9 +311,9 @@ class BatchJobServiceTest {
         logs = new InMemoryLogStore();
         identity = new BatchIdentity();
         liveRuns = new RunningRunRegistry();
-        dispatcher = new JobDispatcher(store, Map.of("local", new LocalProcessJobExecutor(properties, logs)),
+        dispatcher = new JobDispatcher(store, null, Map.of("local", new LocalProcessJobExecutor(properties, logs)),
                 new JobCompletionService(store, liveRuns, history, auditService(), metrics()),
-                identity, liveRuns, metrics(), properties, Schedulers.immediate());
+                identity, liveRuns, metrics(), null, properties, Schedulers.immediate());
         BatchJobService service = new BatchJobService(properties, history, store, logs, identity, liveRuns, auditService(), auditTextStore(), metrics(), null, Schedulers.immediate());
         BatchRun submitted = service.submit(LakeJobs.INIT, null);
         dispatch();

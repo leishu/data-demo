@@ -4,7 +4,7 @@ SELECT CAST(coalesce(max(abs(net_revenue - (gmv - refund_amount))), 0.0) AS DOUB
 coalesce((
   SELECT concat_ws(', ', collect_set(concat(CAST(dt AS STRING), '/', merchant_id, '/', category))) FROM (
     SELECT dt, merchant_id, category FROM ${gold_table}
-    WHERE abs(net_revenue - (gmv - refund_amount)) > 0.01 LIMIT 5
+    WHERE ${quality_detail_filter} LIMIT 5
   ) d
 ), '') AS detail
-FROM ${gold_table}
+FROM ${gold_table}${quality_where}

@@ -11,6 +11,9 @@
 | **silver_orders** | DWD 层表：`MERGE bronze→silver` 去重，一行一个订单；`WHEN MATCHED AND s.event_time > t.event_time` 只更新变化行 |
 | **gold_daily_revenue** | ADS 层表：`INSERT OVERWRITE` 生成（按 天/商户/品类），口径由语义层维护 |
 | **run_id** | 批作业运行 ID（`ops.batch_runs` 落位），落到 `bronze_orders.run_id` 可直接定位数据来自哪次批次 |
+| **逻辑日（logical_date）** | 业务日期（UTC），既是 `ops.batch_runs` 的归因字段，也是 transform / quality 的数据读写范围谓词；回填范围是半开区间 `[D, D+1)`，用 `LogicalDateRange` 表示。与 `--days`（最近 N 天的读取窗口）不是一回事，两者不能同时显式指定 |
+| **回填隔离** | 回填只重算逻辑日 D：silver MERGE 按 `event_time ∈ [D, D+1)` 且 target 还要 `dt=D`；gold 按 `dt=D` 覆盖，空日显式删分区；quality 按日收窄并对空日阻断。迟到数据（`event_time≠D` 的修正）不在本期范围 |
+| **管道租约** | `lake_batch.batch_pipeline_locks` 里一行一个管道键（当前 `orders`），覆盖 ingest/transform/quality/maintain/evolve/retention/init/all；有效性由 `batch_runs.heartbeat_ms` + `staleAfterSeconds` 推导，不设第二套 TTL。抢占前必须先终止旧执行器（先杀后抢）；CLI 直跑不参与 |
 | **snapshot / 快照** | Iceberg 快照；`$snapshots` 是访问元数据的 Trino 表（要双引号）；时间旅行用 `FOR VERSION AS OF` / `FOR TIMESTAMP AS OF` |
 | **TableRef / catalog.db.table** | 项目统一的表引用形式（platform-common `TableRef`） |
 | **batch_runs** | 三张表：`lake_batch.batch_runs`（服务写的运行记录/终态）、`ops.batch_runs`（BatchApp 写终态，跨引擎归档）、`lake_batch.batch_log_lines`（每 run 尾部日志） |

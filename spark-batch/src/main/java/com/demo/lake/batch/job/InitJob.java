@@ -37,8 +37,9 @@ public class InitJob implements LakeJob {
             System.out.println("  DDL> " + SqlScript.oneLine(ddl, 110));
             spark.sql(ddl);
         }
-        // CREATE TABLE IF NOT EXISTS 不会改老表结构：epoch 时间列单独补
+        // CREATE TABLE IF NOT EXISTS 不会改老表结构：新增列单独补
         prepareBatchRuns(spark, platformConfig);
+        prepareDqResults(spark, platformConfig);
 
         System.out.println("[init] 当前库表：");
         spark.sql(String.format(SHOW_TABLES, platformConfig.catalogName(), platformConfig.database())).show(false);
@@ -73,11 +74,24 @@ public class InitJob implements LakeJob {
         }
         // G02/G03：逻辑日、运行类型、失败分级、运行序号列
         addColumnsIfMissing(spark, platformConfig, columns,
-                Migrations::addBatchRunsRunMeta, "logical_date", "run_kind");
+                Migrations::addBatchRunsRunMeta, "ops.batch_runs", "logical_date", "run_kind");
         addColumnsIfMissing(spark, platformConfig, columns,
-                Migrations::addBatchRunsFailureClass, "failure_class");
+                Migrations::addBatchRunsFailureClass, "ops.batch_runs", "failure_class");
         addColumnsIfMissing(spark, platformConfig, columns,
-                Migrations::addBatchRunsRunSeq, "run_seq");
+                Migrations::addBatchRunsRunSeq, "ops.batch_runs", "run_seq");
+    }
+
+    /** G02 PR3：老表的 dq_results 补逻辑日列，新表已由基表 DDL 带上。 */
+    private void prepareDqResults(
+            SparkSession spark,
+            PlatformConfig platformConfig) {
+        TableRef table = TableRef.of(platformConfig.catalogName(), LakeTables.OPS_SCHEMA, LakeTables.DQ_RESULTS);
+        if (!spark.catalog().tableExists(table.fqn())) {
+            return;
+        }
+        List<String> columns = Arrays.asList(spark.table(table.fqn()).columns());
+        addColumnsIfMissing(spark, platformConfig, columns,
+                Migrations::addDqResultsLogicalDate, "ops.dq_results", "logical_date");
     }
 
     /**
@@ -91,6 +105,7 @@ public class InitJob implements LakeJob {
             PlatformConfig platformConfig,
             List<String> existingColumns,
             BiFunction<PlatformConfig, List<String>, String> renderMigration,
+            String table,
             String... expectedColumns) {
         List<String> missing = new ArrayList<>();
         for (String col : expectedColumns) {
@@ -101,7 +116,7 @@ public class InitJob implements LakeJob {
         if (missing.isEmpty()) {
             return;
         }
-        System.out.println("[init] ops.batch_runs 缺少列，ADD COLUMNS: " + missing);
+        System.out.println("[init] " + table + " 缺少列，ADD COLUMNS: " + missing);
         spark.sql(renderMigration.apply(platformConfig, missing));
     }
 }

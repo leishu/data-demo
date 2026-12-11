@@ -31,6 +31,16 @@ class SqlResourcesTest {
         Map<String, String> vars = new LinkedHashMap<>(LakeTables.baseVars(platformConfig));
         vars.put("table_properties", "'format-version' = '2'");
         vars.put("days", "7");
+        vars.put("event_time_filter", "event_time >= CURRENT_DATE() - INTERVAL 7 DAYS");
+        vars.put("matched_condition", "s.event_time > t.event_time");
+        vars.put("gold_filter", "status <> 'CANCELLED'");
+        vars.put("gold_day", "DATE '2026-12-01'");
+        vars.put("touched_filter", "");
+        vars.put("quality_filter", "order_id IS NOT NULL");
+        vars.put("quality_where", "");
+        vars.put("quality_detail_filter", "order_id IS NOT NULL");
+        vars.put("dq_results_table",
+                TableRef.of(platformConfig.catalogName(), LakeTables.OPS_SCHEMA, LakeTables.DQ_RESULTS).fqn());
         vars.put("columns", "started_ms BIGINT, finished_ms BIGINT");
         vars.put("expressions", "order_id, event_time");
         vars.put("bronze_table", TableRef.of(platformConfig, LakeTables.BRONZE_ORDERS).fqn());

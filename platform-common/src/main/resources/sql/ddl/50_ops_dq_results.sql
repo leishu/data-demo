@@ -11,7 +11,8 @@ CREATE TABLE IF NOT EXISTS ${catalog}.${ops_schema}.dq_results (
   observed     DOUBLE   COMMENT '实测值（越大越差）',
   threshold    DOUBLE   COMMENT '允许上限；observed > threshold 即失败',
   detail       STRING   COMMENT '证据：重复订单号 / 异常行示例',
-  checked_ms   BIGINT   COMMENT '检查时刻 epoch 毫秒'
+  checked_ms   BIGINT   COMMENT '检查时刻 epoch 毫秒',
+  logical_date DATE     COMMENT '质量检查覆盖的逻辑日（NULL=全表口径）'
 )
 USING iceberg
 TBLPROPERTIES (

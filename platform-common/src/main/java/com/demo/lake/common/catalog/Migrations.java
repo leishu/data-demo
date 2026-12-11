@@ -27,6 +27,7 @@ public final class Migrations {
         COLUMN_FRAGMENTS.put("started_ms", SqlResources.MIGRATE_COL_STARTED_MS);
         COLUMN_FRAGMENTS.put("finished_ms", SqlResources.MIGRATE_COL_FINISHED_MS);
         COLUMN_FRAGMENTS.put("logical_date", SqlResources.MIGRATE_COL_LOGICAL_DATE);
+        COLUMN_FRAGMENTS.put("dq_logical_date", SqlResources.MIGRATE_COL_DQ_LOGICAL_DATE);
         COLUMN_FRAGMENTS.put("run_kind", SqlResources.MIGRATE_COL_RUN_KIND);
         COLUMN_FRAGMENTS.put("failure_class", SqlResources.MIGRATE_COL_FAILURE_CLASS);
         COLUMN_FRAGMENTS.put("run_seq", SqlResources.MIGRATE_COL_RUN_SEQ);
@@ -87,6 +88,15 @@ public final class Migrations {
         Map<String, String> vars = vars(platformConfig);
         vars.put("columns", String.join(", ", missingColumns));
         return one(SqlResources.MIGRATE_BATCH_RUNS_ADD_RUN_SEQ, vars);
+    }
+
+    /** V8：ops.dq_results 补逻辑日列；missingColumns 为空时调用方不应执行本语句。 */
+    public static String addDqResultsLogicalDate(PlatformConfig platformConfig, List<String> missingColumns) {
+        Map<String, String> vars = vars(platformConfig);
+        vars.put("columns", String.join(", ", missingColumns));
+        vars.put("dq_results_table",
+                TableRef.of(platformConfig.catalogName(), LakeTables.OPS_SCHEMA, LakeTables.DQ_RESULTS).fqn());
+        return one(SqlResources.MIGRATE_DQ_RESULTS_ADD_LOGICAL_DATE, vars);
     }
 
     /** V4：bronze 按上游新增列自动加列；columnDefinitions 每项形如 {@code `col` TYPE}。 */

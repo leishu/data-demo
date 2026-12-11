@@ -38,6 +38,7 @@ public final class SqlResources {
 
     public static final String TRANSFORM_MERGE = "sql/transform/bronze_to_silver.sql";
     public static final String TRANSFORM_GOLD = "sql/transform/silver_to_gold.sql";
+    public static final String TRANSFORM_DELETE_GOLD_DAY = "sql/transform/delete_gold_day.sql";
 
     public static final String MIGRATE_BATCH_RUNS_ADD = "sql/migrate/V1a__batch_runs_add_epoch.sql";
     public static final String MIGRATE_BATCH_RUNS_BACKFILL = "sql/migrate/V1b__batch_runs_backfill_epoch.sql";
@@ -50,7 +51,10 @@ public final class SqlResources {
     public static final String MIGRATE_BATCH_RUNS_ADD_RUN_META = "sql/migrate/V5__ops_batch_runs_add_run_meta.sql";
     public static final String MIGRATE_BATCH_RUNS_ADD_FAILURE_CLASS = "sql/migrate/V6__ops_batch_runs_add_failure_class.sql";
     public static final String MIGRATE_BATCH_RUNS_ADD_RUN_SEQ = "sql/migrate/V7__ops_batch_runs_add_run_seq.sql";
+    public static final String MIGRATE_DQ_RESULTS_ADD_LOGICAL_DATE =
+            "sql/migrate/V8__ops_dq_results_add_logical_date.sql";
     public static final String MIGRATE_COL_LOGICAL_DATE = "sql/migrate/_col_logical_date.sql";
+    public static final String MIGRATE_COL_DQ_LOGICAL_DATE = "sql/migrate/_col_logical_date_dq.sql";
     public static final String MIGRATE_COL_RUN_KIND = "sql/migrate/_col_run_kind.sql";
     public static final String MIGRATE_COL_FAILURE_CLASS = "sql/migrate/_col_failure_class.sql";
     public static final String MIGRATE_COL_RUN_SEQ = "sql/migrate/_col_run_seq.sql";
@@ -69,7 +73,7 @@ public final class SqlResources {
             VIEW_BRONZE_MASKED, VIEW_BRONZE_RESTRICTED, VIEW_SILVER_MASKED, VIEW_SILVER_RESTRICTED,
             PROPS_ROW_LEVEL, PROPS_PLAIN,
             INGEST_BRONZE_INSERT,
-            TRANSFORM_MERGE, TRANSFORM_GOLD,
+            TRANSFORM_MERGE, TRANSFORM_GOLD, TRANSFORM_DELETE_GOLD_DAY,
             QUALITY_BRONZE_DUPLICATE_RATE,
             QUALITY_SILVER_UNIQUE, QUALITY_SILVER_NOT_NULL, QUALITY_SILVER_AMOUNT_RANGE,
             QUALITY_GOLD_REFUND_RATE, QUALITY_GOLD_NET_REVENUE, QUALITY_GOLD_ROW_COUNT,
@@ -78,9 +82,9 @@ public final class SqlResources {
             MIGRATE_SILVER_ADD_CHANNEL, MIGRATE_SILVER_BACKFILL_CHANNEL,
             MIGRATE_BRONZE_ADD_RUN_ID, MIGRATE_BRONZE_ADD_COLUMNS,
             MIGRATE_BATCH_RUNS_ADD_RUN_META, MIGRATE_BATCH_RUNS_ADD_FAILURE_CLASS,
-            MIGRATE_BATCH_RUNS_ADD_RUN_SEQ,
-            MIGRATE_COL_LOGICAL_DATE, MIGRATE_COL_RUN_KIND, MIGRATE_COL_FAILURE_CLASS,
-            MIGRATE_COL_RUN_SEQ));
+            MIGRATE_BATCH_RUNS_ADD_RUN_SEQ, MIGRATE_DQ_RESULTS_ADD_LOGICAL_DATE,
+            MIGRATE_COL_LOGICAL_DATE, MIGRATE_COL_DQ_LOGICAL_DATE,
+            MIGRATE_COL_RUN_KIND, MIGRATE_COL_FAILURE_CLASS, MIGRATE_COL_RUN_SEQ));
 
     /** 全部模板，含下划线开头的片段；单测遍历它保证没有漏登记、没有残留占位符。 */
     public static List<String> all() {

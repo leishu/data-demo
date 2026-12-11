@@ -2,9 +2,11 @@ package com.demo.lake.server.batch.store;
 
 import com.demo.lake.common.batch.BatchRunStatus;
 import com.demo.lake.common.batch.FailureClass;
+import com.demo.lake.common.batch.LakeJobs;
 import com.demo.lake.common.batch.RunKind;
 import com.demo.lake.common.batch.RunSemantics;
 import com.demo.lake.server.batch.model.BatchRun;
+import com.demo.lake.server.config.LakeProperties;
 import com.demo.lake.server.support.DbLocks;
 import com.demo.lake.server.support.StateDbDdl;
 import com.demo.lake.server.support.StateDbTables;
@@ -23,6 +25,7 @@ import java.sql.Date;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Types;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.Collection;
@@ -188,6 +191,8 @@ public class JdbcRunStateStore implements RunStateStore {
     private final JdbcTemplate jdbc;
     @Qualifier("stateTx")
     private final TransactionTemplate tx;
+    private final PipelineLeaseStore leases;
+    private final LakeProperties properties;
     /** H2 不支持 SKIP LOCKED，认领时按数据库类型选择 SQL */
     private volatile boolean postgres;
 
@@ -215,6 +220,7 @@ public class JdbcRunStateStore implements RunStateStore {
             jdbc.execute(StateDbDdl.idempotency());
             jdbc.execute(StateDbDdl.batchCounters());
             DbLocks.ensure(jdbc.getDataSource(), DbLocks.SUBMIT, DbLocks.DISPATCH);
+            leases.ensure(LakeJobs.ORDERS_PIPELINE);
             try {
                 jdbc.update(INSERT_RUNNING_COUNTER, RUNNING_NAME);
             } catch (DataAccessException duplicate) {
@@ -393,6 +399,9 @@ public class JdbcRunStateStore implements RunStateStore {
                     S_QUEUED, "重新排队（重试）",
                     now, now, now, now,
                     run.id(), S_FAILED, S_TIMEOUT, S_ABORTED);
+            if (changed == 1) {
+                releaseLease(run);
+            }
             return changed == 1;
         }));
     }
@@ -441,6 +450,7 @@ public class JdbcRunStateStore implements RunStateStore {
                 // 排队中取消：没占过名额，只把 QUEUED 改成终态；作业从未执行，也不标 recoverable
                 jdbc.update(FINISH_RUN, bindFinish(run, S_QUEUED), FINISH_TYPES);
             }
+            releaseLease(run);
             return null;
         }));
     }
@@ -559,9 +569,19 @@ public class JdbcRunStateStore implements RunStateStore {
                             Types.BIGINT, Types.VARCHAR, Types.VARCHAR});
             if (changed == 1) {
                 releaseRunning();
+                find(id).ifPresent(this::releaseLease);
             }
             return null;
         }));
+    }
+
+    /** 终态与释放租约同事务：状态改了但租约没放，整批回滚，避免租约永久泄漏 */
+    private void releaseLease(
+            BatchRun run) {
+        String lockKey = LakeJobs.lockKeyOf(run.job());
+        if (lockKey != null) {
+            leases.release(lockKey, run.id());
+        }
     }
 
     /** 终态只减一次：UPDATE 带 RUNNING 条件，重复回调不会把计数扣成负数 */
@@ -603,6 +623,7 @@ public class JdbcRunStateStore implements RunStateStore {
                         archived.id()},
                 new int[]{Types.VARCHAR, Types.INTEGER, Types.BIGINT, Types.BIGINT, Types.VARCHAR,
                         Types.BIGINT, Types.VARCHAR, Types.VARCHAR});
+        releaseLease(archived);
     }
 
     @Override
@@ -674,6 +695,16 @@ public class JdbcRunStateStore implements RunStateStore {
                 // 队列空或候选被别人抢走：连同计数一起回滚，别留下幽灵名额
                 status.setRollbackOnly();
                 return null;
+            }
+            String lockKey = LakeJobs.lockKeyOf(claimed.job());
+            if (lockKey != null) {
+                Duration staleAfter = Duration.ofSeconds(Math.max(1,
+                        properties.getBatch().getState().getStaleAfterSeconds()));
+                // 条件 UPDATE 命中行数就是互斥保证；失败时连同认领与名额一起回滚
+                if (!leases.acquire(lockKey, claimed.id(), Instant.now(), staleAfter)) {
+                    status.setRollbackOnly();
+                    return null;
+                }
             }
             return claimed;
         }));

@@ -1,5 +1,6 @@
 package com.demo.lake.common.catalog;
 
+import com.demo.lake.common.batch.LogicalDateRange;
 import com.demo.lake.common.config.PlatformConfig;
 import lombok.experimental.UtilityClass;
 import com.demo.lake.common.sql.SqlResources;
@@ -24,7 +25,25 @@ public final class TransformSql {
      */
     public static String mergeBronzeIntoSilver(PlatformConfig platformConfig, int days) {
         Map<String, String> vars = vars(platformConfig);
-        vars.put("days", String.valueOf(days));
+        vars.put("event_time_filter", "event_time >= CURRENT_DATE() - INTERVAL " + days + " DAYS");
+        vars.put("matched_condition", "s.event_time > t.event_time");
+        return one(SqlResources.TRANSFORM_MERGE, vars);
+    }
+
+    /**
+     * 回填：只重算一个逻辑日。source 按 event_time 半开区间收窄，target 还要求同属该日，
+     * 否则 MERGE 会把相邻日的行搬进回填分区，而相邻日的 gold 不会跟着重算。
+     */
+    public static String mergeBronzeIntoSilver(
+            PlatformConfig platformConfig,
+            LogicalDateRange range) {
+        if (range == null) {
+            throw new IllegalArgumentException("逻辑日范围不能为空");
+        }
+        Map<String, String> vars = vars(platformConfig);
+        vars.put("event_time_filter", range.eventTimeFilter("event_time"));
+        vars.put("matched_condition", "t.dt = " + range.startDateLiteral()
+                + " AND s.event_time > t.event_time");
         return one(SqlResources.TRANSFORM_MERGE, vars);
     }
 
@@ -37,7 +56,38 @@ public final class TransformSql {
      * 不是全站去重买家数。</p>
      */
     public static String rebuildGold(PlatformConfig platformConfig) {
-        return one(SqlResources.TRANSFORM_GOLD, vars(platformConfig));
+        Map<String, String> vars = vars(platformConfig);
+        vars.put("gold_filter", "status <> 'CANCELLED'");
+        return one(SqlResources.TRANSFORM_GOLD, vars);
+    }
+
+    /**
+     * 回填：只重算一个逻辑日。{@code dt} 保证结果只落 D 分区，
+     * {@code event_time} 半开区间让 silver 的 days(event_time) 分区裁剪生效；
+     * 两者在 {@code dt = CAST(event_time AS DATE)} 成立时等价，同时写是为了防御绕过 MERGE 的直插数据。
+     */
+    public static String rebuildGold(
+            PlatformConfig platformConfig,
+            LogicalDateRange range) {
+        if (range == null) {
+            throw new IllegalArgumentException("逻辑日范围不能为空");
+        }
+        Map<String, String> vars = vars(platformConfig);
+        vars.put("gold_filter", "dt = " + range.startDateLiteral() + " AND "
+                + range.eventTimeFilter("event_time") + " AND status <> 'CANCELLED'");
+        return one(SqlResources.TRANSFORM_GOLD, vars);
+    }
+
+    /** 空日：动态分区覆盖不会产生分区，必须显式删掉旧的 D 分区。 */
+    public static String deleteGoldDay(
+            PlatformConfig platformConfig,
+            LogicalDateRange range) {
+        if (range == null) {
+            throw new IllegalArgumentException("逻辑日范围不能为空");
+        }
+        Map<String, String> vars = vars(platformConfig);
+        vars.put("gold_day", range.startDateLiteral());
+        return one(SqlResources.TRANSFORM_DELETE_GOLD_DAY, vars);
     }
 
     private static Map<String, String> vars(PlatformConfig platformConfig) {

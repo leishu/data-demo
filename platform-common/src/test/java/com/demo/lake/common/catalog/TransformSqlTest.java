@@ -1,0 +1,107 @@
+package com.demo.lake.common.catalog;
+
+import com.demo.lake.common.batch.LogicalDateRange;
+import com.demo.lake.common.config.PlatformConfig;
+import com.demo.lake.common.sql.SqlResources;
+import com.demo.lake.common.sql.SqlScript;
+import com.demo.lake.common.sql.SqlTemplate;
+import org.junit.jupiter.api.Test;
+
+import java.time.LocalDate;
+import java.util.Map;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/** silver MERGE 的日常/回填两种渲染：日常必须与改造前逐字节一致，回填必须半开区间 + target 侧守卫。 */
+class TransformSqlTest {
+
+    private static PlatformConfig config() {
+        return PlatformConfig.load();
+    }
+
+    @Test
+    void dailyRenderingKeepsLegacySql() {
+        String sql = TransformSql.mergeBronzeIntoSilver(config(), 7);
+        assertTrue(sql.contains("WHERE event_time >= CURRENT_DATE() - INTERVAL 7 DAYS"), sql);
+        assertTrue(sql.contains("WHEN MATCHED AND s.event_time > t.event_time"), sql);
+        assertFalse(sql.contains("t.dt ="), "日常渲染不能带回填的 target 守卫");
+        assertFalse(sql.contains("TIMESTAMP '"), "日常渲染不能带字面量时间戳");
+        assertFalse(SqlTemplate.hasUnresolved(sql), sql);
+    }
+
+    @Test
+    void backfillRenderingUsesHalfOpenIntervalAndTargetGuard() {
+        LogicalDateRange range = LogicalDateRange.parse("2026-12-01");
+        String sql = TransformSql.mergeBronzeIntoSilver(config(), range);
+
+        assertTrue(sql.contains("event_time >= TIMESTAMP '2026-12-01 00:00:00'"), sql);
+        assertTrue(sql.contains("event_time < TIMESTAMP '2026-12-02 00:00:00'"), sql);
+        assertTrue(sql.contains("WHEN MATCHED AND t.dt = DATE '2026-12-01' "
+                + "AND s.event_time > t.event_time"), sql);
+        assertFalse(sql.contains("CURRENT_DATE"), "回填渲染不能回退到滚动窗口");
+        assertFalse(SqlTemplate.hasUnresolved(sql), sql);
+        assertNotEquals(TransformSql.mergeBronzeIntoSilver(config(), 7), sql);
+    }
+
+    @Test
+    void templateKeepsLineageCommentsAndExplicitColumnList() {
+        Map<String, String> vars = Map.of(
+                "event_time_filter", "event_time >= CURRENT_DATE() - INTERVAL 7 DAYS",
+                "matched_condition", "s.event_time > t.event_time",
+                "bronze_table", "lake.bronze",
+                "silver_table", "lake.silver");
+        String template = SqlTemplate.renderResource(SqlResources.TRANSFORM_MERGE, vars);
+        assertTrue(template.contains("@lineage table: bronze_orders -> silver_orders"));
+        assertTrue(template.contains("@lineage column: bronze_orders.event_time -> silver_orders.dt"));
+        assertTrue(template.contains("WHEN NOT MATCHED THEN INSERT ("));
+        String executable = SqlScript.stripComments(template);
+        assertFalse(executable.contains("UPDATE SET *"));
+        assertFalse(executable.contains("INSERT *"));
+    }
+
+    @Test
+    void invalidDateAndRangeAreRejected() {
+        assertThrows(IllegalArgumentException.class, () -> LogicalDateRange.parse("2026/12/01"));
+        assertThrows(IllegalArgumentException.class, () -> LogicalDateRange.parse(""));
+        assertThrows(IllegalArgumentException.class, () -> LogicalDateRange.parse(null));
+        assertThrows(IllegalArgumentException.class,
+                () -> LogicalDateRange.parse(LocalDate.now().plusDays(1).toString()));
+        assertThrows(IllegalArgumentException.class, () -> LogicalDateRange.ofDay(null));
+        assertThrows(IllegalArgumentException.class,
+                () -> new LogicalDateRange(LocalDate.parse("2026-12-02"), LocalDate.parse("2026-12-02")));
+
+        LogicalDateRange range = LogicalDateRange.ofDay(LocalDate.parse("2026-12-01"));
+        assertEquals("DATE '2026-12-01'", range.startDateLiteral());
+        assertEquals("event_time >= TIMESTAMP '2026-12-01 00:00:00' "
+                + "AND event_time < TIMESTAMP '2026-12-02 00:00:00'", range.eventTimeFilter("event_time"));
+    }
+
+    @Test
+    void goldBackfillUsesDtAndEventTimeAndDailyKeepsLegacyFilter() {
+        PlatformConfig config = config();
+        String daily = TransformSql.rebuildGold(config);
+        assertTrue(daily.contains("WHERE status <> 'CANCELLED'"), daily);
+        assertFalse(daily.contains("TIMESTAMP '"), "日常不能带回填谓词");
+
+        String backfill = TransformSql.rebuildGold(config, LogicalDateRange.parse("2026-12-01"));
+        assertTrue(backfill.contains("WHERE dt = DATE '2026-12-01' AND "
+                + "event_time >= TIMESTAMP '2026-12-01 00:00:00' AND "
+                + "event_time < TIMESTAMP '2026-12-02 00:00:00' AND status <> 'CANCELLED'"), backfill);
+        assertFalse(SqlTemplate.hasUnresolved(backfill), backfill);
+
+        String delete = TransformSql.deleteGoldDay(config, LogicalDateRange.parse("2026-12-01"));
+        assertTrue(delete.contains("DELETE FROM ") && delete.contains("WHERE dt = DATE '2026-12-01'"), delete);
+        assertEquals(1, SqlScript.split(delete).size(), "空日 DELETE 必须是独立模板的单条语句");
+    }
+
+    @Test
+    void renderedSqlIsSingleStatement() {
+        assertEquals(1, SqlScript.split(TransformSql.mergeBronzeIntoSilver(config(), 7)).size());
+        assertEquals(1, SqlScript.split(
+                TransformSql.mergeBronzeIntoSilver(config(), LogicalDateRange.parse("2026-12-01"))).size());
+    }
+}

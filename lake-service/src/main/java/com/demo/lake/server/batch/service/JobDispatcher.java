@@ -2,12 +2,16 @@ package com.demo.lake.server.batch.service;
 
 import com.demo.lake.server.exception.ApiException;
 import com.demo.lake.server.exception.ErrorCode;
+import com.demo.lake.common.batch.LakeJobs;
+import com.demo.lake.server.batch.model.PipelineLease;
+import com.demo.lake.server.batch.store.PipelineLeaseStore;
 import com.demo.lake.server.batch.store.RunningRunRegistry;
 import com.demo.lake.server.batch.model.BatchIdentity;
 import com.demo.lake.common.batch.BatchRunStatus;
 import com.demo.lake.server.batch.model.BatchRun;
 import com.demo.lake.server.batch.store.RunStateStore;
 import com.demo.lake.server.config.LakeProperties;
+import com.demo.lake.server.observability.service.AuditService;
 import com.demo.lake.server.observability.service.LakeMetrics;
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
@@ -36,11 +40,13 @@ import java.util.Map;
 public class JobDispatcher {
 
     private final RunStateStore state;
+    private final PipelineLeaseStore leases;
     private final Map<String, JobExecutor> executors;
     private final JobCompletionService completion;
     private final BatchIdentity identity;
     private final RunningRunRegistry liveRuns;
     private final LakeMetrics metrics;
+    private final AuditService audit;
     private final LakeProperties properties;
     private final Scheduler blocking;
     private final Disposable.Composite timer = Disposables.composite();
@@ -65,6 +71,12 @@ public class JobDispatcher {
     }
 
     void dispatch() {
+        // 先处理失租约：确认旧执行器已停才允许下一轮认领抢锁（先杀后抢）
+        // 只用内存 store 的单测不装配租约表，跳过这段
+        if (leases != null) {
+            reapStaleLeases();
+            checkLeaseOwners();
+        }
         metrics.setQueueDepth(state.queuedCount());
         int max = Math.max(1, properties.getBatch().getMaxConcurrentJobs());
         int maxBackfill = Math.max(1, properties.getBatch().getMaxConcurrentBackfill());
@@ -76,6 +88,11 @@ public class JobDispatcher {
                 return;
             }
             liveRuns.add(claimed.id());
+            String lockKey = LakeJobs.lockKeyOf(claimed.job());
+            if (lockKey != null && audit != null) {
+                audit.record("batch.lease_taken", identity.id(),
+                        Map.of("lock_key", lockKey, "run_id", claimed.id()));
+            }
             JobExecutor executor = executors.get(properties.getBatch().getExecutor());
             if (executor == null) {
                 completion.completed(claimed, BatchRunStatus.FAILED, 1, 0,
@@ -93,6 +110,66 @@ public class JobDispatcher {
                 log.error("提交作业 {} 失败", claimed.id(), e);
                 completion.completed(claimed, BatchRunStatus.FAILED, 1, 0, "提交失败: " + e.getMessage());
             }
+        }
+    }
+
+    /**
+     * 失联租约的旧 owner 必须先停执行器才允许被接管。
+     * local 执行器跨实例停不了进程时退回「按失败落终态」——这是文档里写明的秒级近似，不是严格互斥。
+     */
+    private void reapStaleLeases() {
+        Duration staleAfter = Duration.ofSeconds(Math.max(1,
+                properties.getBatch().getState().getStaleAfterSeconds()));
+        JobExecutor executor = executors.get(properties.getBatch().getExecutor());
+        for (PipelineLease lease : leases.stale(Instant.now(), staleAfter)) {
+            BatchRun run = state.find(lease.ownerRunId()).orElse(null);
+            if (run == null) {
+                leases.release(lease.lockKey(), lease.ownerRunId());
+                continue;
+            }
+            if (run.status() == BatchRunStatus.RUNNING) {
+                stopLeaseHolder(run, executor, "管道租约失联：旧执行器已终止");
+            }
+            leases.release(lease.lockKey(), lease.ownerRunId());
+        }
+    }
+
+    /** 本实例的 RUNNING 作业如果丢了租约，不能继续写表，立即停执行器并落 FAILED。 */
+    private void checkLeaseOwners() {
+        for (String runId : liveRuns.snapshot()) {
+            BatchRun run = state.find(runId).orElse(null);
+            if (run == null || run.status() == null || run.status().isTerminal()) {
+                continue;
+            }
+            String lockKey = LakeJobs.lockKeyOf(run.job());
+            if (lockKey == null || leases.heldBy(lockKey, runId)) {
+                continue;
+            }
+            log.warn("作业 {} 丢失管道租约 {}，中止执行", runId, lockKey);
+            stopLeaseHolder(run, executors.get(properties.getBatch().getExecutor()),
+                    "管道租约丢失，作业已中止");
+        }
+    }
+
+    private void stopLeaseHolder(
+            BatchRun run,
+            JobExecutor executor,
+            String reason) {
+        boolean stopped = false;
+        if (executor != null) {
+            String handle = state.findHandle(run.id()).orElse(null);
+            try {
+                stopped = executor.cancel(run, handle, completion);
+            } catch (RuntimeException e) {
+                log.warn("终止租约持有者 {} 失败: {}", run.id(), e.getMessage());
+            }
+        }
+        if (audit != null) {
+            audit.record("batch.lease_lost", identity.id(),
+                    Map.of("run_id", run.id(), "stopped", String.valueOf(stopped)));
+        }
+        if (!stopped) {
+            completion.completed(run, BatchRunStatus.FAILED, 1, 0, reason);
         }
     }
 

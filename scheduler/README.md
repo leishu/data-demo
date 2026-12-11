@@ -72,13 +72,13 @@ export LAKE_SCHED_PASSWORD=******
 1. 把 `scheduler/airflow/dag_lakehouse_daily.py`、`dag_lakehouse_backfill.py` 和 `dag_lakehouse_maintain.py`
    复制到 `$AIRFLOW_HOME/dags/`（或把它挂进 Airflow 的 dags 卷）。
 2. 在 worker 上设置 `LAKEHOUSE_HOME`（仓库根目录）以及上面的 `LAKE_*` 变量。
-3. 创建回填专用 pool：`airflow pools set lake_backfill 2 "回填专用池"`。
+3. 创建回填专用 pool：`airflow pools set lake_backfill 2 "回填专用池"`（资源闸门；数据层隔离由服务端的 `orders` 管道租约保证，不再依赖 pool 设为 1）。
 4. 三个 DAG：
 
 | DAG | 调度 | 任务链 | 说明 |
 |---|---|---|---|
 | `lakehouse_daily` | 每天 01:00 | `readiness(PythonSensor) → ingest → transform → quality → publish` | Sensor 未就绪时每轮重跑一次 `readiness` 刷新 `ops.data_readiness`，再继续等；`max_active_runs=1` |
-| `lakehouse_backfill` | 手动触发 | `readiness → ingest → transform → quality` | 独立 pool `lake_backfill`，与日常并行 |
+| `lakehouse_backfill` | 手动触发 | `readiness → ingest → transform → quality` | 独立 pool `lake_backfill`；与日常可并行提交，但同一管道由服务端租约串行（写作业的 QUEUED 会等待，不会双写） |
 | `lakehouse_maintain` | 每周日 04:00 | `maintain` | **单独跑**，不和写入作业抢资源 |
 
 `{{ ds }}` 是 Airflow 的数据间隔起始日期（例如 `2026-11-22`），正好作为 `--date`，
@@ -100,7 +100,9 @@ airflow dags trigger lakehouse_backfill \
 
 同一逻辑日只允许一次回填：服务端唯一约束 `(job, logical_date, run_kind, run_seq)`
 对业务写入作业恒为一条（`run_seq=1`），重复提交返回已有运行，换日期才是新回填。
-回填作业的 `--logical-date` 由服务端通过 `BATCH_LOGICAL_DATE` 注入。
+回填作业的 `--logical-date` 由服务端通过 `BATCH_LOGICAL_DATE` 注入；transform / quality 按日收窄，
+显式传 `--days` 会与逻辑日冲突报错。若用 `bin/dev-batch.sh` 直接跑写入作业而不经过服务端，
+不会产生管道租约，请先确认没有服务实例在调度（见 `docs/G02_BACKFILL_DESIGN.md` §5.6）。
 
 ## DolphinScheduler
 

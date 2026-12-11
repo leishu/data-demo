@@ -87,7 +87,7 @@ class BatchControllerTest {
     void 取消接口把runId交给调度器并返回终态() {
         BatchRun aborted = new BatchRun("run-1", "init", "--job init", BatchRunStatus.ABORTED, null,
                 Instant.now(), Instant.now(), 100L, null, "用户取消作业");
-        JobDispatcher dispatcher = new JobDispatcher(null, null, null, null, null, null, null, null) {
+        JobDispatcher dispatcher = new JobDispatcher(null, null, null, null, null, null, null, null, null, null) {
             @Override
             public BatchRun cancel(String id) {
                 assertEquals("run-1", id);

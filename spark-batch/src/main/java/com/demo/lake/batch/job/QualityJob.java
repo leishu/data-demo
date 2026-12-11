@@ -3,6 +3,7 @@ package com.demo.lake.batch.job;
 import com.demo.lake.batch.LakeJob;
 import com.demo.lake.batch.SparkSnapshots;
 import com.demo.lake.common.batch.BlockingJobException;
+import com.demo.lake.common.batch.LogicalDateRange;
 import com.demo.lake.common.batch.LakeJobs;
 import com.demo.lake.common.batch.RunIds;
 import com.demo.lake.common.catalog.LakeTables;
@@ -19,6 +20,7 @@ import org.apache.spark.sql.types.DataTypes;
 import org.apache.spark.sql.types.StructType;
 
 import java.util.ArrayList;
+import java.sql.Date;
 import java.util.List;
 
 /**
@@ -47,23 +49,35 @@ public class QualityJob implements LakeJob {
         if (!spark.catalog().tableExists(results.fqn())) {
             throw new IllegalStateException("质量结果表不存在，先跑一次 init: " + results.fqn());
         }
+        LogicalDateRange range = null;
+        if (args.has("logical-date")) {
+            range = LogicalDateRange.parse(args.get("logical-date"));
+        }
+        boolean allowEmptyDay = args.flag("allow-empty-day");
         String runId = RunIds.resolve(args);
         if (args.flag("inject-faults")) {
             injectFaults(spark, platformConfig);
+        }
+        if (range != null) {
+            assertDayHasData(spark, platformConfig, range, allowEmptyDay);
         }
 
         List<Row> rows = new ArrayList<>();
         int failedErrors = 0;
         int failedWarns = 0;
         for (QualityCheck check : QualityChecks.ALL) {
-            Row observed = spark.sql(QualitySql.render(check, platformConfig)).head();
+            // 相邻天比值在单日回填下没有意义；回填模式记一条 observed=0 的跳过证据，不改基线
+            Row observed = range != null && QualityChecks.GOLD_ROW_COUNT.equals(check)
+                    ? RowFactory.create(0.0, 2.0, "回填模式跳过：相邻天比值不适用")
+                    : spark.sql(QualitySql.render(check, platformConfig, range)).head();
             // Spark 把 0.0 / 1.0 这类字面量解析成 DECIMAL，按 Number 读兼容 DOUBLE / DECIMAL
             double value = ((Number) observed.get(0)).doubleValue();
             double threshold = ((Number) observed.get(1)).doubleValue();
             String detail = observed.get(2) == null ? "" : String.valueOf(observed.get(2));
             boolean failed = value > threshold;
             rows.add(RowFactory.create(runId, snapshotId(spark, platformConfig, check), check.name(),
-                    check.severity().name(), value, threshold, detail, System.currentTimeMillis()));
+                    check.severity().name(), value, threshold, detail, System.currentTimeMillis(),
+                    range == null ? null : Date.valueOf(range.start())));
             System.out.printf("[quality] %-20s %-6s observed=%.4f threshold=%.4f -> %s (%s)%n",
                     check.name(), check.severity(), value, threshold,
                     failed ? "FAIL" : "PASS", detail.isEmpty() ? "-" : detail);
@@ -80,6 +94,36 @@ public class QualityJob implements LakeJob {
         if (failedErrors > 0) {
             throw new BlockingJobException("数据质量检查失败: " + failedErrors + " 项 ERROR，详见 "
                     + results.fqn() + " run_id=" + runId);
+        }
+    }
+
+    /**
+     * 范围模式的空日守卫：全 0 行会让七项检查假绿。
+     * silver 有有效行而 gold 分区为空则说明 transform 没跑或失败，同样阻断。
+     */
+    private void assertDayHasData(
+            SparkSession spark,
+            PlatformConfig platformConfig,
+            LogicalDateRange range,
+            boolean allowEmptyDay) {
+        TableRef silver = TableRef.of(platformConfig, LakeTables.SILVER_ORDERS);
+        TableRef gold = TableRef.of(platformConfig, LakeTables.GOLD_DAILY_REVENUE);
+        String scopedFilter = "dt = " + range.startDateLiteral() + " AND "
+                + range.eventTimeFilter("event_time");
+        long silverRows = spark.table(silver.fqn()).filter(scopedFilter).count();
+        if (silverRows == 0) {
+            if (allowEmptyDay) {
+                System.out.printf("[quality] 逻辑日=%s 无数据，--allow-empty-day 已放行%n", range.start());
+                return;
+            }
+            throw new BlockingJobException("逻辑日 " + range.start() + " 无数据（silver 0 行）");
+        }
+        long effectiveRows = spark.table(silver.fqn())
+                .filter(scopedFilter + " AND status <> 'CANCELLED'").count();
+        long goldRows = spark.table(gold.fqn()).filter("dt = " + range.startDateLiteral()).count();
+        if (effectiveRows > 0 && goldRows == 0) {
+            throw new BlockingJobException("逻辑日 " + range.start()
+                    + " 的 gold 分区为空：transform 未跑或失败");
         }
     }
 
@@ -114,7 +158,8 @@ public class QualityJob implements LakeJob {
                 .add("observed", DataTypes.DoubleType, false)
                 .add("threshold", DataTypes.DoubleType, false)
                 .add("detail", DataTypes.StringType, true)
-                .add("checked_ms", DataTypes.LongType, false);
+                .add("checked_ms", DataTypes.LongType, false)
+                .add("logical_date", DataTypes.DateType, true);
         try {
             spark.createDataFrame(rows, schema).writeTo(results.fqn()).append();
         } catch (Exception e) {

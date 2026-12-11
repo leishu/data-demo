@@ -4,15 +4,23 @@ import com.demo.lake.common.batch.BatchRunStatus;
 import com.demo.lake.common.batch.LakeJobs;
 import com.demo.lake.server.batch.model.BatchIdentity;
 import com.demo.lake.server.batch.model.BatchRun;
+import com.demo.lake.server.batch.model.PipelineLease;
+import com.demo.lake.server.batch.store.PipelineLeaseStore;
 import com.demo.lake.server.batch.store.RunningRunRegistry;
 import com.demo.lake.server.config.LakeProperties;
+import com.demo.lake.server.observability.service.LakeMetrics;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import com.demo.lake.server.exception.ApiException;
 import com.demo.lake.server.exception.ErrorCode;
 import org.junit.jupiter.api.Test;
 import reactor.core.scheduler.Schedulers;
 
+import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -68,6 +76,72 @@ class JobDispatcherTest {
                 "拒绝取消时不能写「已中止」的假状态");
     }
 
+    /** 失联租约必须先终止旧执行器，释放锁只能在终止之后 */
+    @Test
+    void 失租约先杀后抢() {
+        BatchJobServiceTest.InMemoryRunStateStore store = new BatchJobServiceTest.InMemoryRunStateStore();
+        RunningRunRegistry liveRuns = new RunningRunRegistry();
+        store.insert(new BatchRun("old-1", LakeJobs.TRANSFORM, "--job transform", BatchRunStatus.RUNNING,
+                null, Instant.now(), null, null, "pid:1", "执行中"), "svc-a");
+
+        List<String> events = new ArrayList<>();
+        PipelineLeaseStore leases = new PipelineLeaseStore() {
+            @Override
+            public void ensure(String... lockKeys) {
+            }
+
+            @Override
+            public Optional<PipelineLease> find(String lockKey) {
+                return Optional.empty();
+            }
+
+            @Override
+            public boolean acquire(
+                    String lockKey,
+                    String runId,
+                    Instant now,
+                    Duration staleAfter) {
+                events.add("acquire");
+                return true;
+            }
+
+            @Override
+            public void release(String lockKey, String runId) {
+                events.add("release");
+            }
+
+            @Override
+            public boolean heldBy(String lockKey, String runId) {
+                return false;
+            }
+
+            @Override
+            public List<PipelineLease> stale(Instant now, Duration staleAfter) {
+                return List.of(new PipelineLease(LakeJobs.ORDERS_PIPELINE, "old-1", 0L, 0L));
+            }
+        };
+        JobExecutor executor = new JobExecutor() {
+            @Override
+            public String start(BatchRun run, JobOutcomeListener listener) {
+                throw new UnsupportedOperationException("测试替身不启动作业");
+            }
+
+            @Override
+            public boolean cancel(
+                    BatchRun run,
+                    String handle,
+                    JobOutcomeListener listener) {
+                events.add("cancel");
+                return true;
+            }
+        };
+        JobDispatcher dispatcher = newDispatcher(store, leases, liveRuns, Map.of("local", executor));
+
+        dispatcher.dispatch();
+
+        assertEquals(List.of("cancel", "release"), events, "确认旧执行器已终止之前不能释放租约");
+    }
+
     private static JobDispatcher newDispatcher(
             BatchJobServiceTest.InMemoryRunStateStore store,
             RunningRunRegistry liveRuns,
@@ -83,7 +157,26 @@ class JobDispatcherTest {
                 store.finish(run.finished(status, exitCode, message, elapsedMs));
             }
         };
-        return new JobDispatcher(store, executors, completion, new BatchIdentity(), liveRuns, null,
-                new LakeProperties(), Schedulers.immediate());
+        return newDispatcher(store, null, liveRuns, executors);
+    }
+
+    private static JobDispatcher newDispatcher(
+            BatchJobServiceTest.InMemoryRunStateStore store,
+            PipelineLeaseStore leases,
+            RunningRunRegistry liveRuns,
+            Map<String, JobExecutor> executors) {
+        JobCompletionService completion = new JobCompletionService(store, liveRuns, null, null, null) {
+            @Override
+            public void completed(
+                    BatchRun run,
+                    BatchRunStatus status,
+                    Integer exitCode,
+                    long elapsedMs,
+                    String message) {
+                store.finish(run.finished(status, exitCode, message, elapsedMs));
+            }
+        };
+        return new JobDispatcher(store, leases, executors, completion, new BatchIdentity(), liveRuns,
+                new LakeMetrics(new SimpleMeterRegistry()), null, new LakeProperties(), Schedulers.immediate());
     }
 }

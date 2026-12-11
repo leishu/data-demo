@@ -1,5 +1,8 @@
 -- Spark SQL / Iceberg —— ODS -> DWD
--- 按 order_id 取最新事件做 upsert。只扫最近 ${days} 天的分区，靠 Iceberg 的分区裁剪控制扫描量。
+-- 按 order_id 取最新事件做 upsert。${event_time_filter} 控制读取范围：
+-- 日常是最近 N 天，回填是单个逻辑日的半开区间，两者都靠 Iceberg 分区裁剪控制扫描量。
+-- ${matched_condition} 控制哪些 target 行允许更新：回填额外要求 target 同属该逻辑日，
+-- 否则 MERGE 会把相邻日的行搬到回填日，而相邻日的 gold 不会跟着重算。
 --
 -- 列必须显式列出，不能用 UPDATE SET * / INSERT *：silver 会被 EvolveJob 加列（如 channel），
 -- 而 source 只有 ODS 的 11 列，用 * 时 target 多出来的列解析不到，transform 直接失败。
@@ -25,11 +28,11 @@ USING (
   FROM (
     SELECT b.*, ROW_NUMBER() OVER (PARTITION BY order_id ORDER BY event_time DESC, ingest_time DESC) AS rn
     FROM ${bronze_table} b
-    WHERE event_time >= CURRENT_DATE() - INTERVAL ${days} DAYS
+    WHERE ${event_time_filter}
   ) WHERE rn = 1
 ) AS s
 ON t.order_id = s.order_id
-WHEN MATCHED AND s.event_time > t.event_time THEN UPDATE SET
+WHEN MATCHED AND ${matched_condition} THEN UPDATE SET
   user_id = s.user_id,
   merchant_id = s.merchant_id,
   category = s.category,
