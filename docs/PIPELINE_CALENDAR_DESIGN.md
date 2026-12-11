@@ -4,6 +4,9 @@
 > 「到达与处理监控」（KPI + 时间轴 + 明细表），并补 `bytes` / `arrived_ms` / 到期规则。
 > v3 同日定稿：四项待拍板已落（主轴 `dt`、独立页、默认 14 日、`bytes`/`arrived_ms` 进 V10），
 > 见 §13；仅"到期期限"一项仍需业务确认，且不阻塞 P0 开发（默认值可配）。
+> v4 同日按逐条核实修正 8 处：触发路径（`readiness-scan` 作业名）、`arrival_basis` 独立列、
+> 目录 pattern 多一层、查询计数、对账口径（改成以 `T(D)` 为事实）、示例时间戳互不相符、
+> 取消单归属、轮询与缓存节奏。**其中三处是上一版写下去会直接做错的**（§13 第二张表）。
 > 前置已落地：`bronze_orders.source_dt`（V9 / V9b）与 `sql/ingest/bronze_source_dt_accounting.sql`
 > 入湖账——没有这两样，本设计的 ODS 行只能靠猜。
 > 本文只定义要做什么、口径是什么、接口长什么样；不含实现，决策已定（§13），按 §10 分期落地。
@@ -17,21 +20,23 @@
    `ops` 下的运行/质量记录永远不会。看板是**派生视图**，短 TTL 缓存，不落库。
 2. **日期轴用业务日 `dt`，投递日 `source_dt` 只做旁注。** 三层能被同一个 `dt` 对齐；
    上游按投递批次落盘、我们按业务时间分区，把两个口径混在一个轴上一定会误判（§2.2）。
-3. **`ops.data_readiness` 增加 `check_kind`，让「上游分布」由 `ReadinessJob --scan-all` 物化。**
+3. **`ops.data_readiness` 增加 `check_kind`，让「上游分布」由一个只读作业 `readiness-scan` 物化。**
    服务侧仍然只读 Trino，不引入「服务直接扫 HDFS/本地目录」的第二条链路。
+   注意：**触发路径必须先解决**——服务只能提交作业名，没有 argv 通道，所以用「新作业名」而不是
+   「给 readiness 加 `--scan-all` 开关」（§5.2.1）。
 4. **每格的状态由数据自己说，运行记录只做旁证。** 日更作业的 `logical_date` 是「运行日」，
    不是「被写的那一天」；拿它当存在性判据会把「日常窗口顺带写好的一天」判成没跑（§2.2 陷阱 3）。
 5. **对账要能落到恒等式，不是"感觉差了几行"。** `gold.order_cnt` 之和 = `silver` 非取消行数，
-   `gold.gmv` 之和 = `silver.amount` 之和；差额必须能拆成「重复事件 / 取消单 / 跨日搬迁 /
-   窗口外未处理」四类，否则页面上的红黄格子无法行动（§4.4）。
+   `gold.gmv` 之和 = `silver.amount` 之和；跨层差额按事件归属拆成「重复事件 / 跨日搬出 /
+   迟到未处理 / 该处理却没处理 / silver 落后」五类，只有"该处理却没处理"是红（§4.4）。
 6. **到达量用字节，不用行数。** 落地区 `FileStatus` 免费给出文件大小，重投也不改；bronze 行数在重投时
    翻倍。KPI 的环比、到达时间、端到端延迟全部走「到达」侧，入湖量只用来判断"处理到哪了"。
-7. **页面顶部只放四个数字，且每个都标作用域。** 今日到达（按 `arrived_ms`）、覆盖业务日、未完成
-   （处理中/失败/未开始）、应到未到（§4.5 的成文期限）。区间聚合与今日聚合是两个作用域，
+7. **页面顶部只放四个数字，且每个都标作用域。** 今日到达（按 `arrived_ms`）、覆盖业务日、有缺口的日数
+   （断链 / 残差 / 未扫描）、应到未到（§4.5 的成文期限）。区间聚合与今日聚合是两个作用域，
    不许互相引用。
 
-交付物是三样：`ReadinessJob --scan-all`、`GET /api/pipeline/calendar`（+ 单日详情）、
-一个监控页（顶部 KPI + 一条时间轴 + 明细表，§7）。
+交付物是三样：只读作业 `readiness-scan`（INVENTORY 模式，作业名即触发）、`GET /api/pipeline/calendar`
+（+ 单日详情）、一个监控页（顶部 KPI + 一条时间轴 + 明细表，§7）。
 
 ## 2. 现状：事实源齐了，缺的是聚合
 
@@ -40,7 +45,7 @@
 | 想回答的问题 | 现在的事实源 | 粒度 | 缺口 |
 |---|---|---|---|
 | 表还在不在、多久没更新 | `GovernanceService.assets` + `IcebergTableMetrics` | 表级 | 不知道「哪几天有」 |
-| 某一天能不能开跑 | `ReadinessService.check(job, date)` ← `ops.data_readiness` | 点查 `(source, 单日)` | 要先告诉它日期；没人跑 `ReadinessJob` 就只有 STALE |
+| 某一天能不能开跑 | `ReadinessService.check(job, date)` ← `ops.data_readiness` | 点查 `(source, 单日)` | 要先告诉它日期；没人跑 `readiness` 这天的闸门信号就只有 STALE |
 | 跑过什么、成没成 | `ops.batch_runs.logical_date` + `status` | 一次运行 | 一次运行可能写多天；也可能一天被写多次 |
 | 质量过没过 | `ops.dq_results.logical_date` | 一次检查 | 全表口径的检查 `logical_date` 为 NULL，归不到任何一天 |
 | 上游投了什么 | 落地区 `dt=` 目录 + `ops.data_readiness` | 单日 | 没有跨天清单；只有被点查过的那天才留下记录 |
@@ -76,8 +81,10 @@ bronze/silver 分区是 `days(event_time)`，落地区是 `dt=YYYY-MM-DD`。同�
 ## 3. 设计原则
 
 1. **派生而不落表。** 看板任何一格都必须能追到一条 SQL / 一张表；不引入需要"同步"的第四份状态。
-2. **守住「服务只连 Trino」的边界。** 上游目录扫描留在 Spark 作业侧（它本来就持有 Hadoop 配置），
-   服务不新增文件系统客户端。代价是上游分布有延迟，用 `checked_ms` + `STALE` 把延迟暴露出来。
+2. **守住「湖侧数据只经 Trino」的边界。** 上游目录扫描留在 Spark 作业侧（它本来就持有 Hadoop 配置），
+   服务不新增文件系统客户端、不直连湖存储。代价是上游分布有延迟，用 `checked_ms` + `STALE` 把延迟暴露出来。
+   唯一的例外是 `kpi.running`：它在服务自己的状态库（`lake_batch.batch_runs`）里，与湖无关，
+   也和页面其他数字不同源——所以它在界面上是单独一行文字，不是一个格子。
 3. **不可解释的数字不上页面。** 每格除了行数，还要给得出差额的分解；给不出就标 `UNKNOWN`。
 4. **未知必须是未知。** 「没扫过」「读不到」「确实没有」是三种状态，不能都画成灰色空格。
 5. **配色表达状态，不表达数量。** 数量用文字；颜色只回答"这一步好了没有"。
@@ -136,39 +143,82 @@ ODS 同时给 `ingestRows`（按 `source_dt`）和 `bizRows`（按 `event_time`�
 | 优先级 | 状态 | 条件 | 含义 |
 |---|---|---|---|
 | 1 | `UNKNOWN` | 该层查询失败；或 LANDING 没有任何 INVENTORY 行 | 不知道，不等于没有 |
-| 2 | `NO_DATA` | 本层 0 行，且上游也没有量（落地无文件 / 上一层 0 行） | 这天本来就没数据，不是故障 |
+| 2 | `NO_DATA` | 本层 0 行，且上游也没有量（落地 `files=0` / 上一层 0 行） | 这天本来就没数据，不是故障 |
 | 3 | `MISSING` | 本层 0 行，但上游有量（落地有文件 / 上一层有行） | 断链，要处理 |
-| 4 | `PARTIAL` | 有行，但对账有残差（§4.4），或 LANDING 的 `ready=false` | 处理过但没对齐，要解释 |
+| 4 | `PARTIAL` | 有行，但恒等式 1/2 有残差、或 `staleMissing > 0`（§4.4），或 LANDING 的 `ready=false` | 处理过但没对齐，要解释 |
 | 5 | `OK` | 其余 | — |
+
+`lateMissing` / `staleRows` / `dupEvents` **不**把格子打成 `PARTIAL`：前者是正常迟到，后两者随下一次
+transform 自动消失。一条迟到记录就让整行变黄，等于让页面每天都是黄的（夹具本身就有 10% 迟到）。
 
 `STALE` 不作为格子状态，而是 LANDING 格的一个标记：最新 INVENTORY 的 `checked_ms` 超过
 `2 × readiness-ttl-minutes`（默认 180 分钟 → 6 小时）时，数量照显示、颜色降饱和并标「库存过期」。
 运行失败同理，是角标（`run.failed=true`），不覆盖数据状态：一次失败的日常运行不代表这一天没数据，
 但读者必须看得见。
 
+**LANDING 的两种"零"必须分开**，因为 `readiness-scan` 会给窗口内每一天都写一行（§5.4）：
+
+| 情况 | 状态 | 前端文案 |
+|---|---|---|
+| 窗口内这一天没有任何 INVENTORY 行 | `UNKNOWN` | 「未扫描」——扫描作业没跑过，或跑的时候这一天还不在窗口里 |
+| 有行、`files = 0`（目录不存在或空） | `NO_DATA` | 「上游无数据」——目录确实没有，`overdue` 会基于 `!ready` 触发 |
+
+上一版把这两种都归到 `UNKNOWN`，结果是"上游确实少投了一天"永远不报红：§4.5 的 `overdue` 判据里
+`NO_DATA` 是参与判定的，而 `UNKNOWN` 不参与（"没扫过"不能当"没到"）。
+
 ### 4.4 跨层对账：把差额拆到能行动
 
-对业务日 `D` 定义：
+对业务日 `D` 定义（`E` 的排序键与 `bronze_to_silver.sql` 逐字一致，不一致的话对账数和 silver 会永远差几行，
+而且查不出原因）：
 
-- `B_in(D)` = bronze 中 `source_dt = D` 的行数（投递量，重投会放大）
-- `B_biz(D)` = bronze 中 `event_time ∈ [D, D+1)` 的行数
-- `B_ord(D)` = 上述行去重后的 `order_id` 数
-- `S(D)` = silver 中 `dt = D` 的行数；`S_cancel(D)` = 其中 `status = 'CANCELLED'`
-- `G_cnt(D)` = `sum(gold.order_cnt) where dt = D`；`G_gmv(D)` = `sum(gold.gmv) where dt = D`
-- `S_gmv(D)` = `sum(silver.amount) where dt = D and status <> 'CANCELLED'`
+| 量 | 定义 |
+|---|---|
+| `B_in(D)` | bronze 中 `source_dt = D` 的行数（投递量，重投放大） |
+| `B_biz(D)` | bronze 中 `event_time ∈ [D, D+1)` 的行数 |
+| `O(D)` | 上述行里的 `count(DISTINCT order_id)`——**有事件落在 D** 的订单数 |
+| `E(D)` | bronze 按 `order_id` 取 `ROW_NUMBER() OVER (ORDER BY event_time DESC, ingest_time DESC)` 最新一条后，**最新事件落在 `D`** 的订单数 |
+| `S(D)` / `S_cancel(D)` | silver `dt = D` 行数 / 其中 `CANCELLED` |
+| `G_cnt(D)` / `G_gmv(D)` | gold 按 `dt = D` 的 `sum(order_cnt)` / `sum(gmv)` |
+| `S_gmv(D)` | silver 中 `dt = D and status <> 'CANCELLED'` 的 `sum(amount)` |
+| `T(D)` | silver 中 `dt = D` 的 `max(updated_at)`——这一天**最后一次被处理**的事实（不是猜的窗口） |
 
-期望恒等式（都能从 `silver_to_gold.sql` 直接读出来：gold 的过滤条件是 `status <> 'CANCELLED'`）：
+`O` 与 `E` 是两个不同的集合，混用会让对账差一堆：`O` 回答"这天有事件"，`E` 回答"这天的订单以这天的
+事件为准"。`O - E` 就是"有事件但最新事件不在这天"，属于正常搬日。
+
+真正的恒等式只有两条，都能从 `silver_to_gold.sql` 的 `status <> 'CANCELLED'` 直接读出来：
 
 1. `G_cnt(D) = S(D) - S_cancel(D)`
 2. `G_gmv(D) = S_gmv(D)`（decimal 比较留 0.01 容差）
-3. `S(D) = B_ord(D)`，残差拆成三类：
-   - `dupEvents = B_biz(D) - B_ord(D)`：同一订单多条事件（正常，MERGE 取最新）
-   - `awaitingWindow = B_ord(D) - S(D)` 中「bronze 事件时间早于日常 `--days` 窗口」的部分：
-     数据在 ODS、但从未进入 DWD，只能靠回填补（**这正是"有没有一步步处理"的答案**）
-   - `moved = B_ord(D) - S(D)` 的其余部分：跨日搬迁/失败残留（红）
 
-页面口径：恒等式 1、2 的残差为红；`awaitingWindow` 为黄并给"需回填"提示；`dupEvents` 为灰（正常）。
-`sum(buyer_cnt)` 不参与对账——它是 `(dt, 商户, 品类)` 粒度去重，跨行相加得到的是人次。
+跨层**不是恒等式**，是四个可解释的差额——上一版把它写成"恒等式 3"是错的，它由定义推出、永远成立，
+当校验用等于什么也没检：
+
+- `dupEvents(D) = B_biz(D) - O(D)`：同一天里同一订单的多条事件，按上面的排序归属到**最新一条所在的日**。灰。
+- `movedOut(D) = O(D) - E(D)`：这天有事件，但该订单的最新事件在别的日子（退款/取消发生在次日）。
+  正常 upsert 行为，灰。
+- `missing(D) = E(D) - inSilverSameDay(D)`：最新事件在 `D`，但 silver 没有这一天的行。再按到达时刻分两类：
+  - `lateMissing`：这些事件的 `ingest_time > T(D)`（或 `T(D)` 为空）→ 到得比上次处理晚，正常迟到，灰；
+  - `staleMissing`：`ingest_time <= T(D)` 却不在 silver → **红：该处理却没处理**，这是唯一要动手的数字。
+- `staleRows(D) = S(D) - inSilverSameDay(D)`：silver 有行，但该订单的最新事件已经不在 `D`
+  （新事件到了、silver 没跟上）。随下一次 transform 自动消失，灰。
+
+它们满足 `B_biz(D) = S(D) - staleRows(D) + missing(D) + movedOut(D) + dupEvents(D)`。这是**由定义
+推出的等式**，恒成立，不是校验项；页面要展示的是其中那几个可行动的数字，而不是这条等式。
+
+**迟到宽限。** `lateMissing > 0` 时，在 `D + platform.pipeline.reconcile-grace-days`（默认 `2`，即 D+3）
+之内只做灰标记，超过才变黄并给回填命令。不要按 D+1 就要求归零：真实链路里"次日到、次日跑"本身就有一天的
+天然错位，按 D+1 归零会把每个正常日都标黄，页面立刻失去信号。
+
+**对账窗口比展示窗口多一天（`to + 1`）。** 判断"最新事件"时，次日的事件可能已经把某单搬走；只看
+`[from, to]` 会把最后一天的正常搬日误判成漏处理。
+
+**PAID→CANCELLED 为什么不需要单独的差额桶。** 两条事件在同一天时 `dt` 不变：silver 保留 CANCELLED 行，
+gold 由 `status <> 'CANCELLED'` 排除，差额落在恒等式 1 里，不进 `dupEvents`。只有取消发生在次日零点后，
+才表现为 `missing(D)` 与 `staleRows(D)` 的一对——也就是"取消单"其实只是**跨日搬日**的一个特例。
+
+页面口径：恒等式 1、2 的残差为红；`staleMissing` 为红；`lateMissing` / `staleRows` / `dupEvents` 为灰
+（正常现象，tooltip 里给数字）。`sum(buyer_cnt)` 不参与对账——它是 `(dt, 商户, 品类)` 粒度去重，
+跨行相加得到的是人次。
 
 ### 4.5 「应到未到」需要一个成文的期限，否则不要做红点
 
@@ -193,10 +243,10 @@ ODS 同时给 `ingestRows`（按 `source_dt`）和 `bizRows`（按 `event_time`�
 否则运维会去催上游，而实际上是自己的作业挂了。
 
 **库存过期时不判 `overdue`。** 判据是 `checked_ms` 落在 `2 × readiness-ttl-minutes` 内；过期就只显示
-「库存未更新」，不报红点。否则 `--scan-all` 的调度一停，页面会把所有历史日期一起标红，
+「库存未更新」，不报红点。否则 `readiness-scan` 的调度一停，页面会把所有历史日期一起标红，
 第一天就会被运维当成狼来了。
 
-## 5. 上游落地分布的物化：`ReadinessJob --scan-all`
+## 5. 上游落地分布的物化：`readiness-scan` 作业
 
 ### 5.1 为什么在作业侧扫
 
@@ -204,18 +254,67 @@ ODS 同时给 `ingestRows`（按 `source_dt`）和 `bizRows`（按 `event_time`�
 权限、路径校验、`fixture` 白名单、HDFS 客户端生命周期全要重做一遍，而且一旦它和 `IngestSourceGuard`
 的口径不一致，页面会展示一个 `ingest` 根本读不到的目录。这份实时性不值得。
 `ReadinessJob` 已经持有 Hadoop 配置、`IngestSourceGuard` 校验和写入 `ops.data_readiness` 的代码，
-扩一个模式是最小改动。
+复用它换一个扫描范围是最小改动——这也是为什么新增的是 `ReadinessScanJob` 而不是在服务里另起一套。
 
-### 5.2 参数契约
+### 5.2 参数契约：作业名即模式
 
 | 参数 | 语义 |
 |---|---|
-| `--logical-date D` | 现状：只检查 `dt=D`，做 schema 抽样，写一条 `check_kind='GATE'` |
-| `--scan-all` | 扫落地区全部 `dt=` 目录，每个目录一条 `check_kind='INVENTORY'`，不做 schema 抽样 |
+| `--job readiness` `--logical-date D` | 现状不变：只检查 `dt=D`，做 schema 抽样，写一条 `check_kind='GATE'` |
+| `--job readiness-scan` | 扫落地区全部 `dt=` 目录，每个目录一条 `check_kind='INVENTORY'`，不读文件内容 |
+| `--days N` | 库存窗口，默认 `92`（与接口跨度的硬上限一致）。**窗口内每一天都写一行**，目录不存在也写 |
 | `--scan-depth files \| sample` | 默认 `files`；`sample` 时对每个目录抽样读 schema 与 `max(event_time)`（慢，按需） |
 
-`--scan-all` 与 `--logical-date` 互斥，同时出现直接报错（沿用 `--days` 与逻辑日互斥的风格）。
-`--scan-all` 下 `run_id` 仍由 `RunIds.resolve` 生成，**同一批扫描共用一个 run_id**，便于回看"这批库存是什么时候扫的"。
+`--scan-depth` **不是递归层数**：`files` 只列 `sourceUri/dt=*/` 这一层的文件，`sample` 才打开文件。
+名字容易让人以为 `1` 是"扫一层"，旧的 `--scan-depth 1` 写法作废，只接受上面两个值，其它值直接报错。
+
+`--days` 是为了让"缺失"也有记录：只列存在的目录，就永远无法区分"上游那天没投"和"根本没扫到"。
+窗口内每一天都写一行（缺目录写 `ready=false` + `reason=落地分区不存在`），页面的 `NO_DATA` 与
+`UNKNOWN` 才能分开（§4.3）。
+
+`readiness-scan` **不要求 `--logical-date`**：它没有"检查哪一天"的概念。运行记录仍要有一个逻辑日
+（幂等键、`RunSemantics`、租约都用它），取 UTC 今天即可——注意 INVENTORY 行的 `logical_date` 是**目录日**，
+和这条运行记录的 `logical_date`（运行日）不是一回事，别拿它们 join。
+
+同一个 `run_id` 覆盖整批扫描（`RunIds.resolve` 生成），便于回看"这批库存是哪次扫的"。
+
+### 5.2.1 触发路径：为什么用新作业名，而不是给 readiness 加开关
+
+这是原设计的一个硬伤，必须写清楚，否则 P0 做完了也没有调用方：
+
+- `POST /api/batch/{job}` 只接受 `Idempotency-Key` / `X-Logical-Date` / `X-Run-Kind` 三个头，
+  没有 argv 通道；
+- `BatchJobService` 用 `command-template`（默认 `bin/dev-batch.sh --job {job}`）拼命令，
+  唯一会追加的 argv 是 `--ingest-source`；
+- `LocalProcessJobExecutor` 只注入环境变量（`BATCH_RUN_ID` / `BATCH_LOGICAL_DATE` / …），
+  注释里写明了**不能统一追加 `--logical-date`**，因为 ingest 非回填模式会拒绝它；
+- `scheduler/airflow/dag_lakehouse_daily.py` 与 `bin/scheduled-batch.sh` 同样只发作业名 + 日期。
+
+所以「`ReadinessJob --scan-all`」在标准部署里没人能传这个参数。三个候选：
+
+| 方案 | 结论 |
+|---|---|
+| 新增专用端点 `POST /api/batch/readiness/scan` | 否决：把提交、白名单、幂等、排队、租约、审计再实现一遍；而 `POST /api/batch/{job}` 本来就是为"任意白名单作业"设计的 |
+| 加 `X-Job-Args` 之类的 argv 通道 | 否决：HTTP 直通 argv 等于给 BATCH 角色一个命令注入面，要逐作业白名单参数名与取值，代价远大于收益 |
+| **新增作业名 `readiness-scan`**（采纳） | 提交链路、权限、队列、租约、运行记录、页面按钮全部复用；`LakeJobs` 是作业名的单一事实源，加一条常量即可 |
+
+实现落点（都不改提交协议）：`LakeJobs.READINESS_SCAN` + `NAMES` + `METAS`（`AUDIT_WRITE`，
+不进 `ORDERS_PIPELINE_JOBS`，所以不与读写作业抢租约）、`BatchApp.register`、
+`ReadinessScanJob`（复用 `ReadinessJob` 的来源校验与写表代码，模式固定为 INVENTORY）。
+
+**调度排期。** 库存扫描的频率就是页面的数据新鲜度：只跑一天一次，"今日到达"就只能是一天前的快照。
+建议每 6 小时一次（`0 */6 * * *` UTC，4 次/天），把"今天到没到"的滞后控制在 6 小时内；
+唯一的强时效点是 `D+1 06:00` 的到达期限，4 次/天足够在期限刚过时就在页面上看到红点。
+成本是每个 `dt=` 目录一次 `listFiles`（不读文件内容）+ 每次 92 行写入。不要放进 `--job all`：
+它是观测链路，不是写链路，混进 `all` 会让"全链路"多一步无意义的 listing。
+
+落地方式二选一，不要两种都上：Airflow 里加一个**独立 task**（`lakehouse_inventory`，
+`POST /api/batch/readiness-scan`，不带 `X-Logical-Date`，有现成的 `_trigger_readiness` 可照抄），
+或 crontab 里一条 `bin/scheduled-batch.sh --job readiness-scan`。两条路都只是"提交作业名"，
+不需要任何新协议——这正是选作业名方案的好处。
+
+补一条边界：`readiness-scan` 的**运行失败**不会让页面报错，只是库存停在上一批（页面显示"库存扫描于 …"）。
+把"扫描没跑"和"上游没数据"分开显示，是这个页面唯一不能省的两个文案（§4.3）。
 
 ### 5.3 `check_kind`：不加这一列，闸门会被库存行污染
 
@@ -223,16 +322,22 @@ ODS 同时给 `ingestRows`（按 `source_dt`）和 `bizRows`（按 `event_time`�
 INVENTORY 行和 GATE 行混在一张表里不加区分，一次扫描会让闸门**跳过 schema 校验**直接放行：
 库存行只数了文件、`ready=true`，但它比 GATE 行新，于是闸门读到它。这不是理论风险，是必然发生。
 
-所以本设计包含一次 DDL 变更（`V10`），并且顺带补三列——它们都是 `FileStatus` 已经免费给出的字段，
+所以本设计包含一次 DDL 变更（`V10`），并且顺带补四列——它们都是 `FileStatus` 已经免费给出的字段，
 不读文件内容：
 
 ```sql
 ALTER TABLE ${catalog}.ops.data_readiness ADD COLUMNS (
-  check_kind STRING COMMENT 'GATE=调度闸门（含 schema 校验）；INVENTORY=落地库存扫描',
-  bytes      BIGINT COMMENT '落地区该目录下 parquet 字节数（到达量，重投不变）',
-  arrived_ms BIGINT COMMENT '到达时刻：_SUCCESS 的 mtime，缺失时取最新 parquet 的 mtime'
+  check_kind     STRING COMMENT 'GATE=调度闸门（含 schema 校验）；INVENTORY=落地库存扫描',
+  bytes          BIGINT COMMENT '落地区该目录下 parquet 字节数（到达量，重投不变）',
+  arrived_ms     BIGINT COMMENT '到达时刻：_SUCCESS 的 mtime，缺失时取最新 parquet 的 mtime',
+  arrival_basis  STRING COMMENT 'SUCCESS_MARKER | FILE_MTIME | NULL：arrived_ms 取自什么，决定它可不可信'
 );
 ```
+
+`arrival_basis` 为什么必须是**列**而不是"从 `reason` 反推"：`reason` 只在 `ready=false` 时写
+（§5.4），一个正常就绪日的 `reason` 是空字符串，没有任何文本可以派生"这次 `arrived_ms` 是从
+`_SUCCESS` 还是从文件 mtime 来的"。上一版把这个派生写在接口侧，边界上根本走不通；用一列直读，
+`README` 里的"到达时间仅供参考"才有判据。
 
 - 老行为 `check_kind IS NULL`，读取侧按 `GATE` 处理（迁移不猜也不回填）。
 - `ReadinessService.check()` 的 SQL 增加 `AND (check_kind = 'GATE' OR check_kind IS NULL)`，
@@ -252,19 +357,27 @@ ALTER TABLE ${catalog}.ops.data_readiness ADD COLUMNS (
 
 ### 5.4 扫什么、写什么
 
-- 列目录：`sourceUri/*/dt=YYYY-MM-DD/`，只认严格日期格式的目录名；其它目录忽略并打一行日志
-  （不静默，避免"目录名写错就永远看不见"）。
+- 列目录：**`sourceUri/dt=YYYY-MM-DD/`，只有一层**。`sourceUri` 已经是单源根（`IngestSourceGuard.sourceUri`
+  返回的是 `data/fixtures/orders` 或 `s3a://lake/landing/orders` 这一层），`ReadinessJob` 现在就是
+  `new Path(root, "dt=" + date)`。写成 `sourceUri/*/dt=.../` 会扫到 0 个目录——上一版这里是错的。
+  多源靠 `--source` / `platform.readiness.sources.*` 切换，不靠通配符。
+- 只认严格日期格式的目录名；其它目录忽略并打一行日志（不静默，避免"目录名写错就永远看不见"）。
 - 每个目录一行：`file_count` = 非 `_` 开头的 `.parquet` 文件数；`bytes` = 这些文件的 `getLen()` 之和；
   `ready` = 目录存在且 `file_count >= platform.readiness.min-files`；`reason` 只在 `ready=false` 时写。
-- `arrived_ms`：目录下有 `_SUCCESS` 取它的 mtime，否则取目录内最新 parquet 的 mtime；
-  两者都没有（空目录）写 NULL，此时 `ready=false` 已经说明了问题。
-- `_SUCCESS` 是否存在也写进 `reason`（即使没配 `require-success-marker`）：它决定了 `arrived_ms`
-  是否可信，读侧需要这个信息才能判断"这天的到达时间能当真吗"。
+- `arrived_ms`：目录下有 `_SUCCESS` 取它的 mtime，`arrival_basis='SUCCESS_MARKER'`；
+  否则取目录内最新 parquet 的 mtime，`arrival_basis='FILE_MTIME'`；两者都没有（空目录）两者都写 NULL，
+  此时 `ready=false` 已经说明了问题。
+- `arrival_basis` **不进 `reason`**：`reason` 回答"为什么没就绪"，`arrival_basis` 回答"到达时间可不可信"，
+  两个问题会在同一个目录上同时出现（空目录 + 缺 `_SUCCESS`），塞进一个字段就必然要再解析一次文本。
 - `--scan-depth files` 时 `latest_event_time` 写 NULL 并在日志里说明：
   它在 GATE 行里的语义是"抽样读到的最新事件时间"，库存模式不读文件就没有这个事实，
   填一个当前时间会污染"迟到多久"的判断。
 - `--scan-depth sample` 时才复用现有的 schema 抽样与 `max(event_time)`，代价是每目录一次读。
 - 目录为空（0 个 parquet）也要写一行 `ready=false`：**"上游建了目录但没落文件"本身就是要看的信息**。
+- 窗口内**目录不存在**也写一行（`ready=false`，`reason=落地分区不存在`，`bytes=0`）：不写的话，
+  "上游没投"与"没扫过"在表里长得一样，页面只能把它们都显示成 `UNKNOWN`，`应到未到` 就永远不触发。
+- 每次扫描**追加 N 行**（N = `--days`，不是目录数），不删历史：库存是时间序列，读侧取"每天最新"
+  （§5.5）。某个目录后来被删掉时，新一批会写成"不存在"，读侧据此判断——而不是靠"这一批里没出现"。
 
 ### 5.5 读侧：每个日期取最新一次
 
@@ -272,13 +385,13 @@ ALTER TABLE ${catalog}.ops.data_readiness ADD COLUMNS (
 
 ```sql
 WITH ranked AS (
-  SELECT logical_date, ready, reason, file_count, bytes, arrived_ms,
+  SELECT logical_date, ready, reason, file_count, bytes, arrived_ms, arrival_basis,
          latest_event_time, checked_ms, run_id,
          row_number() OVER (PARTITION BY logical_date ORDER BY checked_ms DESC, run_id DESC) AS rn
   FROM ${catalog}.ops.data_readiness
   WHERE source = ? AND check_kind = 'INVENTORY' AND logical_date BETWEEN ? AND ?
 )
-SELECT logical_date, ready, reason, file_count, bytes, arrived_ms,
+SELECT logical_date, ready, reason, file_count, bytes, arrived_ms, arrival_basis,
        latest_event_time, checked_ms, run_id
 FROM ranked WHERE rn = 1
 ```
@@ -291,9 +404,11 @@ FROM ranked WHERE rn = 1
 - 表不存在 / 写入失败 → 保持现在的 `RetryableJobException`（退出码 3）。库存写不进去，页面只会
   显示 `UNKNOWN`，不能让作业假装成功。
 - 单个目录读失败（权限、损坏）→ 该目录写 `ready=false` + `reason`，不整体失败：一次扫描不应
-  因为一天的数据坏了就丢掉其余 364 天。
-- 量级：`源数 × 天数`，与 `data_readiness` 现有量级一致（注释里已写"很小"）。按 30 个源 × 3 年
-  ≈ 3 万行/次扫描，仍在"小表"范围；若担心膨胀，P2 再加按 `checked_ms` 的 retention。
+  因为一天的数据坏了就丢掉窗口里其余的天。
+- 量级：每次扫描写 `--days`（默认 92）行，4 次/天 → 368 行/天、约 13 万行/年。这是**小表**，但
+  "小"会变成"不清"：必须按 `checked_ms` 只保留最近 30 天（4 次/天 × 92 行 × 30 ≈ 1.1 万行，稳定）。
+  30 天而不是 7 天，是为了连续失败一周后仍能读出"最后一批是什么时候"。这条进 P1，不是 P2——
+  没有 retention 的库存表会从"事实"退化成"日志"。
 
 ## 6. 接口契约
 
@@ -319,49 +434,70 @@ FROM ranked WHERE rn = 1
   "source": "orders",
   "from": "2026-11-28",
   "to": "2026-12-11",
-  "generatedAt": "2026-12-11T05:10:00Z",
+  "generatedAt": "2026-12-11T13:10:00Z",
   "warnings": [
     {"layer": "DWD", "code": "QUERY_FAILED", "message": "读 silver_orders 失败: ..."}
   ],
   "kpi": {
     "today": {"arrivedBytes": 73400320, "arrivedFiles": 96, "coveredBizDates": 1,
               "deltaPctVsYesterday": 12.4, "deltaBasis": "BYTES"},
-    "range": {"bizDates": 14, "done": 11, "partial": 1, "missing": 1, "noData": 1,
+    "range": {"bizDates": 14, "done": 11, "partial": 1, "missing": 1, "noData": 1, "unknown": 0,
               "failedRunDays": 2, "overdue": 1},
-    "scan": {"lastScannedAt": "2026-12-11T04:00:00Z", "stale": false}
+    "running": 1,
+    "scan": {"lastScannedAt": "2026-12-11T13:00:00Z", "stale": false}
   },
   "days": [
     {
-      "date": "2026-12-07",
+      "date": "2026-12-10",
       "future": false,
       "expected": true,
-      "overdue": false,
+      "overdue": true,
       "cells": [
-        {"layer": "LANDING", "status": "OK", "files": 12, "bytes": 9175040,
-         "ready": true, "arrivedMs": 1796960400000, "arrivalBasis": "SUCCESS_MARKER",
-         "checkedAt": "2026-12-11T04:00:00Z", "stale": false},
+        {"layer": "LANDING", "status": "OK", "files": 96, "bytes": 73400320,
+         "ready": true, "arrivedMs": 1796976720000, "arrivalBasis": "SUCCESS_MARKER",
+         "checkedAt": "2026-12-11T13:00:00Z", "stale": false},
         {"layer": "ODS", "status": "OK", "ingestRows": 1200, "batches": 1,
-         "bizRows": 1180, "distinctOrders": 1170, "lastRunId": "run-...", "lastIngestMs": 0},
-        {"layer": "DWD", "status": "OK", "rows": 1170, "lastUpdatedMs": 0},
+         "bizRows": 1180, "distinctOrders": 1170, "lastRunId": "run-...", "lastIngestMs": 1796979600000},
+        {"layer": "DWD", "status": "OK", "rows": 1170, "lastUpdatedMs": 1796991960000},
         {"layer": "ADS", "status": "OK", "rows": 42, "orderCnt": 1162, "gmv": 128000.00,
-         "lastUpdatedMs": 0}
+         "lastUpdatedMs": 1796992860000}
       ],
-      "latency": {"arriveToDwdMs": 1440000, "arriveToAdsMs": 1560000},
-      "run": {"count": 2, "failed": false, "lastStatus": "SUCCEEDED", "lastFinishedMs": 0},
+      "latency": {"arriveToDwdMs": 15240000, "arriveToAdsMs": 16140000},
+      "run": {"count": 2, "failed": false, "lastStatus": "SUCCEEDED", "lastFinishedMs": 1796991960000},
       "dq": {"status": "PASS", "checks": 5, "failed": 0},
-      "reconcile": {"dupEvents": 10, "cancelled": 8, "awaitingWindow": 0, "moved": 0,
+      "reconcile": {"expected": 1170, "dupEvents": 10, "movedOut": 0, "cancelled": 8,
+                    "lateMissing": 0, "staleMissing": 0, "staleRows": 0,
                     "goldOrderCntDelta": 0, "goldGmvDelta": 0.00}
     }
   ]
 }
 ```
 
+示例里每个时间戳都指同一件事，别当成随手填的占位：`12-10` 的数据在 `12-11 08:12` 到达
+（`arrivedMs`），`09:00` 入湖（`lastIngestMs`），`12:26` 跑完 transform（`lastUpdatedMs` /
+`lastFinishedMs`，即 4h14m → `arriveToDwdMs=15240000`），`12:41` 重算完 gold（4h29m），
+`13:00` 扫描库存，`13:10` 页面生成。上一版这四个数字互相对不上（4 小时的状态条配 24 分钟的延迟），
+改稿时按这条链重算了一遍。
+
+另外两处是刻意的：`overdue: true` 与 `LANDING.status: "OK"` 并存——`12-11 08:12` 晚于
+`D+1 06:00` 的期限，这是"到晚了"而不是"没到"，`overdue` 是标记不是状态（§4.5）；
+`days` 只展开一天是为了省篇幅，实际返回 `bizDates` 条。
+
 字段语义补充：
 
 - `cells[].status` 见 §4.3；`landing.status` 的 `UNKNOWN` 表示"没扫过"，前端文案必须写成
   「未扫描」而不是「无数据」。
-- `arrivalBasis`：`SUCCESS_MARKER`（`_SUCCESS` 的 mtime，可信）/ `FILE_MTIME`（退回文件时间，可能不准）。
-  前端在 `FILE_MTIME` 时给"到达时间仅供参考"，不要让人拿它做考核。
+- `arrivalBasis`：**直读 `ops.data_readiness.arrival_basis`**（`SUCCESS_MARKER` / `FILE_MTIME` /
+  `null`），不从 `reason` 派生——就绪日的 `reason` 是空的，派不出来（§5.3）。前端在 `FILE_MTIME`
+  时给"到达时间仅供参考"，不要让人拿它做考核。
+- `kpi.range` 的五个计数是**这一天的整体状态**，不是某一层的状态，且**必须满足
+  `done + partial + missing + noData + unknown == bizDates`**：`done` = 四层全 `OK`；
+  `missing` = 任一层 `MISSING`；`partial` = 无 `MISSING` 但任一层 `PARTIAL`；`noData` = 全 `NO_DATA`；
+  `unknown` = 含 `UNKNOWN` 且不属以上。上一版的示例 27+1+1+1=30 是按 30 天窗口写的，默认窗口改 14 天后
+  就成了假数——**这类"看起来对"的算术错必须由断言守住**（§9）。
+- `kpi.running` 是**此刻在跑的作业数**（服务状态库里的 `QUEUED`/`RUNNING`），既不是"处理中的业务日"，
+  也不来自湖表——`ops.batch_runs` 只落终态（DDL 注释就是为了防止进程被 kill 后留永久 `RUNNING`）。
+  前端把它渲染成一行文字而不是一块切片，避免被读成"占比"。
 - `latency` 用**数据派生**的完成时刻算（silver/gold 的 `max(updated_at) − arrived_ms`），不用运行记录：
   一次日常 `transform` 覆盖 7 天，`batch_runs` 的 `logical_date` 只有一个，按它算延迟必然张冠李戴。
 - `kpi.today` 与 `kpi.range` **作用域不同，字段不能互相引用**：前者按"到达日期 = 今天"归集（用
@@ -371,6 +507,9 @@ FROM ranked WHERE rn = 1
 - `run` / `dq` 是信号，不是层；前端渲染成时间轴下沿的两条细条（§7.1），不参与四层阶段。
 - `dq.status`：`PASS` / `WARN`（有失败项但全是 WARN）/ `ERROR`（有 ERROR 失败项）/ `NOT_CHECKED`
   （该日没有 `logical_date=D` 的检查行）。全表口径（`logical_date IS NULL`）的检查不并入任何一天。
+- `reconcile` 的字段定义见 §4.4。三个数字要放在一起看：`expected`（最新事件在本日的订单数 `E`）、
+  `bizRows`（本日事件行数）、`dupEvents`。**`bizRows - expected` 不等于 `dupEvents`**——它同时包含
+  `movedOut`（最新事件在别日）。把这两个集合混起来是个很容易犯、又很难自己发现的错（§9 有专门用例）。
 
 ### 6.2 `GET /api/pipeline/days/{date}`
 
@@ -381,9 +520,13 @@ FROM ranked WHERE rn = 1
 - `dq[]`：该日的检查明细（`check/severity/observed/threshold/passed/detail/runId`）；
 - `bronzeBatches[]`：按 `run_id` 分组的入湖明细（`runId/rows/firstIngest/lastIngest`），
   回答"重投了几次、每次多少"；
-- `files[]`：该日落地区的文件清单（`name/bytes/modifiedMs`），单源单分区下这才是"可展开的明细"；
 - `nextAction`：一句话 + 可复制的命令文本（如 `bin/dev-batch.sh --job ingest --backfill --logical-date 2026-12-01`）。
   只给文本，**不在页面触发作业**（触发是 `BATCH` 角色 + 队列/租约的既有路径，P2 再评估按钮）。
+
+**没有 `files[]`。** 逐文件清单要服务直连落地区才能给出，那正是 §3 原则 2 要守住的边界；
+库存只存聚合（`files` / `bytes` / `arrived_ms` / `arrival_basis`），抽屉里显示这四个数 + 一条
+「文件级明细请到落地区查看」的提示。真想看文件清单，走 `spark-batch --job show` 或对象存储控制台，
+不要在服务里开第二个口子。
 
 ### 6.3 降级与错误
 
@@ -397,14 +540,34 @@ FROM ranked WHERE rn = 1
 
 ### 6.4 缓存、并发与成本
 
-- 缓存：`(source, from, to)` → 结果，TTL 30s，`ConcurrentHashMap` + 单飞刷新。页面轮询 60s，
-  代价可忽略；不用 `BatchHistoryService` 那套后台刷新 + 陈旧兜底，看板没有"作业刚结束要立刻可见"
-  的强需求，30s 内的一致性足够。
+- 缓存：key = `(source, from, to, axis)`，`ConcurrentHashMap` + 单飞刷新，TTL **120s**。
+  不用 `BatchHistoryService` 那套后台刷新 + 陈旧兜底：看板没有"作业刚结束要立刻可见"的强需求。
+- **TTL 必须大于轮询间隔**。页面 60s 轮询、TTL 30s 时每一次轮询都过期，等于每分钟必然打一轮 Trino，
+  缓存形同不存在。取 120s 后最多每两次轮询真查一次，代价与"最后更新"最多 2 分钟的滞后——监控页
+  不需要更快。
+- **不做 ETag / 304。** `GET /api/batch/runs` 能用 ETag 是因为版本号来自运行列表本身（一次查询就有）；
+  这里的"版本"就是全量结果，要先算完才能比，省不掉任何一次查询。想省只能靠缓存与轮询节奏。
+  页面隐藏（`document.visibilityState !== 'visible'`）时停轮询，这是唯一真正省钱的开关。
 - 线程：所有 Trino 调用走 `Mono.fromCallable(...).subscribeOn(blocking)`（与 `DqResultService` 一致），
   不阻塞事件循环。
-- 成本：每次 6 条查询（LANDING 库存、ODS×2、DWD、ADS、RUNS、DQ；KPI 从同一份库存结果算，不额外查）。
-  其中只有「按 `source_dt` 汇总 bronze」和「按 `dt` 汇总 silver」是全表扫描，
-  其余都能裁剪。92 天窗口下对 demo 规模无压力；真实规模下这两条是首个要优化的点（§12）。
+- 成本：**每次刷新固定 8 条查询**——
+  | # | 查询 | 是否大范围扫描 |
+  |---|---|---|
+  | 1 | LANDING 库存明细（§5.5，按 `logical_date` 收窄） | 小表 |
+  | 2 | KPI 今日到达（按 `arrived_ms`，见下） | 小表 |
+  | 3 | ODS 投递日账（`bronze_source_dt_accounting.sql`，按 `source_dt`） | bronze 全表 |
+  | 4 | ODS 业务日 + 对账（`B_biz` / `E` / `inSilverSameDay`，§6.5） | bronze 窗口 + silver join |
+  | 5 | DWD 按 `dt` 聚合 | silver 全表 |
+  | 6 | ADS 按 `dt` 聚合 | gold 裁剪 |
+  | 7 | RUNS（按 `logical_date` 收窄） | 小表 |
+  | 8 | DQ（按 `logical_date` 收窄） | 小表 |
+
+  三条大范围扫描（3、4、5）是 92 天窗口下唯三会随数据量线性增长的地方，也是 `§10` P2 要消掉的对象
+  （bronze 日汇总 / silver 加 `dt` 分区）。其余五条随窗口天数增长，不随数据量增长。
+- **KPI 今日到达必须是独立的一条查询，不能从窗口结果里算。** 窗口按业务日 `[from, to]` 裁剪，而
+  "今天到了多少"按 `arrived_ms` 归集——查历史区间（比如上个月）时，今天到的那一批根本不在结果里，
+  从窗口里算是算不出来的（会得到 0 而不是真实值）。这正是 §6.1 强调"两个作用域不许互相引用"的
+  实现侧后果，上一版把它写成"从同一份库存结果算，不额外查"是错的。
 
 ### 6.5 SQL 口径草案
 
@@ -427,19 +590,50 @@ SELECT source_dt, count(*) AS ingest_rows, count(DISTINCT run_id) AS batches,
        max(ingest_time) AS last_ingest, max_by(run_id, ingest_time) AS last_run_id
 FROM %s WHERE source_dt BETWEEN ? AND ? GROUP BY source_dt;
 
--- ODS-2：业务日口径（event_time 半开区间，可裁剪）
-SELECT CAST(event_time AS DATE) AS dt, count(*) AS biz_rows,
-       count(DISTINCT order_id) AS distinct_orders
-FROM %s
-WHERE event_time >= CAST(? AS TIMESTAMP) AND event_time < CAST(? AS TIMESTAMP)
-GROUP BY 1;
+-- ODS-2：业务日 + 对账（一次查询给出 bizRows / expected / inSilverSameDay / lateMissing / staleMissing）
+-- 排序键必须与 bronze_to_silver.sql 逐字一致，否则对账数和 silver 永远差几行
+WITH ev AS (
+  SELECT order_id, event_time, ingest_time, CAST(event_time AS DATE) AS dt
+  FROM %s
+  WHERE event_time >= CAST(? AS TIMESTAMP) AND event_time < CAST(? AS TIMESTAMP)   -- 右边界 = to + 1 天
+),
+ranked AS (
+  SELECT order_id, dt, ingest_time,
+         row_number() OVER (PARTITION BY order_id ORDER BY event_time DESC, ingest_time DESC) AS rn
+  FROM ev
+),
+latest AS (SELECT order_id, dt, ingest_time FROM ranked WHERE rn = 1),
+biz  AS (SELECT dt, count(*) AS biz_rows, count(DISTINCT order_id) AS distinct_orders FROM ev GROUP BY dt),
+joined AS (
+  SELECT l.dt, l.order_id, l.ingest_time, t.last_processed, s.order_id AS silver_order
+  FROM latest l
+  LEFT JOIN %s s ON s.order_id = l.order_id AND s.dt = l.dt
+  LEFT JOIN (SELECT dt, max(updated_at) AS last_processed FROM %s
+             WHERE dt BETWEEN ? AND ? GROUP BY dt) t ON t.dt = l.dt
+)
+SELECT b.dt, b.biz_rows, b.distinct_orders,
+       count(j.order_id) AS expected,
+       count(j.silver_order) AS in_silver_same_day,
+       sum(CASE WHEN j.silver_order IS NULL
+                 AND (j.last_processed IS NULL OR j.ingest_time > j.last_processed)
+                THEN 1 ELSE 0 END) AS late_missing,
+       sum(CASE WHEN j.silver_order IS NULL
+                 AND j.last_processed IS NOT NULL AND j.ingest_time <= j.last_processed
+                THEN 1 ELSE 0 END) AS stale_missing
+FROM biz b LEFT JOIN joined j ON j.dt = b.dt
+GROUP BY 1, 2, 3;
 
--- KPI 今日到达：按到达时刻归集，**不按 dt**（§4.1 的作用域区分）
--- ranked_stock 就是 §5.5 的那个「每个日期最新一行」的 CTE，KPI 在服务里从同一份结果算，不额外查一次
+-- KPI 今日到达：按到达时刻归集，**不收窄 logical_date**——今天到的可能是历史业务日
+-- 这也是它不能从窗口结果里算的原因（§6.4）
+WITH latest AS (
+  SELECT logical_date, bytes, file_count, arrived_ms,
+         row_number() OVER (PARTITION BY logical_date ORDER BY checked_ms DESC, run_id DESC) AS rn
+  FROM ${catalog}.${ops}.data_readiness
+  WHERE source = ? AND check_kind = 'INVENTORY'
+)
 SELECT coalesce(sum(bytes), 0) AS arrived_bytes, coalesce(sum(file_count), 0) AS arrived_files,
        count(DISTINCT logical_date) AS covered_biz_dates
-FROM ranked_stock
-WHERE arrived_ms >= ? AND arrived_ms < ?;
+FROM latest WHERE rn = 1 AND arrived_ms >= ? AND arrived_ms < ?;
 
 -- RUN / DQ：一次取区间，服务侧按 (date, job) 聚合
 SELECT logical_date, run_id, job, status, exit_code, failure_class, started_ms, finished_ms
@@ -450,6 +644,10 @@ FROM %s WHERE logical_date BETWEEN ? AND ? ORDER BY checked_ms;
 
 `dq_results.check` 是 SQL 关键字：Spark 侧写反引号、Trino 侧必须双引号（DDL 注释里已有约定，
 `DqResultService` 也是这么写的），不要在这里退化成不加引号。
+
+`arrivedBytes` 的准确含义是「**今天到达的那些业务日目录的当前大小之和**」，不是"今天新增的字节"：
+上游往已存在的目录追加文件时，这个数字会跟着最新一次扫描变大，但不会重复计数。要在页面上把这句
+写成 tooltip，否则有人拿它和存储的账单对不上就会来问（§12 风险 7）。
 
 ## 7. 页面
 
@@ -466,17 +664,18 @@ FROM %s WHERE logical_date BETWEEN ? AND ? ORDER BY checked_ms;
 ### 7.1 布局
 
 ```
-┌ 状态条： 数据日期 12-10 · 08:12 到达 70MB/96 文件 · 已处理 ✓ 12:26 · 库存 13:00 · 最后更新 13:05 [刷新]
+┌ 状态条： 数据日期 12-10 · 08:12 到达 70MB/96 文件 · 已处理 ✓ 12:26（4h14m） · 库存扫描 13:00 · 最后更新 13:10 [刷新]
 ├ KPI ────────────────────────────────────────────────────────────────────────
-│ 今日到达 70MB  ↑12%（按字节） │ 覆盖业务日 1 │ 未完成 3（处理中1/失败1/未开始1） │ 应到未到 1 ●
+│ 今日到达 70MB ↑12%（按字节） │ 覆盖业务日 1 │ 有缺口 2（断链1/残差1/未扫描0） │ 应到未到 1 ●
 ├ 左：一条时间轴（默认近 14 个业务日，可切 7/14/30/92）──────┬ 右：状态面板 ──────
-│  到达量   ▁ ▂ ▃ ▅ ▇ ▅ ▃ ▂                              │ 已处理 27   90%    │
-│  LANDING  ■ ■ ■ ■ ■ □ ■ ■                              │ 处理中  1    3%    │
-│  ODS      ■ ■ ■ ■ ■ □ ■ ■                              │ 未开始  1    3%    │
-│  DWD      ■ ■ ■ ■ ■ □ ■ ■                              │ 失败    1    3%    │
-│  ADS      ■ ■ ■ ■ ■ □ ■ ■                              │ ─ 失败明细 ─────── │
-│  RUN      · ✓ · ✓ · ✗ · ✓                              │ run-x transform    │
-│  DQ       · · · · · · ✓ ·                              │ 点击 → 表格筛选     │
+│  到达量   ▁ ▂ ▃ ▅ ▇ ▅ ▃ ▂                              │ 完成   11   79%    │
+│  LANDING  ■ ■ ■ ■ ■ □ ■ ■                              │ 有缺口  2   14%    │
+│  ODS      ■ ■ ■ ■ ■ □ ■ ■                              │ 无数据  1    7%    │
+│  DWD      ■ ■ ■ ■ ■ □ ■ ■                              │ 未扫描  0    0%    │
+│  ADS      ■ ■ ■ ■ ■ □ ■ ■                              │ ─ 运行中 1 ─────── │
+│  RUN      · ✓ · ✓ · ✗ · ✓                              │ transform 12:00 起 │
+│  DQ       · · · · · · ✓ ·                              │ ─ 失败明细 ─────── │
+│                                                         │ run-x transform    │
 ├ 明细表（一行一个业务日，可排序/筛选；行点击 → 抽屉）──────────────────────────
 │ 数据日期 │ 到达时间 │ 到达量 │ 文件/批次 │ 状态 │ 完成时间 │ 耗时 │ 操作        │
 └──────────────────────────────────────────────────────────────────────────────
@@ -484,8 +683,11 @@ FROM %s WHERE logical_date BETWEEN ? AND ? ORDER BY checked_ms;
 
 与你给的方案的差异，逐条说明理由：
 
-1. **「漏斗」改成堆叠条。** 未处理 / 处理中 / 已处理 / 失败是**互斥状态**，不是层层收窄的阶段，
-   画成漏斗会暗示"失败是处理中的子集"，读者会去算一个不存在的转化率。堆叠条 + 百分比足够。
+1. **「漏斗」改成堆叠条，而且切分口径换成"日级状态"。** 未处理 / 处理中 / 已处理 / 失败看着像阶段，
+   其实是三种不同的东西混在一起：前两个是"某天整体走没走完"，"失败"是运行记录上的角标，
+   "处理中"在湖表里根本不存在（`batch_runs` 只落终态）。所以面板按 `done/partial/missing/noData/unknown`
+   切分（与 `kpi.range` 同一套数字，加起来必须等于业务日数），"运行中"单独一行、标明来自服务状态库。
+   画成漏斗会暗示"失败是处理中的子集"，读者会去算一个不存在的转化率。
 2. **左侧不是"柱状图 + 独立图表"，是一条共享 x 轴的时间轴。** 单源、一天一个 `dt` 分区时，
    柱状图和明细表是同一份窗口内的数字；再画一张独立图等于给同一批数据配两处口径。
    把"到达量"做成时间轴顶部的一排细柱、阶段格放在下面，同一个 x 轴，读法只有一条。
@@ -504,7 +706,7 @@ FROM %s WHERE logical_date BETWEEN ? AND ? ORDER BY checked_ms;
 | 列 | 来源 | 说明 |
 |---|---|---|
 | 数据日期 | `dt` | 主键；`source_dt` 作为副标题（对不齐时标黄） |
-| 到达时间 | `LANDING.arrivedMs` | `_SUCCESS` 的 mtime；`arrivalBasis=FILE_MTIME` 时标"参考" |
+| 到达时间 | `LANDING.arrivedMs` + `arrivalBasis`（都直读列） | `_SUCCESS` 的 mtime；`FILE_MTIME` 时标"参考"（§5.3） |
 | 到达量 | `LANDING.bytes` / `files` | **不是行数**。行数只有入湖后才有，那是 `ingestRows`，重投会翻倍 |
 | ~~分区数~~ → **文件/批次** | `files` / `batches` | 单源单分区下"分区数"恒为 1，没有信息量；批次数才有（>1 = 重投过） |
 | 状态 | `cells` 归约 | 取"最靠后的非 OK 层"，并显示该层名（如 `ADS 有残差`） |
@@ -512,8 +714,9 @@ FROM %s WHERE logical_date BETWEEN ? AND ? ORDER BY checked_ms;
 | 耗时 | `完成时间 − 到达时间` | 端到端延迟，不是作业耗时；作业耗时在抽屉里按 run 给 |
 | 操作 | — | 查看详情 / 复制回填命令 / 跳日志；**不在此处触发作业** |
 
-「可展开看分区级明细」→ 单源单分区下展开的是**文件清单 + 该日 run + DQ 明细**，
-不是分区列表。文件名、字节、行数（若 `--scan-depth sample` 采过）就够定位问题了。
+「可展开看分区级明细」→ 单源单分区下展开的是**该日 run + DQ 明细 + 入湖批次**，
+不是分区列表，也不是文件清单（文件清单要服务直连落地区，见 §6.2）。`files` / `bytes` / 到达依据
+这四个数就够定位"上游投少了"还是"我们没处理"。
 
 ### 7.3 配色（dark 主题）
 
@@ -549,8 +752,9 @@ P2 再按角色给默认视图。订阅通知（邮件/IM）不在本期范围�
   链接可分享、刷新不丢状态、下钻可回退。
 - **联动**：点 KPI「未完成」→ 表格 `status!=OK`；点时间轴某格 → 抽屉 `date=D`；点失败明细 →
   表格 `status=FAILED`；所有联动只维护一份筛选状态（URL），组件不各自持有。
-- **刷新**：默认 60s 轮询 + 手动刷新，顶部显示「最后更新 hh:mm」与「库存扫描于 hh:mm」。
-  两者要分开显示——数据是新的不代表上游扫描是新的。
+- **刷新**：60s 轮询 + 手动刷新（服务端 TTL 120s，比轮询长一倍，见 §6.4），顶部显示「最后更新 hh:mm」
+  与「库存扫描于 hh:mm」。两者要分开显示——数据是新的不代表上游扫描是新的。页面切到后台
+  （`visibilityState !== 'visible'`）时停轮询。
 - **告警入口**：顶部红条由 `kpi.range.overdue` 计算（含日期列表），**不做告警历史**：
   系统里没有告警存储，历史记录要靠审计/日志另做，页面只回答"现在有没有"。
 - **空态**：`warnings` 非空时在顶部显式列出（哪一层没读到），不要只在 console 里。
@@ -564,7 +768,8 @@ P2 再按角色给默认视图。订阅通知（邮件/IM）不在本期范围�
 | `.../pipeline/model/PipelineDayView.java` | 单日详情 |
 | `.../pipeline/model/PipelineStatus.java` | 状态枚举 + 判定（纯函数，单测主战场） |
 | `.../controller/PipelineController.java` | 两个 GET，参数校验，`Mono.fromCallable` 包 blocking |
-| `platform-common/.../sql/migrate/V10__ops_readiness_add_scan_columns.sql` | §5.3（`check_kind` / `bytes` / `arrived_ms`） |
+| `platform-common/.../sql/migrate/V10__ops_readiness_add_scan_columns.sql` | §5.3（`check_kind` / `bytes` / `arrived_ms` / `arrival_basis`） |
+| `spark-batch/.../job/ReadinessScanJob.java` | INVENTORY 模式：扫窗口内每天、写库存行；复用 `ReadinessJob` 的来源校验与写表代码 |
 | `lake-ui/src/views/PipelineView.vue` | 状态条 + KPI + 时间轴 + 明细表 + 抽屉 |
 | `lake-ui/src/api.js` | `pipelineCalendar()` / `pipelineDay()` |
 | `lake-ui/src/router.js` + `AppShell.vue` NAV | 新路由「到达与处理」 |
@@ -574,13 +779,22 @@ P2 再按角色给默认视图。订阅通知（邮件/IM）不在本期范围�
 1. `Migrations` 增加 `addReadinessScanColumns`；`InitJob` / `EvolveJob` 的补列路径带上前提判断
    （列已存在则跳过），与 V9 同模式。
 2. `ReadinessService.check()` 的 SQL 加 `GATE` 过滤 + 单测（§5.3）。
-3. `ReadinessJob` 增加 `--scan-all` / `--scan-depth` 分支；`LakeJobs` 里该作业的运行语义/文案若按
-   "单日闸门"描述，需补一句扫描模式说明（`LakeJobs` 是页面文案的单一事实源）。
-4. `ApiAuthWebFilter.requiredRoles`：`/api/pipeline` 归入 `QUERY`（与 `/api/governance` 同级）。
+3. `LakeJobs` 新增 `READINESS_SCAN`（进 `NAMES` / `METAS`，`RunSemantics.AUDIT_WRITE`，**不进**
+   `ORDERS_PIPELINE_JOBS`——不写业务表就不该抢管道租约；同时它必须进 `NAMES`，否则
+   `allowed-jobs` 白名单与页面卡片都看不到它，等于没有触发入口）；`BatchApp.register(new ReadinessScanJob())`。
+   `readiness` 的原文案若按"单日闸门"描述，补一句说明两个作业的分工（`LakeJobs` 是页面文案的单一事实源）。
+   **`BatchJobService.withIngestSource` 的 `needsSource` 必须加上 `READINESS_SCAN`**：这个方法目前只给
+   `ingest` / `all` / `readiness` 补 `--ingest-source`，漏了它，服务提交的扫描会读
+   `platform.ingest.source` 而不是 `lake.batch.ingest-source`，库存写到另一个 source 名下，
+   页面按 `orders` 查永远是 `UNKNOWN`——这正是该方法注释里警告过的坑。
+4. `ApiAuthWebFilter.requiredRoles`：`/api/pipeline` 归入 `QUERY`（与 `/api/governance` 同级）；
+   `readiness-scan` 的提交走既有 `/api/batch/{job}`，自动继承 `BATCH` 角色，不需要新规则。
 5. 新配置项进 `conf/platform.properties` 与 `LakeProperties`：
    `platform.pipeline.arrival-deadline-hour`（默认 `6`，UTC；`-1` = 不判到期，§4.5）、
-   `lake.pipeline.cache-seconds`（默认 `30`）。
+   `platform.pipeline.reconcile-grace-days`（默认 `2`，§4.4）、
+   `lake.pipeline.cache-seconds`（默认 `120`，必须大于前端轮询间隔，§6.4）。
    固定值不进代码常量——期限是业务约定，必须能在部署侧改（§13.1）。
+   `--days` 默认 `92` 与接口跨度的硬上限是同一个数，**写成常量并加断言**，别做成第三个配置项。
 6. `docs/ARCHITECTURE.md` §2 与 `AGENTS.md` 目录树补 `pipeline/` 包与文档链接。
 
 ## 9. 测试与验收
@@ -589,10 +803,16 @@ P2 再按角色给默认视图。订阅通知（邮件/IM）不在本期范围�
 
 - `PipelineStatusTest`：§4.3 的优先级逐条覆盖，特别是
   「LANDING 无库存行 → UNKNOWN 而不是 NO_DATA」与「库存行更新但闸门结论不变」；
-- 对账拆分：构造 `B_biz/B_ord/S/S_cancel/G_cnt` 的用例，断言 `dupEvents/cancelled/awaitingWindow/moved`
-  四类分解与恒等式 1、2 的残差；
+- 对账拆分：构造 `B_biz / O / E / inSilverSameDay / S / S_cancel / G_cnt` 的用例，断言
+  `dupEvents / movedOut / lateMissing / staleMissing / staleRows` 五个派生量与恒等式 1、2 的残差；
+  特别要有两条用例：一条证明 **`B_biz = S - staleRows + missing + movedOut + dupEvents` 恒成立**
+  （它是定义式，不该被当校验），另一条证明 **`O` 与 `E` 混用会算错**（取一个"事件在这天、最新在次日"
+  的订单，`dupEvents` 必须仍为 0）；
 - KPI 作用域：同一份数据分别按 `arrived_ms` 与 `dt` 归集，断言今日/区间两个数字**不相等也不互相引用**
   （例如今天到的批次里含 2 个业务日：`today.coveredBizDates=2`，而 `range.bizDates` 不因此变化）；
+  再补一条：查询**历史区间**时 `kpi.today` 仍能返回今天到达的真实值（证伪"从窗口结果算"的实现）；
+- 计数闭合：`done + partial + missing + noData + unknown == bizDates`，且 `days.length == bizDates`
+  （示例里 27+1+1+1=30 与 14 天窗口矛盾的错，靠这条断言挡住）；
 - 到期判定：`D+1 06:00 UTC` 前不判 `overdue`、之后判、库存过期时不判、`arrival-deadline-hour=-1`
   时恒不判（§4.5 四条边界）；
 - 窗口缺省：不传 `from`/`to` 时返回 14 个业务日（`from = to - 13`），且 `kpi.range.bizDates = days.length`；
@@ -600,33 +820,43 @@ P2 再按角色给默认视图。订阅通知（邮件/IM）不在本期范围�
 
 **集成（spark-batch）**
 
-- 复用 `IcebergLocalRoundTripTest` 的夹具：写入两天数据、重投一天、制造一条迟到事件，
-  然后断言 `--scan-all` 写入的库存行数 = 目录数、`bytes>0`、`arrived_ms` 非空、重投那天的 `batches = 2`；
+- 复用 `IcebergLocalRoundTripTest` 的夹具：写入两天数据、重投一天、制造一条迟到事件，然后断言
+  `readiness-scan` 写入的行数 = `--days`（**不是目录数**——缺目录的那些天也要有行，否则
+  `NO_DATA` 与 `UNKNOWN` 分不开）、`bytes>0`、`arrived_ms` 非空、`arrival_basis` 与有无 `_SUCCESS`
+  一致、重投那天的 `batches = 2`；
 - 同一个目录放一个晚于 parquet 的 `_SUCCESS`，断言 `arrived_ms` 取的是 `_SUCCESS` 的 mtime 而不是文件 mtime；
+- 触发路径：`LakeJobs.NAMES` 含 `readiness-scan`、`METAS` 有对应文案、`lockKeyOf("readiness-scan") == null`、
+  `BatchJobService.withIngestSource("… --job readiness-scan", "readiness-scan", "data/fixtures/orders")`
+  返回的命令**带 `--ingest-source`**——这四条任一缺失，P0 做完也没有调用方或扫错目录（§5.2.1 / §8.3）；
 - `ReadinessService` 的兼容测试可在 `lake-service` 用假 `QueryResult` 直接喂两行（GATE 旧、INVENTORY 新），
   断言仍返回 GATE 的结论。
 
 **手工验收清单**
 
-1. 落地区删掉中间某天 → 该天 LANDING `NO_DATA`、下游 `NO_DATA`，不出现红格；
+1. 落地区删掉中间某天 → 下一次 `readiness-scan` 给那天写 `files=0` 的行，该天 LANDING `NO_DATA`、
+   下游 `NO_DATA`，不出现红格（除了到了期限后的 `overdue` 红点）；
 2. 有目录但 bronze 没入 → LANDING `OK`、ODS `MISSING`，抽屉给出 `ingest --backfill` 命令；
 3. 同一夹具重投两次 → ODS 格 `batches=2`，行数翻倍但颜色、`bytes`、环比都不变；
-4. 制造一条 `event_time` 早于窗口的迟到数据 → DWD 黄格 + `awaitingWindow>0`；
+4. 制造一条 `ingest_time` 晚于 `T(D)` 的事件 → `lateMissing>0`，宽限期内只灰不黄；把
+   `reconcile-grace-days` 配成 `0` 再跑 → 变黄并给回填命令；
 5. 跑一次失败的回填 → 该日 run 红点，但已有数据的状态不被改写；
 6. 停掉 Trino → 页面 503，不是"全绿"；
 7. `ops.data_readiness` 清空 → LANDING 全 `UNKNOWN`（文案"未扫描"），ODS 仍可判定；
 8. 把系统时间调到 `D+1 06:00` 之后、`D` 的目录不存在 → 顶部红条 + 该日 LANDING 红点；
-9. 只看 `arrivalBasis=FILE_MTIME` 的日期 → 到达时间旁有"参考"标记，不参与 SLA 结论。
+9. 只看 `arrivalBasis=FILE_MTIME` 的日期 → 到达时间旁有"参考"标记，不参与 SLA 结论；
+10. `POST /api/batch/readiness-scan`（operator 账号）→ 202 + 一条运行记录；再用 `queries` 账号提交
+    → 403，证明权限沿用既有映射而不是新开的口子。
 
 ## 10. 分期
 
 | 期 | 内容 | 完成标志 |
 |---|---|---|
-| **P0** | `V10`（`check_kind`/`bytes`/`arrived_ms`）+ `ReadinessJob --scan-all` + `GET /api/pipeline/calendar`（含 `kpi`） | 用 curl 能拿到正确的 `date × layer` 矩阵与四个 KPI，口径单测全绿 |
+| **P0** | `V10`（`check_kind`/`bytes`/`arrived_ms`/`arrival_basis`）+ `readiness-scan` 作业（含 `LakeJobs`/`BatchApp` 注册）+ `GET /api/pipeline/calendar`（含 `kpi`） | 用 curl 能拿到正确的 `date × layer` 矩阵与 KPI，`POST /api/batch/readiness-scan` 能真正产出库存行，口径单测全绿 |
 | **P0** | `PipelineView.vue`：状态条 + KPI + 时间轴 + 明细表 + 抽屉 | 第一眼能答"今天到没到、覆盖几天、还有多少没处理、有没有该到没到" |
-| **P1** | `--days 7` 改为读水位线（`max(source_dt)`）；`nextAction` 命令文案；`arrivalBasis` 进入湖契约 | 窗口从"猜"变成"定义"，到达时间可信 |
+| **P1** | `--days 7` 改为读水位线（`max(source_dt)`）；`nextAction` 命令文案 | 窗口从"猜"变成"定义" |
 | **P1** | `dq_results` 的逐日覆盖：日常 quality 顺便给 `--days` 窗口内每天都写一条 | 历史日的 DQ 不再是空白 |
-| **P2** | 月历视图（`view=calendar`）与角色默认视图；bronze 增加 `source_dt` 分区或日汇总；库存 retention | 业务可用、92 天窗口成本可控 |
+| **P1** | `data_readiness` 的 retention：按 `checked_ms` 只留最近 30 天（§5.6） | 库存表不退化成年积月累的日志 |
+| **P2** | 月历视图（`view=calendar`）与角色默认视图；bronze 增加 `source_dt` 分区或日汇总；silver 加 `dt` 分区 | 业务可用、92 天窗口成本可控 |
 
 P1 第一条依赖本设计的口径：水位线本身就是"上游最新一天"，与页面读的是同一个事实。
 
@@ -645,27 +875,35 @@ P1 第一条依赖本设计的口径：水位线本身就是"上游最新一天"
 
 ## 12. 风险与已知限制
 
-1. **全表扫描**：`GROUP BY source_dt`（bronze）与 `GROUP BY dt`（silver）都不裁剪。demo 规模无感，
-   真实规模下是最先撞墙的地方；缓解是 30s 缓存 + 限制跨度，根治要动存储（§10 P2）。
-2. **库存延迟**：`--scan-all` 不跑，LANDING 行就是 `UNKNOWN`。这是刻意的取舍，页面必须把"未扫描"
-   写得足够显眼，否则会被读成"上游没数据"。
+1. **三条大范围扫描**：`GROUP BY source_dt`（bronze）、对账里的 bronze 窗口 join silver、`GROUP BY dt`
+   （silver）都不裁剪。demo 规模无感，真实规模下是最先撞墙的地方；缓解是 120s 缓存 + 限制跨度，
+   根治要动存储（§10 P2）。
+2. **库存延迟**：`readiness-scan` 不跑，LANDING 行就是 `UNKNOWN`。这是刻意的取舍，页面必须把"未扫描"
+   写得足够显眼，否则会被读成"上游没数据"。**扫描频率 = 数据新鲜度**（建议 4 次/天，§5.2.1）。
 3. **`arrived_ms` 依赖上游写 `_SUCCESS`**：本地拷文件时 mtime 是生成时间，可能与投递时刻无关。
    `arrivalBasis=FILE_MTIME` 时页面必须标"参考"，且**不参与 SLA/overdue 结论**（§4.5 只认库存新鲜度，
    但真实投递延迟的判定要等 P1 把 `_SUCCESS` 写进入湖契约）。
 4. **到期规则没有工作日历**：`D+1 06:00` 对每天都一样，周末/节假日照判。真实业务要按排期表，
    那是排期系统的事；在页面里硬编码节假日，会把"配置错误"伪装成"数据问题"。
-5. **`data_readiness` 膨胀**：每次扫描追加 N 行。量级小，但没有 retention；P2 补按 `checked_ms` 的
-   清理（并注意别把 GATE 行一起删了）。
+5. **`data_readiness` 膨胀**：每次扫描追加 `--days` 行，4 次/天 ≈ 368 行/天、13 万行/年。
+   量级不大，但没有 retention 就会从"事实"退化成"日志"；P1 补按 `checked_ms` 保留 30 天
+   （注意别把 GATE 行一起删了——`check_kind` 让这条清理可以写得精确）。
 6. **跨作业 `run_id` 不能对齐**：回填的 `run_id` 是按作业编的（`lake-backfill-<job>-<date>`），
    `ingest` 与 `transform` 拿不到同一个批次 ID（`G02_BACKFILL_DESIGN.md` §4.1 已记录）。
    所以页面只能按 `logical_date` 关联运行，不能按 `run_id` 串成 DAG；抽屉里要把这一点写成说明，
    免得有人拿 `run_id` 去 join 然后发现对不上。
-7. **「处理中」来自状态库，不在湖表**：状态库重启或作业被 kill 后，这一格会回到"未处理"。
+7. **`arrivedBytes` 是"目录当前大小"，不是"新增字节"**：上游往同一目录追加文件时它跟着变大，
+   但不会累计重复计数。与存储账单对不上是正常的（账单含副本、快照、旧版本文件），
+   tooltip 里必须写清，否则会被当成计量口径。
+8. **「运行中」来自状态库，不在湖表**：状态库重启或作业被 kill 后，这个数字会回到 0。
    这不是数据错误，但会让人以为作业从没跑过——抽屉里要能同时看到 `batch_runs` 的历史。
-8. **`source_dt IS NULL` 的历史行**：迁移前无法归属的数据单独一行，`ingestRows` 里不含它们；
+9. **`source_dt IS NULL` 的历史行**：迁移前无法归属的数据单独一行，`ingestRows` 里不含它们；
    抽屉里单列"未归属 N 行"，不并进任何一天。
-9. **DST / 时区**：全部按 UTC（`platform.spark.timezone` 默认 UTC）。改时区等于改契约，必须同步
-   本文与 `ARCHITECTURE.md`（与 G02 §3.1 同一约定）。
+10. **DST / 时区**：全部按 UTC（`platform.spark.timezone` 默认 UTC）。改时区等于改契约，必须同步
+    本文与 `ARCHITECTURE.md`（与 G02 §3.1 同一约定）。
+11. **对账窗口右边界**：`to + 1` 天的缓冲区只能挡住"次日事件已到"的情况；如果上游的事件时间
+    乱序超过一天（旧事件补投），最后两天的 `staleMissing` 会有噪声。这是事件时间本身的性质，
+    不是查询能修的；页面文案不要把它说成"漏处理"，只说"待核对"。
 
 ## 13. 决策记录
 
@@ -675,8 +913,17 @@ P1 第一条依赖本设计的口径：水位线本身就是"上游最新一天"
 |---|---|---|---|
 | 1 | 时间轴主轴 | **业务日 `dt`**。`ARRIVAL_DATE` 只作为可切换视图，柱子按 `arrived_ms` 归集、阶段行仍按 `dt`（§4.1）；默认值固定在 `BIZ_DATE` | 接口 `axis` 参数、KPI 归集口径、前端 x 轴 |
 | 2 | 页面位置 | **独立页**「数据到达与处理监控」（`/pipeline`），不并进「数据治理」当 tab | 路由 + `AppShell` NAV、`/api/pipeline` 权限归属 |
-| 3 | 默认窗口 | **14 个业务日**（`from = to - 13`），快捷档 7 / 14 / 30，硬上限 92 天 | §6.1 参数缺省、前端快捷项 |
-| 4 | 库存列 | **`check_kind` + `bytes` + `arrived_ms` 一次加进 `V10`**，不拆成 P1 | §5.3 DDL、`ReadinessJob --scan-all`、KPI 的 MB 与到达时间 |
+| 3 | 默认窗口 | **14 个业务日**（`from = to - 13`），快捷档 7 / 14 / 30，硬上限 92 天 | §6.1 参数缺省、前端快捷项、`--days` 默认值 |
+| 4 | 库存列 | **`check_kind` + `bytes` + `arrived_ms` + `arrival_basis` 一次加进 `V10`**，不拆成 P1 | §5.3 DDL、`readiness-scan`、KPI 的 MB 与到达时间 |
+
+同日评审还推翻了上一版的三个实现选择（不是偏好问题，是原样写下去会做错）：
+
+| # | 原写法 | 改成 | 理由 |
+|---|---|---|---|
+| 5 | `ReadinessJob --scan-all` | **新作业名 `readiness-scan`** | 提交链路没有 argv 通道，`--scan-all` 在标准部署里没有调用方（§5.2.1） |
+| 6 | `arrivalBasis` 从 `reason` 派生 | **`arrival_basis` 列直读** | 就绪日 `reason` 为空，派不出来（§5.3） |
+| 7 | 对账的"恒等式 3 + `awaitingWindow` 按 `--days` 窗口判定" | **区分 `O`（有事件）与 `E`（最新事件在本日），以 `T(D)=silver.max(updated_at)` 为事实拆出 `movedOut`/`lateMissing`/`staleMissing`/`staleRows`** | "窗口"是运行时参数，不是数据事实；`B_biz - E` 会把"搬日"误算成"重复事件"（§4.4） |
+| 8 | 只列存在的目录 | **窗口内每天都写一行** | 否则"上游没投"与"没扫过"都是 `UNKNOWN`，`overdue` 永不触发（§4.3） |
 
 决定 1 的取舍值得留一句：切换视图是为了回答"今天到的那一批覆盖了哪几个业务日"，**不是**
 把主轴换成投递日——迟到数据在投递日轴上仍然是"投在 D 日"、在业务日轴上才是"属于 D-1"，
@@ -689,5 +936,8 @@ P1 第一条依赖本设计的口径：水位线本身就是"上游最新一天"
   不阻塞开发的原因：它是**配置项**，先按 6 上线、页面按配置渲染；改成 8 或 10 只动
   `conf/platform.properties`，不动代码、不动接口形状。若业务没有明确期限，宁可先把
   `overdue` 的红点关掉（配 `arrival-deadline-hour=-1` 表示不限），也不要拿一个猜的时限去告警。
+- **迟到宽限期 `reconcile-grace-days`（默认 2，即 D+3）**：这是技术默认值（次日到、次日跑本来就有一天
+  错位，多给一天容错）。如果业务对"迟到多久算异常"有明确口径，以业务为准，改配置即可。
+  它只影响 `lateMissing` 由灰转黄的时机，不影响任何格子状态。
 
 §10 的 P0 清单不依赖 13.1，可直接开工。
