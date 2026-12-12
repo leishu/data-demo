@@ -72,15 +72,15 @@ class PipelineCalendarServiceTest {
         assertEquals(1162L, ads.orderCnt());
         assertEquals(new BigDecimal("128000.00"), ads.gmv());
 
-        assertEquals(1170L, day.reconciliation().expected());
-        assertEquals(10L, day.reconciliation().dupEvents());
-        assertEquals(0L, day.reconciliation().movedOut());
-        assertEquals(8L, day.reconciliation().cancelled());
-        assertEquals(0L, day.reconciliation().staleMissing());
-        assertEquals(0L, day.reconciliation().lateMissing());
-        assertEquals(0L, day.reconciliation().staleRows());
-        assertEquals(0L, day.reconciliation().goldOrderCntDelta());
-        assertEquals(0, day.reconciliation().goldGmvDelta().compareTo(BigDecimal.ZERO));
+        assertEquals(1170L, day.reconcile().expected());
+        assertEquals(10L, day.reconcile().dupEvents());
+        assertEquals(0L, day.reconcile().movedOut());
+        assertEquals(8L, day.reconcile().cancelled());
+        assertEquals(0L, day.reconcile().staleMissing());
+        assertEquals(0L, day.reconcile().lateMissing());
+        assertEquals(0L, day.reconcile().staleRows());
+        assertEquals(0L, day.reconcile().goldOrderCntDelta());
+        assertEquals(0, day.reconcile().goldGmvDelta().compareTo(BigDecimal.ZERO));
         assertTrue(day.run().failed());
         assertEquals(1, view.kpi().range().failedRunDays());
         assertEquals("ERROR", day.dq().status());
@@ -158,8 +158,8 @@ class PipelineCalendarServiceTest {
         queryFake.respond(5, result(List.of(Arrays.asList(DAY, "42", "1162", "128000.02", "1"))));
         DayView day = service(queryFake, new LakeProperties(), NOW, 0, 0)
                 .calendar(DAY, DAY, "orders", null).days().getFirst();
-        assertEquals(0, day.reconciliation().goldOrderCntDelta());
-        assertEquals(0, day.reconciliation().goldGmvDelta().compareTo(new BigDecimal("0.02")));
+        assertEquals(0, day.reconcile().goldOrderCntDelta());
+        assertEquals(0, day.reconcile().goldGmvDelta().compareTo(new BigDecimal("0.02")));
         assertEquals(PipelineStatus.PARTIAL, day.cells().get(3).status());
     }
 
@@ -190,14 +190,14 @@ class PipelineCalendarServiceTest {
         PipelineCalendarService service = service(queryFake, new LakeProperties(), NOW, 0, 0);
 
         DayView day = service.calendar(DAY, DAY, "orders", null).days().getFirst();
-        assertEquals(0, day.reconciliation().dupEvents(), "有事件但最新在次日不是 dupEvents");
-        assertEquals(1, day.reconciliation().movedOut());
-        assertEquals(1, day.reconciliation().lateMissing());
-        assertEquals(1, day.reconciliation().staleMissing());
-        assertEquals(1, day.reconciliation().staleRows());
-        assertEquals(1, day.reconciliation().cancelled());
-        assertEquals(1, day.reconciliation().goldOrderCntDelta());
-        assertEquals(0, day.reconciliation().goldGmvDelta().compareTo(BigDecimal.ZERO));
+        assertEquals(0, day.reconcile().dupEvents(), "有事件但最新在次日不是 dupEvents");
+        assertEquals(1, day.reconcile().movedOut());
+        assertEquals(1, day.reconcile().lateMissing());
+        assertEquals(1, day.reconcile().staleMissing());
+        assertEquals(1, day.reconcile().staleRows());
+        assertEquals(1, day.reconcile().cancelled());
+        assertEquals(1, day.reconcile().goldOrderCntDelta());
+        assertEquals(0, day.reconcile().goldGmvDelta().compareTo(BigDecimal.ZERO));
     }
 
     @Test
@@ -207,8 +207,8 @@ class PipelineCalendarServiceTest {
         queryFake.respond(3, result(List.of(Arrays.asList(DAY, "1", "1", "0", "0", "0", "0"))));
         DayView day = service(queryFake, new LakeProperties(), NOW, 0, 0)
                 .calendar(DAY, DAY, "orders", null).days().getFirst();
-        assertEquals(0, day.reconciliation().dupEvents());
-        assertEquals(1, day.reconciliation().movedOut());
+        assertEquals(0, day.reconcile().dupEvents());
+        assertEquals(1, day.reconcile().movedOut());
     }
 
     @Test
@@ -221,6 +221,18 @@ class PipelineCalendarServiceTest {
         assertFalse(day.overdue());
         assertFalse(day.expected());
         assertTrue(day.cells().stream().allMatch(cell -> cell.status() == PipelineStatus.NO_DATA));
+    }
+
+    @Test
+    void odsMissingUsesUpstreamFilesNotReady() {
+        FakeQueries queryFake = emptyQueries();
+        queryFake.respond(0, result(List.of(Arrays.asList(DAY, "false", "not ready", "1", "100", "1", "FILE_MTIME",
+                "1", "scan"))));
+        DayView day = service(queryFake, new LakeProperties(), NOW, 0, 0)
+                .calendar(DAY, DAY, "orders", null).days().getFirst();
+        assertEquals(PipelineStatus.PARTIAL, day.cells().get(0).status());
+        assertEquals(PipelineStatus.MISSING, day.cells().get(1).status(),
+                "ODS 看落地有文件，不看 ready=false");
     }
 
     @Test
@@ -242,6 +254,31 @@ class PipelineCalendarServiceTest {
         assertEquals("BYTES", history.kpi().today().deltaBasis());
         // KPI today 独立查询，不能从 history range 重算。
         assertEquals(0, history.kpi().range().done());
+    }
+
+    @Test
+    void arrivalDateAxisAddsArrivalDayAggregationWithoutChangingDaysOrBusinessKpi() {
+        LocalDate nextDate = DATE.plusDays(1);
+        long arrivedOnNextDate = nextDate.atTime(8, 12).toInstant(ZoneOffset.UTC).toEpochMilli();
+        FakeQueries queryFake = emptyQueries();
+        queryFake.respond(0, result(List.of(
+                Arrays.asList(DAY, "true", null, "1", "100", String.valueOf(arrivedOnNextDate + 3_600_000),
+                        "SUCCESS_MARKER", "1", "scan"),
+                Arrays.asList(nextDate.toString(), "true", null, "1", "200", String.valueOf(arrivedOnNextDate),
+                        "SUCCESS_MARKER", "1", "scan"))));
+        PipelineCalendarService service = service(queryFake, new LakeProperties(), NOW, 0, 0);
+
+        PipelineCalendarView view = service.calendar(
+                DAY, nextDate.toString(), "orders", "ARRIVAL_DATE");
+
+        assertEquals(2, view.days().size(), "days[] 始终按业务日返回");
+        assertEquals(List.of(DATE, nextDate), view.days().stream().map(DayView::date).toList());
+        assertEquals(1, view.kpi().arrivalDays().size());
+        PipelineCalendarView.ArrivalKpiView arrivalDay = view.kpi().arrivalDays().getFirst();
+        assertEquals(nextDate, arrivalDay.date());
+        assertEquals(300L, arrivalDay.arrivedBytes());
+        assertEquals(2L, arrivalDay.arrivedFiles());
+        assertEquals(2, arrivalDay.coveredBizDates());
     }
 
     @Test

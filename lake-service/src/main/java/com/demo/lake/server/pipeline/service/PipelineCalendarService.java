@@ -437,7 +437,7 @@ public class PipelineCalendarService {
 
             CellView landingCell = landingCell(landing.available(), landingRow, staleCutoffMs);
             CellView odsCell = odsCell(odsSourceDt.available(), reconcile.available(), odsRow, reconcileRow,
-                    landingCell.ready() == Boolean.TRUE);
+                    landingCell.files() != null && landingCell.files() > 0);
             CellView dwdCell = dwdCell(reconcile.available(), silver.available(), reconcileRow, silverRow,
                     date, today, reconcileGraceDays);
             CellView adsCell = adsCell(reconcile.available(), silver.available(), gold.available(),
@@ -480,7 +480,7 @@ public class PipelineCalendarService {
             throw new ApiException(ErrorCode.QUERY_ENGINE_UNAVAILABLE, "管道日历四层均无法读取", Map.of());
         }
 
-        KpiView kpi = kpi(days, todayArrived, runStateStoreCounts(), scan(landing, staleCutoffMs));
+        KpiView kpi = kpi(days, todayArrived, runStateStoreCounts(), scan(landing, staleCutoffMs), key.axis());
         return new PipelineCalendarView(
                 key.source(),
                 key.from(),
@@ -785,7 +785,8 @@ public class PipelineCalendarService {
             List<DayView> days,
             QueryOutcome todayArrived,
             RunningCounts runningCounts,
-            ScanView scan) {
+            ScanView scan,
+            PipelineAxis axis) {
         int done = 0;
         int partial = 0;
         int missing = 0;
@@ -823,7 +824,37 @@ public class PipelineCalendarService {
                 todayKpi(todayArrived),
                 new RangeKpiView(bizDates, done, partial, missing, noData, unknown, failedRunDays, overdue),
                 runningCounts.queued() + runningCounts.running(),
-                scan);
+                scan,
+                axis == PipelineAxis.ARRIVAL_DATE ? arrivalDays(days) : List.of());
+    }
+
+    /** ARRIVAL_DATE：只重排已返回的 days，按 arrived_ms 的 UTC 日期聚合到达量；不改 days[]。 */
+    private static List<PipelineCalendarView.ArrivalKpiView> arrivalDays(List<DayView> days) {
+        Map<LocalDate, List<DayView>> daysByArrivalDate = new java.util.TreeMap<>();
+        for (DayView day : days) {
+            if (day.cells().isEmpty() || day.cells().get(0).arrivedMs() == null) {
+                continue;
+            }
+            Long arrivedMs = day.cells().get(0).arrivedMs();
+            LocalDate arrivalDate = Instant.ofEpochMilli(arrivedMs).atZone(ZoneOffset.UTC).toLocalDate();
+            daysByArrivalDate.computeIfAbsent(arrivalDate, ignored -> new ArrayList<>()).add(day);
+        }
+        List<PipelineCalendarView.ArrivalKpiView> out = new ArrayList<>();
+        for (Map.Entry<LocalDate, List<DayView>> group : daysByArrivalDate.entrySet()) {
+            long arrivedBytes = 0;
+            long arrivedFiles = 0;
+            for (DayView day : group.getValue()) {
+                CellView landing = day.cells().get(0);
+                arrivedBytes += landing.bytes() == null ? 0 : landing.bytes();
+                arrivedFiles += landing.files() == null ? 0 : landing.files();
+            }
+            out.add(new PipelineCalendarView.ArrivalKpiView(
+                    group.getKey(),
+                    arrivedBytes,
+                    arrivedFiles,
+                    group.getValue().size()));
+        }
+        return List.copyOf(out);
     }
 
     private static TodayKpiView todayKpi(QueryOutcome todayArrived) {
@@ -966,9 +997,9 @@ public class PipelineCalendarService {
             List<List<String>> rows = queryResult.rows() == null ? List.of() : queryResult.rows();
             return new QueryOutcome(true, List.copyOf(rows));
         } catch (RuntimeException e) {
-            String message = e.getMessage() == null ? e.toString() : e.getMessage();
-            log.warn("管道日历 {} 查询失败: {}", layer, message);
-            warnings.add(new WarningView(layer, "QUERY_FAILED", message));
+            String rawMessage = e.getMessage() == null ? e.toString() : e.getMessage();
+            log.warn("管道日历 {} 查询失败: {}", layer, rawMessage);
+            warnings.add(new WarningView(layer, "QUERY_FAILED", "该层读取失败；请查看服务日志"));
             return new QueryOutcome(false, List.of());
         }
     }

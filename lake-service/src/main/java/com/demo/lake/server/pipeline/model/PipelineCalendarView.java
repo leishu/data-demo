@@ -26,7 +26,25 @@ public record PipelineCalendarView(
             TodayKpiView today,
             RangeKpiView range,
             long running,
-            ScanView scan) {
+            ScanView scan,
+            List<ArrivalKpiView> arrivalDays) {
+
+        /** 旧调用方保留四参构造；BIZ_DATE 输出 arrivalDays=[]。 */
+        public KpiView(
+                TodayKpiView today,
+                RangeKpiView range,
+                long running,
+                ScanView scan) {
+            this(today, range, running, scan, List.of());
+        }
+    }
+
+    /** ARRIVAL_DATE：按 arrived_ms 的 UTC 日期聚合；days[] 仍按业务日。 */
+    public record ArrivalKpiView(
+            LocalDate date,
+            long arrivedBytes,
+            long arrivedFiles,
+            int coveredBizDates) {
     }
 
     /** 今日到达：按 arrived_ms 归集，不按业务日 logical_date 收窄。 */
@@ -66,7 +84,12 @@ public record PipelineCalendarView(
             LatencyView latency,
             RunSignalView run,
             DqSignalView dq,
-            ReconciliationView reconciliation) {
+            ReconciliationView reconcile) {
+
+        /** 兼容早期 P0-4 读取名；契约输出键是 reconcile。 */
+        public ReconciliationView reconciliation() {
+            return reconcile;
+        }
     }
 
     /** 各层共用响应字段；不适用的字段为 null，不伪造零。 */

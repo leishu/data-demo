@@ -45,6 +45,9 @@ class PipelineStatusTest {
         assertEquals(PipelineStatus.UNKNOWN,
                 PipelineStatus.overall(List.of(PipelineStatus.UNKNOWN, PipelineStatus.NO_DATA,
                         PipelineStatus.NO_DATA, PipelineStatus.NO_DATA)));
+        assertEquals(PipelineStatus.UNKNOWN,
+                PipelineStatus.overall(List.of(PipelineStatus.OK, PipelineStatus.NO_DATA,
+                        PipelineStatus.NO_DATA, PipelineStatus.NO_DATA)));
     }
 
     @Test

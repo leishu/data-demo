@@ -66,21 +66,17 @@ public enum PipelineStatus {
      * 一天的整体状态（kpi.range 的五个计数口径，§6.1）。
      *
      * <p>归约规则按优先级：任一层 MISSING → missing；无 MISSING 但任一 PARTIAL → partial；
-     * 四层全 NO_DATA → noData；含 UNKNOWN 且不属于以上 → unknown；其余（四层全 OK）→ done。
-     * 注意这里的 UNKNOWN 在最末位——与格子自身判定的优先级相反，是 kpi 计数特有的约定，
-     * 确保「能算清楚的先算清楚」。</p>
+     * 四层全 OK → done；四层全 NO_DATA → noData；其余（含 UNKNOWN 或混合已知态）→ unknown。</p>
      */
     public static PipelineStatus overall(List<PipelineStatus> cells) {
         boolean hasMissing = false;
         boolean hasPartial = false;
-        boolean hasUnknown = false;
         for (PipelineStatus status : cells) {
             switch (status) {
                 case MISSING -> hasMissing = true;
                 case PARTIAL -> hasPartial = true;
-                case UNKNOWN -> hasUnknown = true;
                 default -> {
-                    // NO_DATA / OK 不影响整体界定的优先级，但要保证 days.length == bizDates
+                    // UNKNOWN / NO_DATA / OK 由后续的“四层全 …”判断处理
                 }
             }
         }
@@ -90,13 +86,13 @@ public enum PipelineStatus {
         if (hasPartial) {
             return PARTIAL;
         }
-        for (PipelineStatus status : cells) {
-            if (status != NO_DATA) {
-                // 四层全 NO_DATA 才是 noData；只要有非 NO_DATA（即 OK）就走 done
-                return hasUnknown ? UNKNOWN : OK;
-            }
+        if (cells.stream().allMatch(status -> status == OK)) {
+            return OK;
         }
-        return NO_DATA;
+        if (cells.stream().allMatch(status -> status == NO_DATA)) {
+            return NO_DATA;
+        }
+        return UNKNOWN;
     }
 
     /** 四层全 OK（供 kpi / 页面快速判断，避免反写整体状态枚举） */
