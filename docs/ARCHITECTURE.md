@@ -25,7 +25,7 @@ Iceberg 是存储/表格式层（format-version=2）；catalog：本地为 hadoo
 - 即席查询：`lake-adhoc`（官方 trino-jdbc 薄封装 + `${var}` 预处理 + 表格输出），`bin/trino-query.sh`。
 - 服务路径：`lake-service`（REST / SSE + 语义层 + 配额 + 审计）。
 - 数据到达与处理监控：`lake-service` 的 `PipelineCalendarService` 派生日期 × 层矩阵；
-  `GET /api/pipeline/calendar` + `GET /api/pipeline/days/{date}`（P0-3），不落第四份进度表；
+  `GET /api/pipeline/calendar` + `GET /api/pipeline/days/{date}`（P0-3），控制台 `#/pipeline` 只读消费（P0-4），不落第四份进度表；
   上游库存由 `spark-batch` 的 `readiness-scan` 物化进 `ops.data_readiness`（`check_kind='INVENTORY'`）。
 
 ## 2. 时间模型（权威口径）

@@ -63,7 +63,7 @@ lakehouse-demo/
 ├── lake-service/             Spring Boot 4 服务层：查询/作业 REST + SSE 流 + 控制台页面
 │   ├── src/main/java/.../support/  StateDbDdl（DDL 装载）+ StateDbTables（表名常量）
 │   └── src/main/resources/sql/state/  状态库 DDL：schema / 表 / 索引 / 迁移列定义（H2/Postgres）
-├── lake-ui/                  Vue 3 控制台（Vite）：查询台 / 表浏览 / 批作业 / 指标语义 / 审计 / 数据治理 / 配置
+├── lake-ui/                  Vue 3 控制台（Vite）：查询台 / 表浏览 / 批作业 / 指标语义 / 到达与处理 / 审计 / 数据治理 / 配置
 ├── sql/adhoc/                可以直接丢给 Trino 的查询脚本
 ├── infra/                    docker-compose: Postgres + MinIO + Hive Metastore + Trino
 │   ├── lake-service/         全栈模式的 lake-service 镜像（jar + JRE 21）
@@ -290,6 +290,7 @@ open http://localhost:8088/swagger-ui.html # 接口文档（OpenAPI 3 / Swagger 
 | 表浏览 `#/tables` | 三层表清单 + 采样预览（20/50/200 行，表头带字段中文名）；表项带分层/敏感级别/新鲜度徽标，选中后显示负责人、业务域、保留期、SLA 和最近更新时间；一键「在查询台打开」 |
 | 批作业 `#/jobs` | 按白名单触发作业、运行记录自动刷新、点开看退出码/耗时/日志尾部（RUNNING 时用 SSE 实时跟）；运行中可确认后取消作业 |
 | 指标语义 `#/semantics` | 选指标/维度/过滤，预览 Trino / Spark 两种方言 SQL，或直接执行语义查询 |
+| 到达与处理 `#/pipeline` | 按业务日看上游到达与四层（LANDING/ODS/DWD/ADS）处理：顶部状态条 + 四张 KPI（今日到达、覆盖业务日、有缺口、应到未到）、共享时间轴（柱状图可切业务日/到达日，阶段行固定按业务日）、RUN/DQ 旁证行与右侧区间面板；明细表点击行打开单日抽屉（四层数字、跨层对账、延迟、运行、质量、入湖批次、下一步命令）。60s 轮询、切后台暂停，URL 记录 `from/to/axis/status/date` |
 | 审计 `#/audit` | 最近审计事件（动作/身份/字段/SQL 指纹）；按事件 ID 调阅脱敏 SQL 原文、置位/解除法律保全。列表 QUERY 或 AUDITOR 角色都能看（viewer / analyst / operator / auditor 四个账号，`admin` 不行），原文与保全需 AUDITOR 角色 |
 | 数据治理 `#/governance` | 质量检查失败项、表级资产档案、表/列血缘（可反查写入 run 与快照）、保留审计事件；点 run_id 跳到对应作业日志 |
 | 配置 `#/config` | 目录名 / 查询上限 / 作业卡片对所有角色可见；仓库 / Trino 连接 / 作业命令模板仅 BATCH / OPS 回显，可展开原始 JSON |

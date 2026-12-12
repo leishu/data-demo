@@ -1,0 +1,2234 @@
+<script setup>
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import { ElMessage } from 'element-plus/es/components/message/index.mjs'
+import { Loading } from '@element-plus/icons-vue'
+import { api } from '@/api'
+import { copyText, fmtDuration, fmtFailureClass, fmtJobStatus, statusTone, tagType } from '@/utils'
+import ErrorNotice from '@/components/ErrorNotice.vue'
+
+/** 页面轮询间隔：服务端缓存 120s，轮询 60s，最多每两次轮询真查一次（§6.4） */
+const POLL_MS = 60000
+const WINDOWS = [7, 14, 30, 92]
+const FILTERS = ['all', 'done', 'gap', 'missing', 'partial', 'nodata', 'unknown', 'failed', 'overdue']
+const FILTER_LABEL = {
+  all: '全部',
+  done: '已完成',
+  gap: '有缺口',
+  missing: '断链',
+  partial: '有残差',
+  nodata: '无数据',
+  unknown: '未扫描/读不到',
+  failed: '运行失败',
+  overdue: '应到未到'
+}
+const STATUS_TEXT = {
+  OK: '正常',
+  PARTIAL: '有残差',
+  MISSING: '断链',
+  NO_DATA: '无数据',
+  UNKNOWN: '未知'
+}
+const LAYERS = [
+  { key: 'LANDING', prop: 'landing', label: 'LANDING', name: '上游落地' },
+  { key: 'ODS', prop: 'ods', label: 'ODS', name: 'bronze' },
+  { key: 'DWD', prop: 'dwd', label: 'DWD', name: 'silver' },
+  { key: 'ADS', prop: 'ads', label: 'ADS', name: 'gold' }
+]
+
+const route = useRoute()
+const router = useRouter()
+
+const calendar = ref(null)
+const loading = ref(false)
+const error = ref(null)
+const fromInput = ref('')
+const toInput = ref('')
+const axis = ref('BIZ_DATE')
+const statusFilter = ref('all')
+
+const drawerDate = ref('')
+const detail = ref(null)
+const detailLoading = ref(false)
+const detailError = ref(null)
+let detailSeq = 0
+let pollTimer = null
+
+const kpi = computed(() => calendar.value?.kpi || {})
+const todayKpi = computed(() => kpi.value.today || {})
+const rangeKpi = computed(() => kpi.value.range || {})
+const scanKpi = computed(() => kpi.value.scan || {})
+const warnings = computed(() => calendar.value?.warnings || [])
+const days = computed(() => calendar.value?.days || [])
+
+const spanDays = computed(() => {
+  const from = calendar.value?.from
+  const to = calendar.value?.to
+  if (!from || !to) return 0
+  return Math.round((new Date(`${to}T00:00:00Z`) - new Date(`${from}T00:00:00Z`)) / 86400000) + 1
+})
+
+const gapCount = computed(
+  () => (rangeKpi.value.missing || 0) + (rangeKpi.value.partial || 0) + (rangeKpi.value.unknown || 0)
+)
+
+/** 服务端 §6.1 的整体状态归约：任一层 MISSING > 任一层 PARTIAL > 全 NO_DATA > 含 UNKNOWN > OK */
+function overallStatus(day) {
+  const states = (day.cells || []).map((cell) => cell.status)
+  if (states.includes('MISSING')) return 'MISSING'
+  if (states.includes('PARTIAL')) return 'PARTIAL'
+  if (states.length && states.every((status) => status === 'NO_DATA')) return 'NO_DATA'
+  if (states.includes('UNKNOWN')) return 'UNKNOWN'
+  return 'OK'
+}
+
+function statusLabel(day) {
+  if (day.future) return '未来'
+  const overall = overallStatus(day)
+  if (overall === 'OK') return '完成'
+  const cells = day.cells || []
+  const last = [...cells].reverse().find((cell) => cell.status !== 'OK')
+  if (!last) return '完成'
+  const layer = LAYERS.find((item) => item.key === last.layer)?.label || last.layer
+  if (last.layer === 'LANDING' && last.status === 'UNKNOWN') return '未扫描'
+  switch (last.status) {
+    case 'MISSING':
+      return `${layer} 断链`
+    case 'PARTIAL':
+      return `${layer} 有残差`
+    case 'UNKNOWN':
+      return `${layer} 读不到`
+    case 'NO_DATA':
+      return `${layer} 无数据`
+    default:
+      return STATUS_TEXT[last.status] || last.status || '—'
+  }
+}
+
+/** 库存过期时不判「应到未到」：这是上一次扫描的旧结论，不能当今天的 SLA（§4.5） */
+function isOverdue(row) {
+  if (!row?.overdue) return false
+  return !row.landing?.stale && !scanKpi.value.stale
+}
+
+/** 表格行：把 cells 展开成固定字段，便于排序与列渲染 */
+const rows = computed(() =>
+  days.value.map((day) => {
+    const landing = day.cells?.[0] || {}
+    const ods = day.cells?.[1] || {}
+    const dwd = day.cells?.[2] || {}
+    const ads = day.cells?.[3] || {}
+    const doneMs = ads.lastUpdatedMs ?? dwd.lastUpdatedMs ?? null
+    const doneLayer = ads.lastUpdatedMs != null ? 'ADS' : dwd.lastUpdatedMs != null ? 'DWD' : ''
+    const durationMs = day.latency?.arriveToAdsMs ?? day.latency?.arriveToDwdMs ?? null
+    return {
+      ...day,
+      landing,
+      ods,
+      dwd,
+      ads,
+      overall: overallStatus(day),
+      statusLabel: statusLabel(day),
+      doneMs,
+      doneLayer,
+      durationMs
+    }
+  })
+)
+
+/** 状态条取最近一个有数据的业务日：最近一天可能还没到达，拿它当「数据日期」会全是空值 */
+const statusRow = computed(() => {
+  const past = rows.value.filter((row) => !row.future)
+  const withData = [...past]
+    .reverse()
+    .find(
+      (row) =>
+        Number(row.landing?.bytes || 0) > 0 ||
+        Number(row.ods?.ingestRows || 0) > 0 ||
+        Number(row.dwd?.rows || 0) > 0 ||
+        Number(row.ads?.rows || 0) > 0
+    )
+  return withData || past[past.length - 1] || rows.value[rows.value.length - 1] || null
+})
+
+const failedDays = computed(() => rows.value.filter((row) => row.run?.failed))
+/** 顶部红条只回答「现在有没有」：日期列表直接来自 kpi.range.overdue 对应的行，不做告警历史 */
+const overdueDays = computed(() => rows.value.filter((row) => isOverdue(row)))
+const drawerOpen = computed(() => Boolean(drawerDate.value))
+const drawerDay = computed(() => rows.value.find((row) => row.date === drawerDate.value) || null)
+const drawerTitle = computed(() => (drawerDate.value ? `${drawerDate.value} 明细` : '单日明细'))
+
+const filteredRows = computed(() => rows.value.filter((row) => matchesFilter(row)))
+
+function matchesFilter(row) {
+  switch (statusFilter.value) {
+    case 'done':
+      return row.overall === 'OK'
+    case 'gap':
+      return ['MISSING', 'PARTIAL', 'UNKNOWN'].includes(row.overall)
+    case 'missing':
+      return row.overall === 'MISSING'
+    case 'partial':
+      return row.overall === 'PARTIAL'
+    case 'nodata':
+      return row.overall === 'NO_DATA'
+    case 'unknown':
+      return row.overall === 'UNKNOWN'
+    case 'failed':
+      return Boolean(row.run?.failed)
+    case 'overdue':
+      return isOverdue(row)
+    default:
+      return true
+  }
+}
+
+function setFilter(filter) {
+  if (!FILTERS.includes(filter)) return
+  statusFilter.value = filter
+  syncUrl()
+}
+
+function statusText(status) {
+  return STATUS_TEXT[status] || status || '—'
+}
+
+function statusType(status) {
+  switch (status) {
+    case 'OK':
+      return 'success'
+    case 'PARTIAL':
+      return 'warning'
+    case 'MISSING':
+      return 'danger'
+    default:
+      return 'info'
+  }
+}
+
+function statusClass(status) {
+  return `is-${String(status || 'UNKNOWN').toLowerCase().replace('_', '')}`
+}
+
+function statusGlyph(status) {
+  switch (status) {
+    case 'OK':
+      return '✓'
+    case 'PARTIAL':
+      return '△'
+    case 'MISSING':
+      return '✕'
+    case 'NO_DATA':
+      return '·'
+    default:
+      return '?'
+  }
+}
+
+function layerName(key) {
+  return LAYERS.find((item) => item.key === key)?.name || key
+}
+
+function fmtNum(value) {
+  if (value === null || value === undefined || value === '') return '—'
+  const number = Number(value)
+  if (!Number.isFinite(number)) return String(value)
+  return number.toLocaleString('zh-CN')
+}
+
+function fmtBytes(value) {
+  if (value === null || value === undefined || value === '') return '—'
+  let number = Number(value)
+  if (!Number.isFinite(number)) return String(value)
+  if (number === 0) return '0 B'
+  const units = ['B', 'KB', 'MB', 'GB', 'TB']
+  let index = 0
+  while (number >= 1024 && index < units.length - 1) {
+    number /= 1024
+    index += 1
+  }
+  const digits = index === 0 ? 0 : number >= 100 ? 0 : 1
+  return `${number.toFixed(digits)} ${units[index]}`
+}
+
+function fmtMoney(value) {
+  if (value === null || value === undefined || value === '') return '—'
+  const number = Number(value)
+  if (!Number.isFinite(number)) return String(value)
+  return number.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+}
+
+function fmtSigned(value) {
+  if (value === null || value === undefined || value === '') return '—'
+  const number = Number(value)
+  if (!Number.isFinite(number)) return String(value)
+  return number > 0 ? `+${fmtNum(number)}` : fmtNum(number)
+}
+
+function fmtSignedMoney(value) {
+  if (value === null || value === undefined || value === '') return '—'
+  const number = Number(value)
+  if (!Number.isFinite(number)) return String(value)
+  return number > 0 ? `+${fmtMoney(number)}` : fmtMoney(number)
+}
+
+/** 页面统一按 UTC 展示（平台时区默认 UTC，§12.10），不跟浏览器本地时区漂移 */
+function fmtUtc(value) {
+  if (value === null || value === undefined || value === '') return '—'
+  const date = typeof value === 'number' ? new Date(value) : new Date(value)
+  if (Number.isNaN(date.getTime())) return String(value)
+  return date.toISOString().slice(5, 16).replace('T', ' ')
+}
+
+function dateOfMs(value) {
+  if (value === null || value === undefined) return ''
+  const date = new Date(value)
+  return Number.isNaN(date.getTime()) ? '' : date.toISOString().slice(0, 10)
+}
+
+function deltaText() {
+  const delta = todayKpi.value.deltaPctVsYesterday
+  if (delta === null || delta === undefined) return '环比：无可比数据'
+  if (Math.abs(delta) < 0.05) return '环比：持平'
+  return `环比：${delta > 0 ? '↑' : '↓'} ${Math.abs(delta).toFixed(1)}%`
+}
+
+function deltaClass() {
+  const delta = todayKpi.value.deltaPctVsYesterday
+  if (delta === null || delta === undefined || Math.abs(delta) < 0.05) return 'delta-flat'
+  return delta > 0 ? 'delta-up' : 'delta-down'
+}
+
+function percent(value) {
+  const total = rangeKpi.value.bizDates || 0
+  return total ? Math.round(((value || 0) * 100) / total) : 0
+}
+
+/** 时间轴顶部柱：业务日视图取当日落地字节；到达日视图按 arrived_ms 归集（§4.1） */
+const arrivalGroups = computed(() => {
+  const groups = new Map()
+  for (const row of rows.value) {
+    const date = dateOfMs(row.landing?.arrivedMs)
+    if (!date) continue
+    const group = groups.get(date) || { bytes: 0, files: 0, bizDates: [] }
+    group.bytes += Number(row.landing?.bytes || 0)
+    group.files += Number(row.landing?.files || 0)
+    group.bizDates.push(row.date)
+    groups.set(date, group)
+  }
+  return groups
+})
+
+function barValue(row) {
+  if (axis.value === 'ARRIVAL_DATE') {
+    return arrivalGroups.value.get(row.date)?.bytes || 0
+  }
+  return Number(row.landing?.bytes || 0)
+}
+
+const maxBar = computed(() => Math.max(1, ...rows.value.map((row) => barValue(row))))
+
+function barHeight(row) {
+  const value = barValue(row)
+  if (!value) return '0%'
+  return `${Math.max(4, Math.round((value / maxBar.value) * 100))}%`
+}
+
+function barTitle(row) {
+  if (axis.value === 'ARRIVAL_DATE') {
+    const group = arrivalGroups.value.get(row.date)
+    if (!group) return `${row.date}：没有批次在这一天到达`
+    return `${row.date} 到达：${fmtBytes(group.bytes)} / ${fmtNum(group.files)} 文件，覆盖业务日 ${group.bizDates.join('、')}`
+  }
+  const landing = row.landing || {}
+  if (landing.arrivedMs === null || landing.arrivedMs === undefined) {
+    return `${row.date}：未扫描或没有到达量`
+  }
+  return `${row.date}（业务日）到达 ${fmtBytes(landing.bytes)} / ${fmtNum(landing.files)} 文件；到达时间 ${fmtUtc(landing.arrivedMs)}`
+}
+
+function cellTooltip(row, cell) {
+  if (!cell) return row.date
+  const head = `${row.date} · ${cell.layer || ''}（${layerName(cell.layer)}）· ${statusText(cell.status)}`
+  const lines = [head]
+  switch (cell.layer) {
+    case 'LANDING':
+      lines.push(`文件 ${fmtNum(cell.files)} · 字节 ${fmtBytes(cell.bytes)} · ${cell.ready === true ? '就绪' : '未就绪'}`)
+      lines.push(`到达 ${fmtUtc(cell.arrivedMs)}（${cell.arrivalBasis || '无依据'}）`)
+      lines.push(`库存扫描 ${fmtUtc(cell.checkedAt)}${cell.stale ? '（已过期）' : ''}`)
+      if (cell.reason) lines.push(`原因：${cell.reason}`)
+      break
+    case 'ODS':
+      lines.push(`入湖 ${fmtNum(cell.ingestRows)} 行 / ${fmtNum(cell.batches)} 批`)
+      lines.push(`业务日事件 ${fmtNum(cell.bizRows)} 行 · ${fmtNum(cell.distinctOrders)} 个订单`)
+      lines.push(`最近入湖 ${fmtUtc(cell.lastIngestMs)}`)
+      break
+    case 'DWD':
+      lines.push(`silver 行数 ${fmtNum(cell.rows)}`)
+      lines.push(`最后写入 ${fmtUtc(cell.lastUpdatedMs)}`)
+      break
+    case 'ADS':
+      lines.push(`gold 行数 ${fmtNum(cell.rows)} · 订单 ${fmtNum(cell.orderCnt)} · GMV ${fmtMoney(cell.gmv)}`)
+      lines.push(`最后写入 ${fmtUtc(cell.lastUpdatedMs)}`)
+      break
+    default:
+      break
+  }
+  if (isOverdue(row) && cell.layer === 'LANDING') lines.push('应到未到：超过了到达期限仍不满足')
+  if (cell.layer === 'ODS' && Number(cell.batches) > 1) lines.push('重投：同一投递日出现多个批次')
+  if (row.future) lines.push('未来日期')
+  return lines.join('\n')
+}
+
+function cellSummary(cell) {
+  if (!cell) return '—'
+  switch (cell.layer) {
+    case 'LANDING':
+      if (cell.files === null || cell.files === undefined) return '没有库存行（未扫描）'
+      return `${fmtNum(cell.files)} 文件 · ${fmtBytes(cell.bytes)}${cell.ready === false ? ' · 未就绪' : ''}${
+        cell.reason ? ` · ${cell.reason}` : ''
+      }`
+    case 'ODS':
+      if (cell.ingestRows === null && cell.bizRows === null) return '—'
+      return `入湖 ${fmtNum(cell.ingestRows)} 行（${fmtNum(cell.batches)} 批） · 业务日 ${fmtNum(
+        cell.bizRows
+      )} 行 · ${fmtNum(cell.distinctOrders)} 单`
+    case 'DWD':
+      return `${fmtNum(cell.rows)} 行`
+    case 'ADS':
+      return `${fmtNum(cell.rows)} 行 · ${fmtNum(cell.orderCnt)} 单 · GMV ${fmtMoney(cell.gmv)}`
+    default:
+      return '—'
+  }
+}
+
+function cellTime(cell) {
+  if (!cell) return '—'
+  if (cell.layer === 'LANDING') {
+    if (cell.arrivedMs === null || cell.arrivedMs === undefined) return '—'
+    return `到达 ${fmtUtc(cell.arrivedMs)}${cell.arrivalBasis === 'FILE_MTIME' ? '（参考）' : ''}`
+  }
+  if (cell.layer === 'ODS') return cell.lastIngestMs ? `入湖 ${fmtUtc(cell.lastIngestMs)}` : '—'
+  return cell.lastUpdatedMs ? `写入 ${fmtUtc(cell.lastUpdatedMs)}` : '—'
+}
+
+function runHref(runId) {
+  return `#/jobs?run=${encodeURIComponent(runId || '')}`
+}
+
+function runGlyph(row) {
+  if (!row.run || !row.run.count) return '·'
+  return row.run.failed ? '✗' : '✓'
+}
+
+function runClass(row) {
+  if (!row.run || !row.run.count) return 'sig-none'
+  return row.run.failed ? 'sig-err' : 'sig-ok'
+}
+
+function runTitle(row) {
+  if (!row.run || !row.run.count) return `${row.date}：没有运行记录`
+  return `${row.date}：${row.run.count} 次运行，最后一次 ${fmtJobStatus(row.run.lastStatus)}（${fmtUtc(
+    row.run.lastFinishedMs
+  )}）${row.run.failed ? '，有失败' : ''}`
+}
+
+function dqGlyph(row) {
+  switch (row.dq?.status) {
+    case 'PASS':
+      return '✓'
+    case 'WARN':
+      return '!'
+    case 'ERROR':
+      return '✗'
+    default:
+      return '·'
+  }
+}
+
+function dqClass(row) {
+  switch (row.dq?.status) {
+    case 'PASS':
+      return 'sig-ok'
+    case 'WARN':
+      return 'sig-warn'
+    case 'ERROR':
+      return 'sig-err'
+    default:
+      return 'sig-none'
+  }
+}
+
+function dqTitle(row) {
+  const status = row.dq?.status
+  if (!status || status === 'NOT_CHECKED') return `${row.date}：没有按日质量检查（全表口径不并入任何一天）`
+  return `${row.date}：${status}，共 ${fmtNum(row.dq.checks)} 项，失败 ${fmtNum(row.dq.failed)} 项`
+}
+
+const gridStyle = computed(() => ({
+  gridTemplateColumns: `88px repeat(${Math.max(days.value.length, 1)}, minmax(30px, 1fr))`
+}))
+
+function validationHint() {
+  if (!fromInput.value || !toInput.value) {
+    ElMessage.warning('起止日期都要填（YYYY-MM-DD）')
+    return false
+  }
+  if (fromInput.value > toInput.value) {
+    ElMessage.error('起始日期不能晚于结束日期')
+    return false
+  }
+  // 接口硬上限 92 天（含首尾），超出直接 400；这里先挡一下，避免整页变成错误态
+  const span = Math.round(
+    (new Date(`${toInput.value}T00:00:00Z`) - new Date(`${fromInput.value}T00:00:00Z`)) / 86400000
+  )
+  if (span + 1 > 92) {
+    ElMessage.error('跨度最多 92 天，请分批查询')
+    return false
+  }
+  return true
+}
+
+async function load() {
+  if (loading.value) return
+  loading.value = true
+  try {
+    const data = await api.pipelineCalendar({
+      from: fromInput.value || undefined,
+      to: toInput.value || undefined,
+      axis: axis.value
+    })
+    calendar.value = data
+    // 首次加载后把服务端的默认窗口回填到控件，后面的快捷切换以它为锚点
+    if (!fromInput.value && !toInput.value) {
+      fromInput.value = String(data.from)
+      toInput.value = String(data.to)
+    }
+    if (error.value) error.value = null
+  } catch (e) {
+    error.value = e
+  } finally {
+    loading.value = false
+  }
+}
+
+function onRangeChange() {
+  if (!validationHint()) return
+  syncUrl()
+  load()
+}
+
+function applyWindow(daysInWindow) {
+  const anchor = calendar.value?.to || toInput.value || new Date().toISOString().slice(0, 10)
+  toInput.value = String(anchor)
+  fromInput.value = String(new Date(new Date(`${anchor}T00:00:00Z`) - (daysInWindow - 1) * 86400000).toISOString().slice(0, 10))
+  syncUrl()
+  load()
+}
+
+function onAxisChange() {
+  syncUrl()
+  load()
+}
+
+function queryValue(value) {
+  return typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value) ? value : ''
+}
+
+function applyQuery(query) {
+  const nextFrom = queryValue(query.from)
+  const nextTo = queryValue(query.to)
+  const nextAxis = query.axis === 'ARRIVAL_DATE' ? 'ARRIVAL_DATE' : 'BIZ_DATE'
+  const nextStatus = FILTERS.includes(query.status) ? query.status : 'all'
+  const changed =
+    nextFrom !== fromInput.value ||
+    nextTo !== toInput.value ||
+    nextAxis !== axis.value ||
+    nextStatus !== statusFilter.value
+  fromInput.value = nextFrom
+  toInput.value = nextTo
+  axis.value = nextAxis
+  statusFilter.value = nextStatus
+  return { changed, date: queryValue(query.date) }
+}
+
+function syncUrl() {
+  const query = {}
+  if (fromInput.value) query.from = fromInput.value
+  if (toInput.value) query.to = toInput.value
+  if (axis.value !== 'BIZ_DATE') query.axis = axis.value
+  if (statusFilter.value !== 'all') query.status = statusFilter.value
+  if (drawerDate.value) query.date = drawerDate.value
+  router.replace({ path: '/pipeline', query }).catch(() => {})
+}
+
+async function openDrawer(date, { sync = true } = {}) {
+  if (!date) return
+  const target = String(date)
+  if (drawerDate.value === target && detail.value?.date === target) {
+    if (sync) syncUrl()
+    return
+  }
+  drawerDate.value = target
+  if (sync) syncUrl()
+  await loadDetail(target)
+}
+
+async function loadDetail(date) {
+  const seq = ++detailSeq
+  detailLoading.value = true
+  detailError.value = null
+  try {
+    const data = await api.pipelineDay(date, calendar.value?.source)
+    if (seq === detailSeq) detail.value = data
+  } catch (e) {
+    if (seq === detailSeq) {
+      detail.value = null
+      detailError.value = e
+    }
+  } finally {
+    if (seq === detailSeq) detailLoading.value = false
+  }
+}
+
+function closeDrawer(sync = true) {
+  detailSeq += 1
+  drawerDate.value = ''
+  detail.value = null
+  detailError.value = null
+  detailLoading.value = false
+  if (sync) syncUrl()
+}
+
+function openRow(row) {
+  openDrawer(row.date)
+}
+
+function reloadDetail() {
+  if (drawerDate.value) loadDetail(drawerDate.value)
+}
+
+function extractCommand(text) {
+  const lines = String(text || '')
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean)
+  return [...lines].reverse().find((line) => line.startsWith('bin/')) || ''
+}
+
+async function copyCommand(text) {
+  const command = extractCommand(text)
+  if (!command) {
+    ElMessage.info('该日没有建议的命令')
+    return
+  }
+  try {
+    await copyText(command)
+    ElMessage.success('已复制命令，可到终端执行')
+  } catch {
+    ElMessage.error('复制失败，浏览器可能禁止了剪贴板')
+  }
+}
+
+/** 表格里的「复制回填」按需读一次单日详情，避免主表为每行多打一次接口 */
+async function copyBackfill(row) {
+  try {
+    const data = detail.value?.date === row.date ? detail.value : await api.pipelineDay(row.date, calendar.value?.source)
+    const command = extractCommand(data.nextAction)
+    if (!command) {
+      ElMessage.info(`${row.date} 没有建议的回填命令`)
+      return
+    }
+    await copyText(command)
+    ElMessage.success(`已复制 ${row.date} 的回填命令`)
+  } catch (e) {
+    ElMessage.error(e.message || '读取单日建议失败')
+  }
+}
+
+function reconciliationItems() {
+  const value = drawerDay.value?.reconciliation
+  if (!value) return []
+  return [
+    { key: 'expected', label: '应有订单 E', value: fmtNum(value.expected), hint: '最新事件落在本日的订单数' },
+    {
+      key: 'dupEvents',
+      label: '重复事件',
+      value: fmtNum(value.dupEvents),
+      tone: 'muted',
+      hint: '同日同订单多条事件；正常现象，不参与配色'
+    },
+    {
+      key: 'movedOut',
+      label: '跨日搬出',
+      value: fmtNum(value.movedOut),
+      tone: 'muted',
+      hint: '本日有事件，但该订单的最新事件在别日；正常 upsert 行为'
+    },
+    { key: 'cancelled', label: '取消', value: fmtNum(value.cancelled), tone: 'muted', hint: 'silver 中 CANCELLED 行数' },
+    {
+      key: 'lateMissing',
+      label: '迟到未处理',
+      value: fmtNum(value.lateMissing),
+      tone: 'muted',
+      hint: '到得比上次处理晚；宽限期内只做灰标记'
+    },
+    {
+      key: 'staleMissing',
+      label: '该处理却没处理',
+      value: fmtNum(value.staleMissing),
+      tone: Number(value.staleMissing) > 0 ? 'err' : '',
+      hint: '唯一要动手的数字：事件在上次处理之前就到了，但 silver 没有这一天'
+    },
+    {
+      key: 'staleRows',
+      label: 'silver 落后',
+      value: fmtNum(value.staleRows),
+      tone: 'muted',
+      hint: 'silver 有行，但该订单的最新事件已不在本日；下一次 transform 会消失'
+    },
+    {
+      key: 'goldOrderCntDelta',
+      label: '恒等式 1 残差',
+      value: fmtSigned(value.goldOrderCntDelta),
+      tone: Number(value.goldOrderCntDelta) !== 0 ? 'err' : '',
+      hint: 'gold.order_cnt 之和 − silver 非取消行数'
+    },
+    {
+      key: 'goldGmvDelta',
+      label: '恒等式 2 残差',
+      value: fmtSignedMoney(value.goldGmvDelta),
+      tone: Math.abs(Number(value.goldGmvDelta || 0)) > 0.01 ? 'err' : '',
+      hint: 'gold.gmv − silver 非取消 amount；容差 0.01'
+    }
+  ]
+}
+
+function startPolling() {
+  stopPolling()
+  pollTimer = setInterval(() => {
+    if (!document.hidden) load()
+  }, POLL_MS)
+}
+
+function stopPolling() {
+  if (pollTimer) {
+    clearInterval(pollTimer)
+    pollTimer = null
+  }
+}
+
+function onVisibility() {
+  if (document.hidden) {
+    stopPolling()
+    return
+  }
+  // 切回前台立刻补一次，再恢复轮询（后台期间完全不发请求）
+  load()
+  startPolling()
+}
+
+onMounted(async () => {
+  const initial = applyQuery(route.query)
+  await load()
+  if (initial.date) await openDrawer(initial.date, { sync: false })
+  // 把服务端生效的默认窗口（近 14 个业务日）写回 URL，保证链接可分享
+  syncUrl()
+  startPolling()
+  document.addEventListener('visibilitychange', onVisibility)
+})
+
+onUnmounted(() => {
+  stopPolling()
+  detailSeq += 1
+  document.removeEventListener('visibilitychange', onVisibility)
+})
+
+watch(
+  () => route.query,
+  (query) => {
+    if (route.path !== '/pipeline') return
+    const next = applyQuery(query)
+    if (next.changed) load()
+    if (next.date && next.date !== drawerDate.value) openDrawer(next.date, { sync: false })
+    else if (!next.date && drawerDate.value) closeDrawer(false)
+  }
+)
+</script>
+
+<template>
+  <div class="pipeline">
+    <el-card v-if="error && !calendar">
+      <template #header><span class="card-title">数据到达与处理监控</span></template>
+      <ErrorNotice :error="error" title="读不到到达与处理数据" @retry="load" />
+    </el-card>
+
+    <div v-else-if="!calendar" class="state-box">
+      <el-icon class="is-loading loading-icon"><Loading /></el-icon>
+      <span class="faint note">正在读取业务日矩阵与库存…</span>
+    </div>
+
+    <template v-else>
+      <el-alert
+        v-if="error"
+        type="warning"
+        :closable="false"
+        show-icon
+        title="刷新失败，下面是上一次成功的结果"
+        :description="error.message"
+      />
+
+      <el-alert v-if="warnings.length" type="warning" :closable="false" show-icon>
+        <template #title>部分层没有读到：这些格子是「未知」，不是「无数据」</template>
+        <div v-for="(warning, index) in warnings" :key="index" class="warn-line">
+          <b>{{ warning.layer }}</b>
+          <span class="mono">{{ warning.code }}</span>
+          <span>{{ warning.message }}</span>
+        </div>
+      </el-alert>
+
+      <el-alert
+        v-if="overdueDays.length"
+        type="error"
+        :closable="false"
+        show-icon
+        :title="`应到未到：${overdueDays.length} 个业务日过了到达期限仍未就绪`"
+      >
+        <div class="overdue-dates">
+          <button
+            v-for="row in overdueDays"
+            :key="`overdue-${row.date}`"
+            type="button"
+            class="date-chip"
+            @click="openDrawer(row.date)"
+          >
+            {{ row.date }}
+          </button>
+          <el-button size="small" text @click="setFilter('overdue')">只看这些日期</el-button>
+          <span class="overdue-note">只判 LANDING：处理慢不算上游没到；库存过期时不判到期。</span>
+        </div>
+      </el-alert>
+
+      <el-card class="status-card">
+        <div class="status-bar">
+          <div v-if="statusRow" class="status-main">
+            <span class="faint">数据日期</span>
+            <b class="mono">{{ statusRow.date }}</b>
+            <span class="sep"></span>
+            <span class="faint">到达</span>
+            <b class="mono">{{ fmtUtc(statusRow.landing.arrivedMs) }}</b>
+            <span>{{ fmtBytes(statusRow.landing.bytes) }} / {{ fmtNum(statusRow.landing.files) }} 文件</span>
+            <span class="sep"></span>
+            <span class="faint">已处理</span>
+            <b class="mono">{{ fmtUtc(statusRow.doneMs) }}</b>
+            <span v-if="statusRow.doneMs" class="ok-text" title="ADS 已写出">✓</span>
+            <span v-if="statusRow.doneLayer" class="faint">{{ statusRow.doneLayer }}</span>
+            <span v-if="statusRow.durationMs !== null">{{ fmtDuration(statusRow.durationMs) }}</span>
+          </div>
+          <div class="status-right">
+            <el-tag v-if="scanKpi.stale" size="small" type="warning" effect="light">库存过期</el-tag>
+            <span class="faint">
+              库存扫描 {{ scanKpi.lastScannedAt ? fmtUtc(scanKpi.lastScannedAt) : '未扫描' }} UTC
+            </span>
+            <span class="faint">最后更新 {{ fmtUtc(calendar.generatedAt) }} UTC</span>
+            <el-button size="small" text :loading="loading" @click="load">刷新</el-button>
+          </div>
+        </div>
+        <div class="status-sub">
+          <el-tag size="small" effect="plain">源 {{ calendar.source }}</el-tag>
+          <el-tag size="small" effect="plain" type="info">{{ calendar.from }} → {{ calendar.to }}</el-tag>
+          <span class="faint">60s 轮询 · 服务端缓存 120s · 页面切到后台时暂停</span>
+        </div>
+      </el-card>
+
+      <div class="kpi-grid">
+        <button
+          type="button"
+          class="kpi"
+          :class="{ active: statusFilter === 'all' }"
+          title="今日到达按 arrived_ms 归集；arrivedBytes 是这些业务日目录的当前大小之和，不是今日新增字节。环比只按字节算，行数重投会翻倍。"
+          @click="setFilter('all')"
+        >
+          <span class="kpi-head">
+            <span>今日到达</span>
+            <span class="scope">按到达时间</span>
+          </span>
+          <span class="kpi-value">{{ fmtBytes(todayKpi.arrivedBytes) }}</span>
+          <span class="kpi-sub">
+            <span>{{ fmtNum(todayKpi.arrivedFiles) }} 文件 · 覆盖 {{ todayKpi.coveredBizDates ?? 0 }} 个业务日</span>
+            <span :class="deltaClass()">{{ deltaText() }}（按字节）</span>
+          </span>
+        </button>
+
+        <button
+          type="button"
+          class="kpi"
+          :class="{ active: statusFilter === 'all' }"
+          title="覆盖业务日 = 今天到达的批次覆盖了几个业务日。单源单分区下平时为 1，大于 1 说明发生了迟到批次，它不是日常指标。"
+          @click="setFilter('all')"
+        >
+          <span class="kpi-head">
+            <span>覆盖业务日</span>
+            <span class="scope">今日到达</span>
+          </span>
+          <span class="kpi-value">{{ todayKpi.coveredBizDates ?? 0 }}</span>
+          <span class="kpi-sub">
+            <span>迟到探测器</span>
+            <span>平时为 1，大于 1 说明一个到达批次覆盖多个业务日</span>
+          </span>
+        </button>
+
+        <button
+          type="button"
+          class="kpi"
+          :class="{ active: statusFilter === 'gap' }"
+          title="有缺口 = 断链 + 残差 + 未扫描/读不到，不含「本来就没有数据」的日子。计数满足 done + partial + missing + noData + unknown = 业务日数。"
+          @click="setFilter('gap')"
+        >
+          <span class="kpi-head">
+            <span>有缺口</span>
+            <span class="scope">区间内</span>
+          </span>
+          <span class="kpi-value">{{ gapCount }}</span>
+          <span class="kpi-sub">
+            <span>
+              断链 {{ rangeKpi.missing ?? 0 }} · 残差 {{ rangeKpi.partial ?? 0 }} · 未扫描/读不到
+              {{ rangeKpi.unknown ?? 0 }}
+            </span>
+            <span>失败运行 {{ rangeKpi.failedRunDays ?? 0 }} 天</span>
+          </span>
+        </button>
+
+        <button
+          type="button"
+          class="kpi kpi-danger"
+          :class="{ active: statusFilter === 'overdue' }"
+          title="业务日 D 的落地目录应在 D+1 的到达期限（UTC，默认 06:00）之前出现且 ready=true；库存过期时不判到期。"
+          @click="setFilter('overdue')"
+        >
+          <span class="kpi-head">
+            <span>应到未到</span>
+            <span class="scope">按到达期限</span>
+          </span>
+          <span class="kpi-value">{{ rangeKpi.overdue ?? 0 }}</span>
+          <span class="kpi-sub">
+            <span>{{ (rangeKpi.overdue ?? 0) > 0 ? '● 有日期过了期限仍未就绪' : '没有到期限未到的日期' }}</span>
+            <span>只判 LANDING，不把处理慢算成上游没到</span>
+          </span>
+        </button>
+      </div>
+
+      <el-card>
+        <template #header>
+          <div class="card-head">
+            <div class="head-left">
+              <span class="card-title">时间轴</span>
+              <el-tag size="small" effect="plain">{{ days.length }} 个业务日</el-tag>
+              <el-tag v-if="axis === 'ARRIVAL_DATE'" size="small" type="info" effect="light">
+                柱按到达日归集，阶段行仍按业务日
+              </el-tag>
+            </div>
+            <div class="extra">
+              <el-radio-group v-model="axis" size="small" @change="onAxisChange">
+                <el-radio-button value="BIZ_DATE">业务日</el-radio-button>
+                <el-radio-button value="ARRIVAL_DATE">到达日</el-radio-button>
+              </el-radio-group>
+              <el-button-group>
+                <el-button
+                  v-for="windowDays in WINDOWS"
+                  :key="windowDays"
+                  size="small"
+                  :type="spanDays === windowDays ? 'primary' : ''"
+                  @click="applyWindow(windowDays)"
+                >
+                  {{ windowDays }} 天
+                </el-button>
+              </el-button-group>
+            </div>
+          </div>
+        </template>
+
+        <div class="range-bar">
+          <span class="faint note">区间</span>
+          <el-date-picker
+            v-model="fromInput"
+            type="date"
+            size="small"
+            value-format="YYYY-MM-DD"
+            placeholder="起始 YYYY-MM-DD"
+            class="date-input"
+            @change="onRangeChange"
+          />
+          <span class="faint">→</span>
+          <el-date-picker
+            v-model="toInput"
+            type="date"
+            size="small"
+            value-format="YYYY-MM-DD"
+            placeholder="结束 YYYY-MM-DD"
+            class="date-input"
+            @change="onRangeChange"
+          />
+          <el-button size="small" text @click="applyWindow(14)">回到 14 天</el-button>
+          <span class="faint note">最大跨度 92 天；超出请分批查询，接口不截断</span>
+        </div>
+
+        <div class="timeline-split">
+          <div class="tl-scroll">
+            <div class="tl-grid" :style="gridStyle">
+              <div class="tl-corner">业务日</div>
+              <div
+                v-for="row in rows"
+                :key="`date-${row.date}`"
+                class="tl-date"
+                :class="{ future: row.future }"
+                :title="`${row.date}${row.future ? '（未来）' : ''}${isOverdue(row) ? ' · 应到未到' : ''}`"
+                @click="openDrawer(row.date)"
+              >
+                {{ row.date.slice(5) }}
+              </div>
+
+              <div class="tl-row-label" title="到达量用字节，不用行数；重投不改 bytes">到达量</div>
+              <div
+                v-for="row in rows"
+                :key="`bar-${row.date}`"
+                class="tl-bar-cell"
+                :title="barTitle(row)"
+                @click="openDrawer(row.date)"
+              >
+                <div class="tl-bar" :style="{ height: barHeight(row) }"></div>
+              </div>
+
+              <template v-for="layer in LAYERS" :key="layer.key">
+                <div class="tl-row-label" :title="`${layer.label} · ${layer.name}`">{{ layer.label }}</div>
+                <div v-for="row in rows" :key="`${layer.key}-${row.date}`" class="tl-cell-wrap">
+                  <button
+                    type="button"
+                    class="tl-cell"
+                    :class="[
+                      statusClass(row[layer.prop]?.status),
+                      {
+                        future: row.future,
+                        stale: layer.key === 'LANDING' && row.landing?.stale
+                      }
+                    ]"
+                    :title="cellTooltip(row, row[layer.prop])"
+                    :aria-label="`${row.date} ${layer.label} ${statusText(row[layer.prop]?.status)}`"
+                    @click="openDrawer(row.date)"
+                  >
+                    {{ row.future ? '·' : statusGlyph(row[layer.prop]?.status) }}
+                    <span
+                      v-if="layer.key === 'LANDING' && isOverdue(row)"
+                      class="dot-overdue"
+                      title="应到未到"
+                    ></span>
+                    <span
+                      v-if="layer.key === 'ODS' && Number(row.ods?.batches) > 1"
+                      class="tri-batch"
+                      title="重投：多个批次"
+                    ></span>
+                  </button>
+                </div>
+              </template>
+
+              <div class="tl-row-label" title="运行记录只是旁证：一次运行可能写多天">RUN</div>
+              <div
+                v-for="row in rows"
+                :key="`run-${row.date}`"
+                class="tl-signal"
+                :class="runClass(row)"
+                :title="runTitle(row)"
+              >
+                {{ runGlyph(row) }}
+              </div>
+
+              <div class="tl-row-label" title="按 logical_date 归集；全表口径不并入任何一天">DQ</div>
+              <div
+                v-for="row in rows"
+                :key="`dq-${row.date}`"
+                class="tl-signal"
+                :class="dqClass(row)"
+                :title="dqTitle(row)"
+              >
+                {{ dqGlyph(row) }}
+              </div>
+            </div>
+          </div>
+
+          <aside class="panel">
+            <div class="panel-head">区间状态</div>
+            <div class="panel-row" :class="{ active: statusFilter === 'done' }" @click="setFilter('done')">
+              <span>完成</span>
+              <b>{{ rangeKpi.done ?? 0 }}</b>
+              <span class="panel-bar"><i :style="{ width: `${percent(rangeKpi.done)}%` }"></i></span>
+              <span class="faint">{{ percent(rangeKpi.done) }}%</span>
+            </div>
+            <div class="panel-row" :class="{ active: statusFilter === 'gap' }" @click="setFilter('gap')">
+              <span>有缺口</span>
+              <b>{{ gapCount }}</b>
+              <span class="panel-bar warn"><i :style="{ width: `${percent(gapCount)}%` }"></i></span>
+              <span class="faint">{{ percent(gapCount) }}%</span>
+            </div>
+            <div class="panel-row" :class="{ active: statusFilter === 'missing' }" @click="setFilter('missing')">
+              <span>· 断链</span>
+              <b>{{ rangeKpi.missing ?? 0 }}</b>
+              <span class="panel-bar err"><i :style="{ width: `${percent(rangeKpi.missing)}%` }"></i></span>
+              <span class="faint">{{ percent(rangeKpi.missing) }}%</span>
+            </div>
+            <div class="panel-row" :class="{ active: statusFilter === 'partial' }" @click="setFilter('partial')">
+              <span>· 残差</span>
+              <b>{{ rangeKpi.partial ?? 0 }}</b>
+              <span class="panel-bar warn"><i :style="{ width: `${percent(rangeKpi.partial)}%` }"></i></span>
+              <span class="faint">{{ percent(rangeKpi.partial) }}%</span>
+            </div>
+            <div class="panel-row" :class="{ active: statusFilter === 'nodata' }" @click="setFilter('nodata')">
+              <span>无数据</span>
+              <b>{{ rangeKpi.noData ?? 0 }}</b>
+              <span class="panel-bar"><i :style="{ width: `${percent(rangeKpi.noData)}%` }"></i></span>
+              <span class="faint">{{ percent(rangeKpi.noData) }}%</span>
+            </div>
+            <div class="panel-row" :class="{ active: statusFilter === 'unknown' }" @click="setFilter('unknown')">
+              <span>未扫描/读不到</span>
+              <b>{{ rangeKpi.unknown ?? 0 }}</b>
+              <span class="panel-bar warn"><i :style="{ width: `${percent(rangeKpi.unknown)}%` }"></i></span>
+              <span class="faint">{{ percent(rangeKpi.unknown) }}%</span>
+            </div>
+
+            <div class="panel-divider"></div>
+            <div class="running-line">
+              <span class="running-dot"></span>
+              运行中 {{ kpi.running ?? 0 }}
+              <span class="faint">来自服务状态库，不是湖表</span>
+            </div>
+            <div class="panel-divider"></div>
+            <div class="panel-head">失败明细</div>
+            <div v-if="!failedDays.length" class="faint note">区间内没有失败的运行记录</div>
+            <button
+              v-for="row in failedDays.slice(0, 6)"
+              :key="`fail-${row.date}`"
+              type="button"
+              class="fail-item"
+              :class="{ active: statusFilter === 'failed' }"
+              @click="setFilter('failed')"
+            >
+              <span class="mono">{{ row.date }}</span>
+              <span class="err-text">{{ fmtJobStatus(row.run?.lastStatus) }}</span>
+              <span class="faint">{{ fmtUtc(row.run?.lastFinishedMs) }}</span>
+            </button>
+            <button v-if="failedDays.length" type="button" class="fail-more" @click="setFilter('failed')">
+              查看全部 {{ failedDays.length }} 天
+            </button>
+          </aside>
+        </div>
+
+        <div class="legend">
+          <span v-for="status in ['OK', 'PARTIAL', 'MISSING', 'NO_DATA']" :key="status" class="legend-item">
+            <i class="swatch" :class="statusClass(status)"></i>
+            {{ statusText(status) }}
+          </span>
+          <span class="legend-item"><i class="swatch is-unknown"></i>未扫描 / 读不到</span>
+          <span class="legend-item">△ 重投</span>
+          <span class="legend-item"><i class="dot-inline"></i>应到未到</span>
+          <span class="legend-item">斜纹 = 未知</span>
+          <span class="legend-item">虚线框 = 未来</span>
+          <span class="legend-item">时间均为 UTC</span>
+        </div>
+      </el-card>
+
+      <el-card>
+        <template #header>
+          <div class="card-head">
+            <div class="head-left">
+              <span class="card-title">明细表</span>
+              <el-tag size="small" effect="plain">{{ filteredRows.length }} / {{ rows.length }} 个业务日</el-tag>
+              <el-tag v-if="statusFilter !== 'all'" size="small" type="primary" effect="light">
+                筛选：{{ FILTER_LABEL[statusFilter] }}
+              </el-tag>
+            </div>
+            <div class="extra">
+              <span class="faint note">点击行打开抽屉：运行、DQ、入湖批次与回填命令</span>
+              <el-button v-if="statusFilter !== 'all'" size="small" text @click="setFilter('all')">清除筛选</el-button>
+            </div>
+          </div>
+        </template>
+
+        <el-table
+          :data="filteredRows"
+          row-key="date"
+          size="small"
+          stripe
+          style="width: 100%"
+          empty-text="没有匹配的业务日"
+          @row-click="openRow"
+        >
+          <el-table-column prop="date" label="数据日期" width="104" sortable>
+            <template #default="{ row }">
+              <span class="date-cell">
+                <span class="mono">{{ row.date }}</span>
+                <el-tag v-if="row.future" size="small" type="info" effect="plain" class="inline-tag">未来</el-tag>
+                <span v-if="isOverdue(row)" class="overdue-dot" title="应到未到：到了期限仍不满足">●</span>
+              </span>
+            </template>
+          </el-table-column>
+
+          <el-table-column label="到达时间" width="126">
+            <template #default="{ row }">
+              <template v-if="row.landing?.arrivedMs !== null && row.landing?.arrivedMs !== undefined">
+                <span class="mono">{{ fmtUtc(row.landing.arrivedMs) }}</span>
+                <el-tag
+                  v-if="row.landing.arrivalBasis === 'FILE_MTIME'"
+                  size="small"
+                  type="info"
+                  effect="plain"
+                  class="inline-tag basis-tag"
+                  title="没有 _SUCCESS，用文件 mtime 估算，仅供参考"
+                >
+                  参考
+                </el-tag>
+                <span v-if="row.landing.stale" class="stale-mark" title="库存过期：这是上一次扫描的结果">⚠</span>
+              </template>
+              <span v-else-if="row.landing?.status === 'UNKNOWN'" class="faint">未扫描</span>
+              <span v-else class="faint">—</span>
+            </template>
+          </el-table-column>
+
+          <el-table-column
+            label="到达量"
+            width="78"
+            align="right"
+            sortable
+            :sort-method="(a, b) => Number(a.landing?.bytes || 0) - Number(b.landing?.bytes || 0)"
+          >
+            <template #default="{ row }">
+              <span class="mono">{{ fmtBytes(row.landing?.bytes) }}</span>
+            </template>
+          </el-table-column>
+
+          <el-table-column label="文件/批次" width="78">
+            <template #default="{ row }">
+              <span class="mono">{{ fmtNum(row.landing?.files) }}</span>
+              <span class="faint"> / </span>
+              <span class="mono" :class="{ 'warn-text': Number(row.ods?.batches) > 1 }">
+                {{ fmtNum(row.ods?.batches) }}
+              </span>
+              <span v-if="Number(row.ods?.batches) > 1" class="batch-mark" title="重投过多个批次">△</span>
+            </template>
+          </el-table-column>
+
+          <el-table-column label="状态" width="106">
+            <template #default="{ row }">
+              <el-tag
+                size="small"
+                :type="statusType(row.overall)"
+                effect="light"
+                :class="{ 'tag-unknown': row.overall === 'UNKNOWN' }"
+              >
+                {{ row.statusLabel }}
+              </el-tag>
+              <span v-if="row.dq?.status === 'ERROR'" class="dq-dot" title="质量检查有 ERROR 失败">●</span>
+            </template>
+          </el-table-column>
+
+          <el-table-column label="完成时间" width="112">
+            <template #default="{ row }">
+              <span
+                v-if="row.doneMs"
+                class="mono"
+                :title="row.doneLayer === 'DWD' ? 'ADS 还没有数据，退回 silver 最后写入时间' : 'ADS 最后写入时间'"
+              >
+                {{ fmtUtc(row.doneMs) }}
+              </span>
+              <span v-else class="faint">—</span>
+            </template>
+          </el-table-column>
+
+          <el-table-column label="耗时" width="80" align="right">
+            <template #default="{ row }">
+              <span class="mono">{{ row.durationMs !== null ? fmtDuration(row.durationMs) : '—' }}</span>
+            </template>
+          </el-table-column>
+
+          <el-table-column label="操作" width="150">
+            <template #default="{ row }">
+              <div class="ops" @click.stop>
+                <button type="button" class="op-link" @click="openDrawer(row.date)">详情</button>
+                <button
+                  type="button"
+                  class="op-link"
+                  title="复制回填命令（只复制文本，不在页面触发作业）"
+                  @click="copyBackfill(row)"
+                >
+                  复制回填命令
+                </button>
+                <a
+                  v-if="row.ods?.lastRunId"
+                  class="op-link mono"
+                  :href="runHref(row.ods.lastRunId)"
+                  title="最近一次入湖运行日志"
+                  @click.stop
+                >
+                  日志
+                </a>
+                <span v-else class="faint note" title="没有可跳转的入湖运行">日志</span>
+              </div>
+            </template>
+          </el-table-column>
+        </el-table>
+      </el-card>
+    </template>
+
+    <el-drawer
+      :model-value="drawerOpen"
+      :title="drawerTitle"
+      size="680px"
+      destroy-on-close
+      @close="closeDrawer()"
+    >
+      <div v-if="detailLoading" class="state-box">
+        <el-icon class="is-loading loading-icon"><Loading /></el-icon>
+        <span class="faint note">正在读取单日详情…</span>
+      </div>
+
+      <ErrorNotice v-else-if="detailError" :error="detailError" title="单日详情读取失败" @retry="reloadDetail" />
+
+      <template v-else-if="detail">
+        <div class="drawer-top">
+          <el-tag size="small" effect="plain">{{ detail.source }}</el-tag>
+          <el-tag v-if="drawerDay" size="small" :type="statusType(drawerDay.overall)" effect="light">
+            {{ drawerDay.statusLabel }}
+          </el-tag>
+          <el-tag v-if="drawerDay?.future" size="small" type="info" effect="plain">未来日期</el-tag>
+          <el-tag v-if="isOverdue(drawerDay)" size="small" type="danger" effect="light">应到未到</el-tag>
+          <el-tag v-if="drawerDay?.run?.failed" size="small" type="danger" effect="plain">有失败运行</el-tag>
+        </div>
+
+        <el-alert
+          v-if="isOverdue(drawerDay)"
+          type="error"
+          :closable="false"
+          show-icon
+          title="到了到达期限仍不满足（目录不存在、文件数不达标或未就绪）"
+        />
+        <el-alert
+          v-if="drawerDay?.landing?.stale"
+          type="warning"
+          :closable="false"
+          show-icon
+          title="库存已过期：这是上一次扫描的结果，不能据此判断上游「没到」"
+        />
+
+        <div class="section-title">四层状态</div>
+        <el-table :data="detail.cells" size="small" style="width: 100%">
+          <el-table-column label="层" width="92">
+            <template #default="{ row }"><span class="mono">{{ row.layer }}</span></template>
+          </el-table-column>
+          <el-table-column label="状态" width="106">
+            <template #default="{ row }">
+              <el-tag size="small" :type="statusType(row.status)" effect="light">{{ statusText(row.status) }}</el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column label="关键数字" min-width="250">
+            <template #default="{ row }"><span class="mono">{{ cellSummary(row) }}</span></template>
+          </el-table-column>
+          <el-table-column label="时间" width="138">
+            <template #default="{ row }"><span class="faint">{{ cellTime(row) }}</span></template>
+          </el-table-column>
+        </el-table>
+
+        <div class="section-title">跨层对账</div>
+        <div v-if="reconciliationItems().length" class="recon-grid">
+          <div v-for="item in reconciliationItems()" :key="item.key" class="recon-item" :title="item.hint">
+            <span class="faint">{{ item.label }}</span>
+            <b :class="item.tone ? `tone-${item.tone}` : ''">{{ item.value }}</b>
+          </div>
+        </div>
+        <div v-else class="faint note">这一天没有对账数据</div>
+        <div class="faint note recon-note">
+          灰=正常现象（迟到、搬日、重复事件）；红=要动手：`staleMissing` 与恒等式 1/2 残差。对账窗口右边界多取一天（to + 1）。
+        </div>
+
+        <div class="section-title">端到端延迟</div>
+        <div class="latency-line">
+          <span class="faint">到达 → DWD</span>
+          <b class="mono">{{ drawerDay?.latency?.arriveToDwdMs !== null ? fmtDuration(drawerDay?.latency?.arriveToDwdMs) : '—' }}</b>
+          <span class="faint">到达 → ADS</span>
+          <b class="mono">{{ drawerDay?.latency?.arriveToAdsMs !== null ? fmtDuration(drawerDay?.latency?.arriveToAdsMs) : '—' }}</b>
+          <span class="faint note">数据派生（silver/gold 的 max(updated_at) − arrived_ms），不是作业耗时</span>
+        </div>
+
+        <div class="section-title">当日运行</div>
+        <el-table v-if="detail.runs?.length" :data="detail.runs" size="small" style="width: 100%">
+          <el-table-column label="运行" min-width="180">
+            <template #default="{ row }">
+              <a class="run-link mono" :href="runHref(row.runId)">{{ row.runId }}</a>
+            </template>
+          </el-table-column>
+          <el-table-column prop="job" label="作业" width="96" />
+          <el-table-column label="状态" width="92">
+            <template #default="{ row }">
+              <el-tag size="small" :type="tagType(statusTone(row.status))" effect="light">{{ fmtJobStatus(row.status) }}</el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column label="退出码" width="76" align="right">
+            <template #default="{ row }">
+              <span v-if="row.exitCode === null || row.exitCode === undefined" class="faint">—</span>
+              <span v-else :class="row.exitCode === 0 ? 'mono ok-text' : 'mono err-text'">{{ row.exitCode }}</span>
+            </template>
+          </el-table-column>
+          <el-table-column label="耗时" width="86" align="right">
+            <template #default="{ row }"><span class="mono">{{ fmtDuration(row.durationMs) }}</span></template>
+          </el-table-column>
+          <el-table-column label="开始/结束" width="170">
+            <template #default="{ row }">
+              <span class="faint mono">{{ fmtUtc(row.startedMs) }} / {{ fmtUtc(row.finishedMs) }}</span>
+            </template>
+          </el-table-column>
+          <el-table-column label="说明" min-width="120">
+            <template #default="{ row }">
+              <span class="faint">{{ row.failureClass ? fmtFailureClass(row.failureClass) : row.message || '—' }}</span>
+            </template>
+          </el-table-column>
+        </el-table>
+        <div v-else class="faint note">该日没有 logical_date 对应的运行记录</div>
+
+        <div class="section-title">质量检查</div>
+        <el-table v-if="detail.dq?.length" :data="detail.dq" size="small" style="width: 100%">
+          <el-table-column prop="check" label="检查项" min-width="150" />
+          <el-table-column label="级别" width="86">
+            <template #default="{ row }">
+              <el-tag size="small" :type="row.severity === 'ERROR' ? 'danger' : 'warning'" effect="light">
+                {{ row.severity }}
+              </el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column label="实测" width="88" align="right">
+            <template #default="{ row }"><span class="mono">{{ fmtNum(row.observed) }}</span></template>
+          </el-table-column>
+          <el-table-column label="阈值" width="88" align="right">
+            <template #default="{ row }"><span class="mono">{{ fmtNum(row.threshold) }}</span></template>
+          </el-table-column>
+          <el-table-column label="结论" width="76">
+            <template #default="{ row }">
+              <el-tag size="small" :type="row.passed ? 'success' : 'danger'" effect="light">
+                {{ row.passed ? '通过' : '失败' }}
+              </el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column label="证据" min-width="150">
+            <template #default="{ row }">
+              <span class="mono evidence" :title="row.detail || ''">{{ row.detail || '—' }}</span>
+            </template>
+          </el-table-column>
+        </el-table>
+        <div v-else class="faint note">该日没有按日的质量检查；全表口径（logical_date=NULL）不并入任何一天</div>
+
+        <div class="section-title">入湖批次（按 run_id）</div>
+        <el-table v-if="detail.bronzeBatches?.length" :data="detail.bronzeBatches" size="small" style="width: 100%">
+          <el-table-column label="运行" min-width="200">
+            <template #default="{ row }">
+              <a class="run-link mono" :href="runHref(row.runId)">{{ row.runId }}</a>
+            </template>
+          </el-table-column>
+          <el-table-column label="行数" width="100" align="right">
+            <template #default="{ row }"><span class="mono">{{ fmtNum(row.rows) }}</span></template>
+          </el-table-column>
+          <el-table-column label="首次入湖" width="126">
+            <template #default="{ row }"><span class="faint mono">{{ fmtUtc(row.firstIngest) }}</span></template>
+          </el-table-column>
+          <el-table-column label="最后入湖" width="126">
+            <template #default="{ row }"><span class="faint mono">{{ fmtUtc(row.lastIngest) }}</span></template>
+          </el-table-column>
+        </el-table>
+        <div v-else class="faint note">该日没有 bronze 行（或者还没跑过 ingest）</div>
+
+        <div class="section-title">下一步</div>
+        <div class="next-action">
+          <pre>{{ detail.nextAction || '—' }}</pre>
+          <el-button v-if="extractCommand(detail.nextAction)" size="small" @click="copyCommand(detail.nextAction)">
+            复制命令
+          </el-button>
+        </div>
+
+        <div class="faint note drawer-note">
+          本页只读聚合：没有逐文件清单，文件级明细请到落地区查看（`spark-batch --job show` 或对象存储控制台）。
+          跨作业的 run_id 不能拼成同一条 DAG（回填按作业各自编号），抽屉只按 logical_date 关联运行记录。
+        </div>
+      </template>
+    </el-drawer>
+  </div>
+</template>
+
+<style scoped>
+.pipeline {
+  display: grid;
+  gap: 14px;
+}
+
+.card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.head-left,
+.extra {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.card-title {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.note {
+  font-size: 11.5px;
+}
+
+.status-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.status-main {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 12.5px;
+}
+
+.status-main b {
+  font-weight: 600;
+}
+
+.status-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 11.5px;
+}
+
+.status-sub {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 8px;
+  font-size: 11.5px;
+}
+
+.sep {
+  width: 1px;
+  height: 14px;
+  background: var(--border);
+  display: inline-block;
+}
+
+.kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.kpi {
+  text-align: left;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 12px 14px;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  display: grid;
+  gap: 6px;
+  transition: border-color 0.15s ease;
+}
+
+.kpi:hover {
+  border-color: #2f3a4b;
+}
+
+.kpi.active {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent-weak);
+}
+
+.kpi-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.kpi-value {
+  font-family: var(--mono);
+  font-size: 24px;
+  font-weight: 600;
+  line-height: 1.2;
+}
+
+.kpi-danger .kpi-value {
+  color: var(--err);
+}
+
+.kpi-sub {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 11.5px;
+  color: var(--faint);
+}
+
+.scope {
+  font-size: 10.5px;
+  color: var(--faint);
+  border: 1px solid var(--border-soft);
+  border-radius: 999px;
+  padding: 0 6px;
+  line-height: 16px;
+}
+
+.delta-up {
+  color: var(--ok);
+}
+
+.delta-down {
+  color: var(--warn);
+}
+
+.delta-flat {
+  color: var(--faint);
+}
+
+.range-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+
+.date-input {
+  width: 138px;
+}
+
+.timeline-split {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 248px;
+  gap: 14px;
+  align-items: start;
+}
+
+.tl-scroll {
+  overflow-x: auto;
+  overflow-y: hidden;
+  border: 1px solid var(--border-soft);
+  border-radius: 8px;
+}
+
+.tl-grid {
+  display: grid;
+  align-items: stretch;
+  min-width: max-content;
+}
+
+.tl-corner,
+.tl-row-label {
+  position: sticky;
+  left: 0;
+  z-index: 2;
+  background: var(--panel);
+  border-right: 1px solid var(--border-soft);
+  border-bottom: 1px solid var(--border-soft);
+  color: var(--faint);
+  font-size: 11px;
+  display: flex;
+  align-items: center;
+  padding: 0 8px;
+  height: 28px;
+}
+
+.tl-corner {
+  height: 28px;
+}
+
+.tl-date {
+  height: 28px;
+  line-height: 28px;
+  text-align: center;
+  font-family: var(--mono);
+  font-size: 9px;
+  letter-spacing: -0.2px;
+  padding: 0 1px;
+  color: var(--faint);
+  border-bottom: 1px solid var(--border-soft);
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.tl-date:hover {
+  color: var(--text);
+}
+
+.tl-date.future {
+  opacity: 0.5;
+}
+
+.tl-bar-cell {
+  height: 44px;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  border-bottom: 1px solid var(--border-soft);
+  padding: 2px;
+  cursor: pointer;
+}
+
+.tl-bar-cell:hover {
+  background: rgba(90, 162, 240, 0.06);
+}
+
+.tl-bar {
+  width: 72%;
+  background: linear-gradient(180deg, var(--accent), #2f6dab);
+  border-radius: 2px 2px 0 0;
+  transition: height 0.2s ease;
+}
+
+.tl-cell-wrap {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-bottom: 1px solid var(--border-soft);
+  min-height: 30px;
+}
+
+.tl-cell {
+  position: relative;
+  width: 22px;
+  height: 22px;
+  border-radius: 5px;
+  border: 1px solid transparent;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  font: 11px/1 var(--mono);
+  cursor: pointer;
+}
+
+.tl-cell:hover {
+  filter: brightness(1.18);
+}
+
+.tl-cell.is-ok {
+  background: var(--ok);
+  color: #062016;
+}
+
+.tl-cell.is-partial {
+  background: var(--warn);
+  color: #231a06;
+}
+
+.tl-cell.is-missing {
+  background: var(--err);
+  color: #2a0707;
+}
+
+.tl-cell.is-nodata {
+  background: #333d4d;
+  color: var(--muted);
+}
+
+.tl-cell.is-unknown {
+  background: repeating-linear-gradient(45deg, #2b3442, #2b3442 3px, #1d2531 3px, #1d2531 6px);
+  color: #a9b3c1;
+}
+
+.tl-cell.future {
+  outline: 1px dashed var(--faint);
+}
+
+.tl-cell.stale {
+  opacity: 0.48;
+}
+
+.dot-overdue {
+  position: absolute;
+  top: -3px;
+  right: -3px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--err);
+  border: 1px solid var(--panel);
+}
+
+.tri-batch {
+  position: absolute;
+  right: -1px;
+  bottom: -1px;
+  width: 0;
+  height: 0;
+  border-left: 5px solid transparent;
+  border-bottom: 5px solid var(--accent);
+}
+
+.tl-signal {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 26px;
+  border-bottom: 1px solid var(--border-soft);
+  font-family: var(--mono);
+  font-size: 11px;
+}
+
+.sig-ok {
+  color: var(--ok);
+}
+
+.sig-warn {
+  color: var(--warn);
+}
+
+.sig-err {
+  color: var(--err);
+}
+
+.sig-none {
+  color: var(--faint);
+}
+
+.panel {
+  border: 1px solid var(--border-soft);
+  border-radius: 8px;
+  padding: 10px;
+  display: grid;
+  gap: 8px;
+  background: var(--panel-2);
+}
+
+.panel-head {
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.panel-row {
+  display: grid;
+  grid-template-columns: 1fr auto 52px auto;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 6px;
+  border-radius: 6px;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.panel-row:hover {
+  background: rgba(90, 162, 240, 0.08);
+}
+
+.panel-row.active {
+  background: var(--accent-weak);
+}
+
+.panel-row b {
+  font-family: var(--mono);
+}
+
+.panel-bar {
+  height: 4px;
+  background: var(--border);
+  border-radius: 2px;
+  overflow: hidden;
+}
+
+.panel-bar i {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+}
+
+.panel-bar.warn i {
+  background: var(--warn);
+}
+
+.panel-bar.err i {
+  background: var(--err);
+}
+
+.panel-divider {
+  height: 1px;
+  background: var(--border-soft);
+  margin: 2px 0;
+}
+
+.running-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  flex-wrap: wrap;
+}
+
+.running-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--warn);
+  display: inline-block;
+}
+
+.fail-item {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 0 6px;
+  text-align: left;
+  border: 1px solid transparent;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 11.5px;
+  padding: 3px 6px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.fail-item:hover,
+.fail-item.active {
+  background: rgba(255, 111, 111, 0.08);
+  border-color: rgba(255, 111, 111, 0.25);
+}
+
+.fail-item .faint {
+  grid-column: 1 / -1;
+}
+
+.fail-more {
+  text-align: left;
+  background: transparent;
+  border: none;
+  color: var(--accent);
+  font: inherit;
+  font-size: 11.5px;
+  padding: 0 6px;
+  cursor: pointer;
+}
+
+.fail-more:hover {
+  text-decoration: underline;
+}
+
+.legend {
+  display: flex;
+  align-items: center;
+  gap: 10px 14px;
+  flex-wrap: wrap;
+  margin-top: 10px;
+  font-size: 11px;
+  color: var(--faint);
+}
+
+.legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.swatch {
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+  display: inline-block;
+}
+
+.swatch.is-ok {
+  background: var(--ok);
+}
+
+.swatch.is-partial {
+  background: var(--warn);
+}
+
+.swatch.is-missing {
+  background: var(--err);
+}
+
+.swatch.is-nodata {
+  background: #333d4d;
+}
+
+.swatch.is-unknown {
+  background: repeating-linear-gradient(45deg, #2b3442, #2b3442 3px, #1d2531 3px, #1d2531 6px);
+}
+
+.dot-inline {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--err);
+  display: inline-block;
+}
+
+.inline-tag {
+  margin-left: 5px;
+  vertical-align: 1px;
+}
+
+.basis-tag {
+  padding: 0 3px;
+  height: 16px;
+  line-height: 16px;
+  font-size: 10px;
+}
+
+.date-cell {
+  position: relative;
+  display: inline-block;
+  white-space: nowrap;
+}
+
+.overdue-dot {
+  position: absolute;
+  top: -1px;
+  right: -7px;
+  color: var(--err);
+  font-size: 10px;
+}
+
+.stale-mark {
+  margin-left: 4px;
+  color: var(--warn);
+  font-size: 11px;
+}
+
+.batch-mark {
+  color: var(--accent);
+  margin-left: 3px;
+}
+
+.dq-dot {
+  color: var(--err);
+  margin-left: 4px;
+  font-size: 10px;
+}
+
+.tag-unknown {
+  background: repeating-linear-gradient(45deg, #2b3442, #2b3442 3px, #1d2531 3px, #1d2531 6px) !important;
+  color: #c9d2df !important;
+  border-color: #394556 !important;
+}
+
+.ops {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: nowrap;
+}
+
+.op-link {
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--accent);
+  font: inherit;
+  font-size: 11px;
+  line-height: 1.6;
+  text-decoration: none;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.op-link:hover {
+  text-decoration: underline;
+}
+
+.run-link {
+  color: var(--accent);
+  text-decoration: none;
+}
+
+.run-link:hover {
+  text-decoration: underline;
+}
+
+.warn-line {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  line-height: 1.7;
+}
+
+.overdue-dates {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-top: 4px;
+}
+
+.date-chip {
+  border: 1px solid var(--err);
+  background: transparent;
+  color: var(--err);
+  border-radius: 999px;
+  padding: 0 8px;
+  line-height: 18px;
+  font: 11.5px var(--mono);
+  cursor: pointer;
+}
+
+.date-chip:hover {
+  background: rgba(255, 111, 111, 0.12);
+}
+
+.overdue-note {
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.state-box {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 26px 8px;
+}
+
+.loading-icon {
+  font-size: 18px;
+  color: var(--accent);
+}
+
+.drawer-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+
+.section-title {
+  margin: 14px 0 6px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.recon-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.recon-item {
+  display: grid;
+  gap: 2px;
+  padding: 8px 10px;
+  border: 1px solid var(--border-soft);
+  border-radius: 8px;
+  background: var(--panel-2);
+}
+
+.recon-item span {
+  font-size: 11px;
+}
+
+.recon-item b {
+  font-family: var(--mono);
+  font-size: 15px;
+}
+
+.tone-err {
+  color: var(--err);
+}
+
+.tone-muted {
+  color: var(--muted);
+}
+
+.recon-note {
+  margin-top: 6px;
+}
+
+.latency-line {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 12px;
+}
+
+.next-action {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.next-action pre {
+  flex: 1;
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--border-soft);
+  border-radius: 8px;
+  background: var(--panel-2);
+  font: 12px/1.6 var(--mono);
+  color: var(--text);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.drawer-note {
+  margin-top: 14px;
+  line-height: 1.7;
+}
+
+:deep(.el-table th .cell) {
+  white-space: nowrap;
+}
+
+.evidence {
+  display: inline-block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: bottom;
+}
+
+@media (max-width: 1120px) {
+  .timeline-split {
+    grid-template-columns: 1fr;
+  }
+
+  .kpi-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .recon-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 680px) {
+  .kpi-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .recon-grid {
+    grid-template-columns: 1fr;
+  }
+}
+</style>

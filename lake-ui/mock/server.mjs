@@ -138,6 +138,16 @@ const JOBS = [
   { name: 'maintain', title: '表维护', desc: 'rewrite_data_files 合并小文件 + expire_snapshots', group: 'pipeline' },
   { name: 'show', title: '数据概览', desc: '打印三层行数与分区分布', group: 'pipeline', repeatable: true },
   { name: 'verify-sql', title: 'SQL 校验', desc: '用 Spark 执行 Trino 脚本，需要 --sql-file 参数', group: 'other', cliOnly: true, repeatable: true },
+  { name: 'quality', title: '数据质量', desc: '跑七项质量检查，结果写 ops.dq_results', group: 'other' },
+  { name: 'retention', title: '保留治理', desc: '按保留期处理旧分区，默认 dry-run', group: 'other' },
+  { name: 'readiness', title: '数据就绪', desc: '单日闸门：检查落地区分区/schema 是否就绪', group: 'other', repeatable: true },
+  {
+    name: 'readiness-scan',
+    title: '库存扫描',
+    desc: '扫落地区窗口内每天的 dt= 目录，写 INVENTORY 库存行',
+    group: 'other',
+    repeatable: true
+  },
   { name: 'all', title: '全链路', desc: 'init → ingest → transform → quality → maintain → show', group: 'other', featured: true }
 ].map((j) => ({ cliOnly: false, featured: false, repeatable: false, ...j }))
 
@@ -211,6 +221,243 @@ function send(res, status, body, type = 'application/json') {
 
 function queryResult(columns, rows, elapsedMs = 42) {
   return { columns, rows, rowCount: rows.length, truncated: false, elapsedMs, stats: null }
+}
+
+// ---------------------------------------------------------------------------
+// /api/pipeline：形状对齐 PipelineCalendarView / PipelineDayView（P0-3），
+// 让没有 Trino / lake-service 时也能验「到达与处理」页面。
+// ---------------------------------------------------------------------------
+
+const DAY_MS = 86400000
+
+function isoDate(date) {
+  return date.toISOString().slice(0, 10)
+}
+
+function utcToday() {
+  return isoDate(new Date())
+}
+
+function shiftDate(date, days) {
+  return isoDate(new Date(Date.parse(`${date}T00:00:00Z`) + days * DAY_MS))
+}
+
+function validDate(value) {
+  return typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value) ? value : ''
+}
+
+function overallOf(cells) {
+  const states = cells.map((cell) => cell.status)
+  if (states.includes('MISSING')) return 'MISSING'
+  if (states.includes('PARTIAL')) return 'PARTIAL'
+  if (states.every((status) => status === 'NO_DATA')) return 'NO_DATA'
+  if (states.includes('UNKNOWN')) return 'UNKNOWN'
+  return 'OK'
+}
+
+function mockPipelineDay(date, index, scanMs) {
+  const future = date > utcToday()
+  // index=0 是最新一天，往过去推；用固定的几种形态覆盖五色与三个角标
+  const shape = future ? 'future' : ['ok', 'reingest', 'partial', 'missing', 'nodata', 'unknown', 'failed', 'dqerr', 'overdue'][index % 9]
+  const baseBytes = 62 * 1024 * 1024 + index * 1_400_000
+  const files = 84 + (index % 13)
+  const arrived = Date.parse(`${shiftDate(date, 1)}T08:12:00Z`)
+  const ingest = Date.parse(`${shiftDate(date, 1)}T09:00:00Z`)
+  const dwdDone = Date.parse(`${shiftDate(date, 1)}T12:26:00Z`)
+  const adsDone = Date.parse(`${shiftDate(date, 1)}T12:41:00Z`)
+  const overdue = shape === 'overdue'
+  const noLanding = future || shape === 'nodata' || shape === 'unknown' || overdue
+  // 应到未到 = 上游没到，下游自然也没有可处理的数据（与真实服务一致）；未来日期同理
+  const noOds = future || shape === 'nodata' || shape === 'missing' || overdue
+  const noDwd = future || shape === 'nodata' || shape === 'missing' || overdue
+  const noAds = future || shape === 'nodata' || shape === 'missing' || overdue
+
+  const landing = noLanding
+    ? {
+        layer: 'LANDING',
+        status: shape === 'unknown' ? 'UNKNOWN' : 'NO_DATA',
+        reason: null,
+        files: shape === 'unknown' ? null : 0,
+        bytes: shape === 'unknown' ? null : 0,
+        ready: shape === 'unknown' ? null : false,
+        arrivedMs: null,
+        arrivalBasis: null,
+        checkedAt: shape === 'unknown' ? null : new Date(scanMs).toISOString(),
+        stale: false
+      }
+    : {
+        layer: 'LANDING',
+        status: overdue ? 'NO_DATA' : 'OK',
+        reason: overdue ? '落地分区不存在' : null,
+        files: overdue ? 0 : files,
+        bytes: overdue ? 0 : baseBytes,
+        ready: !overdue,
+        arrivedMs: overdue ? null : arrived,
+        arrivalBasis: overdue ? null : 'SUCCESS_MARKER',
+        checkedAt: new Date(scanMs).toISOString(),
+        stale: false
+      }
+
+  const ods = {
+    layer: 'ODS',
+    status: noOds ? (shape === 'missing' ? 'MISSING' : 'NO_DATA') : 'OK',
+    ingestRows: noOds ? 0 : 1160 + index,
+    batches: shape === 'reingest' ? 2 : noOds ? 0 : 1,
+    bizRows: noOds ? 0 : 1150 + index,
+    distinctOrders: noOds ? 0 : 1140 + index,
+    lastRunId: noOds ? null : `mock-ingest-${date}`,
+    lastIngestMs: noOds ? null : ingest
+  }
+
+  const dwd = {
+    layer: 'DWD',
+    status: noDwd ? (shape === 'missing' ? 'MISSING' : 'NO_DATA') : shape === 'partial' ? 'PARTIAL' : 'OK',
+    rows: noDwd ? 0 : 1140 + index,
+    lastUpdatedMs: noDwd ? null : dwdDone
+  }
+
+  const ads = {
+    layer: 'ADS',
+    status: noAds ? (shape === 'missing' ? 'MISSING' : 'NO_DATA') : 'OK',
+    rows: noAds ? 0 : 42,
+    orderCnt: noAds ? 0 : 1132 + index,
+    gmv: noAds ? 0 : 128000.5 + index,
+    lastUpdatedMs: noAds ? null : adsDone
+  }
+
+  const cells = [landing, ods, dwd, ads]
+  const overall = overallOf(cells)
+  const failed = shape === 'failed'
+  const checkedRun = shape === 'dqerr'
+  return {
+    date,
+    future,
+    expected: !future,
+    overdue,
+    overall,
+    cells,
+    latency: {
+      arriveToDwdMs: noLanding || noDwd ? null : dwdDone - arrived,
+      arriveToAdsMs: noLanding || noAds ? null : adsDone - arrived
+    },
+    run: {
+      count: future || (overall === 'NO_DATA' && shape !== 'nodata') ? 0 : 1,
+      failed,
+      lastStatus: failed ? 'FAILED' : 'SUCCEEDED',
+      lastFinishedMs: future ? null : dwdDone
+    },
+    dq: checkedRun
+      ? { status: 'ERROR', checks: 7, failed: 1 }
+      : shape === 'nodata'
+        ? { status: 'NOT_CHECKED', checks: 0, failed: 0 }
+        : { status: 'PASS', checks: 7, failed: 0 },
+    reconciliation: {
+      expected: noDwd ? 0 : 1140 + index,
+      dupEvents: 10,
+      movedOut: shape === 'partial' ? 4 : 0,
+      cancelled: noDwd ? 0 : 8,
+      lateMissing: 0,
+      staleMissing: shape === 'partial' ? 3 : 0,
+      staleRows: 0,
+      goldOrderCntDelta: 0,
+      goldGmvDelta: 0
+    }
+  }
+}
+
+function buildPipelineCalendar(params) {
+  const to = validDate(params.get('to')) || utcToday()
+  const from = validDate(params.get('from')) || shiftDate(to, -13)
+  const total = Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / DAY_MS) + 1
+  const scanMs = Date.now() - 10 * 60000
+  const days = []
+  for (let i = 0; i < total; i += 1) {
+    const date = shiftDate(from, i)
+    days.push(mockPipelineDay(date, total - 1 - i, scanMs))
+  }
+  const count = (status) => days.filter((day) => day.overall === status).length
+  const todayArrived = days.filter((day) => {
+    const arrivedMs = day.cells[0].arrivedMs
+    return arrivedMs !== null && new Date(arrivedMs).toISOString().slice(0, 10) === utcToday()
+  })
+  const todayBytes = todayArrived.reduce((sum, day) => sum + (day.cells[0].bytes || 0), 0)
+  const todayFiles = todayArrived.reduce((sum, day) => sum + (day.cells[0].files || 0), 0)
+  return {
+    source: params.get('source') || 'orders',
+    from,
+    to,
+    generatedAt: new Date().toISOString(),
+    warnings: [],
+    kpi: {
+      today: {
+        arrivedBytes: todayBytes,
+        arrivedFiles: todayFiles,
+        coveredBizDates: todayArrived.length,
+        deltaPctVsYesterday: 12.4,
+        deltaBasis: 'BYTES'
+      },
+      range: {
+        bizDates: days.length,
+        done: count('OK'),
+        partial: count('PARTIAL'),
+        missing: count('MISSING'),
+        noData: count('NO_DATA'),
+        unknown: count('UNKNOWN'),
+        failedRunDays: days.filter((day) => day.run.failed).length,
+        overdue: days.filter((day) => day.overdue).length
+      },
+      running: 1,
+      scan: { lastScannedAt: new Date(scanMs).toISOString(), stale: false }
+    },
+    days
+  }
+}
+
+function buildPipelineDay(rawDate, source) {
+  const date = validDate(rawDate) || utcToday()
+  const calendar = buildPipelineCalendar(new URLSearchParams({ from: date, to: date, source }))
+  const day = calendar.days[0]
+  const runId = `mock-run-${date}`
+  const started = day.cells[1].lastIngestMs || Date.now() - 3600000
+  return {
+    date,
+    source,
+    cells: day.cells,
+    latency: day.latency,
+    runs: [
+      {
+        runId,
+        job: 'transform',
+        status: day.run.lastStatus,
+        exitCode: day.run.failed ? 1 : 0,
+        failureClass: day.run.failed ? 'RETRYABLE' : null,
+        durationMs: 15240000,
+        startedMs: started,
+        finishedMs: day.run.lastFinishedMs,
+        message: day.run.failed ? 'SQL 执行失败：读 silver_orders 超时' : 'completed'
+      }
+    ],
+    dq: [
+      { check: 'bronze_duplicate_rate', severity: 'WARN', observed: 0.03, threshold: 0.05, passed: true, detail: '3/1200', runId },
+      { check: 'silver_unique_order_id', severity: 'ERROR', observed: 0, threshold: 0, passed: true, detail: '0 dup', runId },
+      { check: 'gold_net_revenue_consistency', severity: 'ERROR', observed: 0, threshold: 0, passed: !day.run.failed, detail: day.run.failed ? '3 rows diff' : '0 diff', runId }
+    ],
+    bronzeBatches:
+      day.cells[1].lastIngestMs === null
+        ? []
+        : [
+            {
+              runId,
+              rows: day.cells[1].ingestRows,
+              firstIngest: new Date(day.cells[1].lastIngestMs).toISOString(),
+              lastIngest: new Date(day.cells[1].lastIngestMs + 60000).toISOString()
+            }
+          ],
+    nextAction:
+      day.overall === 'OK' && !day.overdue
+        ? '该日四层均已处理且对账无残差；无需操作。'
+        : `该日存在缺口或残差；先核对根因，再复制执行（只给文本，不在页面触发）：\nbin/dev-batch.sh --job ingest --backfill --logical-date ${date}`
+  }
 }
 
 /** 开一条 SSE 连接，返回 emit(event, data)；调用方自己负责 res.end() */
@@ -368,6 +615,15 @@ const server = http.createServer(async (req, res) => {
   }
 
   if (p === '/api/config') return send(res, 200, config)
+
+  if (p === '/api/pipeline/calendar') {
+    return send(res, 200, buildPipelineCalendar(url.searchParams))
+  }
+
+  if (p.startsWith('/api/pipeline/days/')) {
+    const date = decodeURIComponent(p.slice('/api/pipeline/days/'.length))
+    return send(res, 200, buildPipelineDay(date, url.searchParams.get('source') || 'orders'))
+  }
 
   if (p === '/api/tables') {
     return send(res, 200, TABLES)

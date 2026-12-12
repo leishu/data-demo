@@ -163,6 +163,23 @@ export const api = {
   cancelRun: (id) =>
     request(`/api/batch/runs/${encodeURIComponent(id)}/cancel`, { method: 'POST' }),
 
+  /** 到达与处理监控：from/to/source/axis 都可省略，缺省为近 14 个业务日 */
+  pipelineCalendar: (params = {}) => {
+    const query = new URLSearchParams()
+    for (const [key, value] of Object.entries(params)) {
+      if (value !== null && value !== undefined && value !== '') query.set(key, value)
+    }
+    const suffix = query.toString()
+    return request(`/api/pipeline/calendar${suffix ? `?${suffix}` : ''}`)
+  },
+  /** 单日详情：runs / dq / bronzeBatches / nextAction，只给文本不触发作业 */
+  pipelineDay: (date, source) => {
+    const query = new URLSearchParams()
+    if (source) query.set('source', source)
+    const suffix = query.toString()
+    return request(`/api/pipeline/days/${encodeURIComponent(date)}${suffix ? `?${suffix}` : ''}`)
+  },
+
   /** 最近审计事件（列表 QUERY / AUDITOR 均可；原文调阅/保全另需 AUDITOR） */
   audit: (limit = 100) => request(`/api/audit?limit=${limit}`),
   auditText: (eventId, reason = 'compliance-review') =>

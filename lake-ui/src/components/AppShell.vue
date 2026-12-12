@@ -14,9 +14,10 @@ const NAV = [
   { key: '/tables', label: '表浏览', index: '2' },
   { key: '/semantics', label: '指标', index: '3' },
   { key: '/jobs', label: '批作业', index: '4' },
-  { key: '/audit', label: '审计', index: '5' },
-  { key: '/governance', label: '治理', index: '6' },
-  { key: '/config', label: '配置', index: '7' }
+  { key: '/pipeline', label: '到达与处理', index: '5' },
+  { key: '/audit', label: '审计', index: '6' },
+  { key: '/governance', label: '治理', index: '7' },
+  { key: '/config', label: '配置', index: '8' }
 ]
 
 const activeKey = computed(() => '/' + (route.path.split('/')[1] || 'query'))

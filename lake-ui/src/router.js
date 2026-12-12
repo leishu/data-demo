@@ -5,6 +5,7 @@ import TablesView from './views/TablesView.vue'
 import JobsView from './views/JobsView.vue'
 import SemanticView from './views/SemanticView.vue'
 import AuditView from './views/AuditView.vue'
+import PipelineView from './views/PipelineView.vue'
 import GovernanceView from './views/GovernanceView.vue'
 import ConfigView from './views/ConfigView.vue'
 
@@ -42,6 +43,12 @@ const router = createRouter({
       name: 'audit',
       component: AuditView,
       meta: { title: '审计', subtitle: '最近事件与查询原文保险箱（原文读取需 AUDITOR 角色）' }
+    },
+    {
+      path: '/pipeline',
+      name: 'pipeline',
+      component: PipelineView,
+      meta: { title: '数据到达与处理监控', subtitle: '按业务日看上游到达、四层处理与对账缺口' }
     },
     {
       path: '/governance',

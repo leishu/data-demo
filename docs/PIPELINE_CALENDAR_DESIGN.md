@@ -1,6 +1,6 @@
 # PIPELINE_CALENDAR_DESIGN：源数据到达与处理监控（日期 × 层）
 
-> 状态：**设计已定稿，未实现**（2026-12-11）。v2 同日修订：页面从"日历热力图"改为
+> 状态：**P0-1 ~ P0-4 全部实现**（2026-12-12）。v2 同日修订：页面从"日历热力图"改为
 > 「到达与处理监控」（KPI + 时间轴 + 明细表），并补 `bytes` / `arrived_ms` / 到期规则。
 > v3 同日定稿：四项待拍板已落（主轴 `dt`、独立页、默认 14 日、`bytes`/`arrived_ms` 进 V10），
 > 见 §13；仅"到期期限"一项仍需业务确认，且不阻塞 P0 开发（默认值可配）。
@@ -11,7 +11,13 @@
 > 要提成共用 writer 且 `GATE` 行写 `check_kind`、`92` 必须是单一常量、P0-1→P0-2 不能并行（§10）。
 > 前置已落地：`bronze_orders.source_dt`（V9 / V9b）与 `sql/ingest/bronze_source_dt_accounting.sql`
 > 入湖账——没有这两样，本设计的 ODS 行只能靠猜。
-> 本文只定义要做什么、口径是什么、接口长什么样；不含实现，决策已定（§13），按 §10 分期落地。
+> v6（2026-12-12）P0-1~P0-3 落地，同时把三处「写下去会和本文不一致」的地方按本文收紧：
+> LANDING 的 `STALE` 阈值用 `2 × readiness-ttl`（与 `kpi.scan.stale` 同一条线）、库存**整批一次 append**
+> （一次扫描一个 `checked_ms`，不再 92 次提交）、单目录读失败只影响该天且「整窗读不到」判作业失败；
+> 另把 §6.1 示例里的 `overdue` 改回 `false`，与 §4.5 的公式对齐（原文示例与公式互相矛盾）。
+> v7（2026-12-12）P0-4 页面落地：`#/pipeline`（状态条 + 四张 KPI + 共享时间轴 + 明细表 + 单日抽屉），
+> 只消费 P0-3 的接口形状，不在前端重算口径；`axis=ARRIVAL_DATE` 仅重排柱状图分组，阶段行仍按业务日。
+> 本文只定义要做什么、口径是什么、接口长什么样；决策已定（§13），按 §10 分期落地。
 
 ## 1. 结论
 
@@ -255,6 +261,8 @@ gold 由 `status <> 'CANCELLED'` 排除，差额落在恒等式 1 里，不进 `
 
 `OVERDUE` 不是格子状态（格子仍然只有 §4.3 那五种），而是**某一天的一个标记**：
 `overdue = expected(now) && (cell[LANDING].status ∈ {NO_DATA, MISSING} || !ready)`。
+判据是「**到了没有**」，不是「到得早不早」：目录已在且 `ready=true`、只是那一批的落盘时刻晚于期限，
+不算 `overdue`（迟到的幅度由「到达时间」列和 `latency` 表达，理由见 §6.1）。
 只有 LANDING 参与判定：DWD/ADS 没跑完是"处理慢"，不该和"上游没到"混成一个红点，
 否则运维会去催上游，而实际上是自己的作业挂了。
 
@@ -464,7 +472,7 @@ FROM ranked WHERE rn = 1
     "today": {"arrivedBytes": 73400320, "arrivedFiles": 96, "coveredBizDates": 1,
               "deltaPctVsYesterday": 12.4, "deltaBasis": "BYTES"},
     "range": {"bizDates": 14, "done": 11, "partial": 1, "missing": 1, "noData": 1, "unknown": 0,
-              "failedRunDays": 2, "overdue": 1},
+              "failedRunDays": 2, "overdue": 0},
     "running": 1,
     "scan": {"lastScannedAt": "2026-12-11T13:00:00Z", "stale": false}
   },
@@ -473,7 +481,7 @@ FROM ranked WHERE rn = 1
       "date": "2026-12-10",
       "future": false,
       "expected": true,
-      "overdue": true,
+      "overdue": false,
       "cells": [
         {"layer": "LANDING", "status": "OK", "files": 96, "bytes": 73400320,
          "ready": true, "arrivedMs": 1796976720000, "arrivalBasis": "SUCCESS_MARKER",
@@ -501,18 +509,22 @@ FROM ranked WHERE rn = 1
 `13:00` 扫描库存，`13:10` 页面生成。上一版这四个数字互相对不上（4 小时的状态条配 24 分钟的延迟），
 改稿时按这条链重算了一遍。
 
-另外两处是刻意的：`overdue: true` 与 `LANDING.status: "OK"` 并存——`12-11 08:12` 晚于
-`D+1 06:00` 的期限，这是"到晚了"而不是"没到"，`overdue` 是标记不是状态（§4.5）；
-`days` 只展开一天是为了省篇幅，实际返回 `bizDates` 条。
+另外两处是刻意的：`days` 只展开一天是为了省篇幅，实际返回 `bizDates` 条；
+`overdue=false` 是「到了期限没到」的反面——`12-10` 的目录确实在 `12-11 08:12` 才到，晚于
+`D+1 06:00` 的期限，但它**已经到了**，§4.5 的判据问的是「到了没有」，所以这里不报红点。
+「到晚了」由「到达时间」列和 `latency`（4h14m）表达，不产生 `overdue`：把「晚于期限」也算进去，
+上游习惯性的落盘时刻就会变成每天一个红点（现有夹具本身就是 D+1 上午落盘），页面第一天就失去信号。
+真要把「晚到」纳入考核，应该另立一个日级标记，而不是复用 `overdue`（§12 风险 4）。
 
 字段语义补充：
 
 - `cells[].status` 见 §4.3；`landing.status` 的 `UNKNOWN` 表示"没扫过"，前端文案必须写成
   「未扫描」而不是「无数据」。
 - **`expected` / `overdue` 是 `days[]` 上的日级标记，不是 `cells[]` 的状态。** 接口里没有
-  `status: "OVERDUE"` 这个取值，也不打算有：`overdue=true` 可以和 `LANDING.status="OK"` 同时成立
-  （到晚了，但确实到了，示例里 `12-10` 就是这种情况）。**实现时不要把它归约进状态判定**——
-  那会把"晚到"和"没到"画成同一个颜色，运维会去催一批已经躺在落地区的文件。
+  `status: "OVERDUE"` 这个取值，也不打算有：`overdue=true` 只表示「到了期限还没到」，它可以和
+  `LANDING.status="PARTIAL"`（目录到了、文件数没达标）同时成立，但**不会和 `"OK"` 并存**——
+  已经躺在落地区的文件不该被标红。**实现时不要把它归约进状态判定**：那会把"晚到"和"没到"
+  画成同一个颜色，运维会去催一批已经到货的批次（晚到的口径见 §4.5）。
 - `arrivalBasis`：**直读 `ops.data_readiness.arrival_basis`**（`SUCCESS_MARKER` / `FILE_MTIME` /
   `null`），不从 `reason` 派生——就绪日的 `reason` 是空的，派不出来（§5.3）。前端在 `FILE_MTIME`
   时给"到达时间仅供参考"，不要让人拿它做考核。
@@ -916,10 +928,10 @@ P2 再按角色给默认视图。订阅通知（邮件/IM）不在本期范围�
 
 | 期 | 内容 | 完成标志 |
 |---|---|---|
-| **P0-1 表结构** | `sql/ddl/55` 补四列 + `V10` 迁移 + `Migrations.addReadinessScanColumns` + `InitJob.prepareReadiness` + `ReadinessWriter`（12 字段、双轨 `check_kind`） | 新仓库 `init` 建出的表就有 12 列；老库跑一次 `init` 后同样 12 列 |
-| **P0-2 作业** | `ReadinessScanJob`（`--days` 默认取 `PipelineLimits.MAX_WINDOW_DAYS`、缺目录也写行）+ `LakeJobs` / `BatchApp` 注册 + `withIngestSource` 加白名单 | `POST /api/batch/readiness-scan` 返回 202，`ops.data_readiness` 出现 `check_kind='INVENTORY'` 的窗口行 |
-| **P0-3 接口** | `GET /api/pipeline/calendar`（含 `kpi`）+ `GET /api/pipeline/days/{date}`，8 条查询 | 用 curl 拿到正确的 `date × layer` 矩阵与 KPI，口径单测全绿 |
-| **P0-4 页面** | `PipelineView.vue`：状态条 + KPI + 时间轴 + 明细表 + 抽屉 | 第一眼能答"今天到没到、覆盖几天、还有多少没处理、有没有该到没到" |
+| **P0-1 表结构** ✅ | `sql/ddl/55` 补四列 + `V10` 迁移 + `Migrations.addReadinessScanColumns` + `InitJob.prepareReadiness` + `ReadinessWriter`（12 字段、双轨 `check_kind`） | 新仓库 `init` 建出的表就有 12 列；老库跑一次 `init` 后同样 12 列 |
+| **P0-2 作业** ✅ | `ReadinessScanJob`（`--days` 默认取 `PipelineLimits.MAX_WINDOW_DAYS`、缺目录也写行）+ `LakeJobs` / `BatchApp` 注册 + `withIngestSource` 加白名单 | `POST /api/batch/readiness-scan` 返回 202，`ops.data_readiness` 出现 `check_kind='INVENTORY'` 的窗口行 |
+| **P0-3 接口** ✅ | `GET /api/pipeline/calendar`（含 `kpi`）+ `GET /api/pipeline/days/{date}`，8 条查询 | 用 curl 拿到正确的 `date × layer` 矩阵与 KPI，口径单测全绿 |
+| **P0-4 页面** ✅ | `PipelineView.vue`：状态条 + KPI + 时间轴 + 明细表 + 抽屉 | 第一眼能答"今天到没到、覆盖几天、还有多少没处理、有没有该到没到" |
 | **P1** | `--days 7` 改为读水位线（`max(source_dt)`）；`nextAction` 命令文案 | 窗口从"猜"变成"定义" |
 | **P1** | `dq_results` 的逐日覆盖：日常 quality 顺便给 `--days` 窗口内每天都写一条 | 历史日的 DQ 不再是空白 |
 | **P1** | `data_readiness` 的 retention：按 `checked_ms` 只留最近 30 天（§5.6） | 库存表不退化成年积月累的日志 |
