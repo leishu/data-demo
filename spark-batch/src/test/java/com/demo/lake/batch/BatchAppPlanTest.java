@@ -1,13 +1,16 @@
 package com.demo.lake.batch;
 
+import com.demo.lake.batch.job.ReadinessScanJob;
 import com.demo.lake.common.batch.LakeJobs;
 import com.demo.lake.common.cli.Args;
+import com.demo.lake.common.pipeline.PipelineLimits;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** 锁住 --job all 的作业顺序：新作业要么是链路的一环，要么明确只在显式 --job 时跑。 */
 class BatchAppPlanTest {
@@ -43,5 +46,24 @@ class BatchAppPlanTest {
                 .contains(LakeJobs.FIXTURE_SOURCE));
         assertEquals(List.of(LakeJobs.FIXTURE_SOURCE),
                 BatchApp.resolvePlan(Args.parse(new String[]{"--job", LakeJobs.FIXTURE_SOURCE})));
+    }
+
+    /** 库存扫描是观测链路：注册、进白名单，但不进 --job all（混进全链路只会多一步无意义的 listing） */
+    @Test
+    void 库存扫描可显式触发但不进全链路() {
+        assertTrue(LakeJobs.NAMES.contains(LakeJobs.READINESS_SCAN));
+        assertFalse(BatchApp.resolvePlan(Args.parse(new String[]{"--job", LakeJobs.ALL}))
+                .contains(LakeJobs.READINESS_SCAN));
+        assertEquals(List.of(LakeJobs.READINESS_SCAN),
+                BatchApp.resolvePlan(Args.parse(new String[]{"--job", LakeJobs.READINESS_SCAN})));
+    }
+
+    /**
+     * 常量同源：库存窗口与接口跨度的硬上限必须引用同一个 92。
+     * 这条断言的作用不是测数，是防止作业里写 92、Controller 里再写 92——看起来对、实则复制两份。
+     */
+    @Test
+    void 库存窗口与接口上限同源() {
+        assertEquals(PipelineLimits.MAX_WINDOW_DAYS, ReadinessScanJob.DEFAULT_DAYS);
     }
 }

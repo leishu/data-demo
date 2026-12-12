@@ -34,19 +34,22 @@ public final class LakeJobs {
     public static final String RETENTION = "retention";
     /** 数据就绪信号：只读检查落地区，不写业务数据 */
     public static final String READINESS = "readiness";
+    /** 落地库存扫描：扫落地区窗口内每天写 INVENTORY 行，不读文件内容（观测链路，不进 --job all） */
+    public static final String READINESS_SCAN = "readiness-scan";
 
     /** 跑完整条链路的快捷方式：不是作业实现，但同样是 --job 的合法取值 */
     public static final String ALL = "all";
 
     /** 已注册的作业名，顺序即 --help 与页面里的展示顺序 */
     public static final List<String> NAMES = List.of(
-            INIT, INGEST, TRANSFORM, EVOLVE, MAINTAIN, SHOW, VERIFY_SQL, QUALITY, RETENTION, READINESS);
+            INIT, INGEST, TRANSFORM, EVOLVE, MAINTAIN, SHOW, VERIFY_SQL, QUALITY, RETENTION, READINESS, READINESS_SCAN);
 
     /** 允许作为 --job 取值的全部名字（{@link #NAMES} + {@link #ALL}），服务端白名单的默认值 */
     public static final List<String> CHOICES = choices();
 
     /** 管道租约的键：这些作业读写同一批 orders 表，必须串行 */
     public static final String ORDERS_PIPELINE = "orders";
+    /** 读写业务表的作业才抢管道租约；只写 ops 结果表的扫表/巡检作业（quality/readiness/readiness-scan/show）不在此列 */
     private static final Set<String> ORDERS_PIPELINE_JOBS = Set.of(
             INIT, INGEST, TRANSFORM, QUALITY, MAINTAIN, EVOLVE, RETENTION, ALL);
 
@@ -110,7 +113,13 @@ public final class LakeJobs {
                     RunSemantics.WRITE_BUSINESS),
             JobMeta.other(READINESS, "数据就绪",
                     "只读检查落地区分区/文件数/schema 是否就绪，结果写 ops.data_readiness；"
-                            + "调度器通过 /api/batch/readiness/{job} 查询，不就绪时阻塞下游",
+                            + "调度器通过 /api/batch/readiness/{job} 查询，不就绪时阻塞下游；"
+                            + "与 readiness-scan（库存扫描）共用同一张表、check_kind 分开",
+                    RunSemantics.AUDIT_WRITE),
+            JobMeta.other(READINESS_SCAN, "库存扫描",
+                    "扫落地区窗口内每天的 dt= 目录（--days，默认 92），每个目录一条 "
+                            + "check_kind='INVENTORY' 的库存行（文件数/字节/到达时刻），"
+                            + "目录不存在也写行；页面的 LANDING 矩阵靠它物化，不加进 --job all",
                     RunSemantics.AUDIT_WRITE),
             JobMeta.other(ALL, "全链路",
                     "按 init → ingest → transform → quality → maintain → show 顺序跑完整链路"

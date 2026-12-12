@@ -2,13 +2,11 @@ package com.demo.lake.batch.job;
 
 import com.demo.lake.batch.IngestSchemaGuard;
 import com.demo.lake.batch.IngestSourceGuard;
+import com.demo.lake.batch.LakeJob;
 import com.demo.lake.common.batch.LakeJobs;
 import com.demo.lake.common.batch.RetryableJobException;
 import com.demo.lake.common.batch.RunIds;
 import com.demo.lake.common.cli.Args;
-import com.demo.lake.batch.LakeJob;
-import com.demo.lake.common.catalog.LakeTables;
-import com.demo.lake.common.catalog.TableRef;
 import com.demo.lake.common.config.PlatformConfig;
 import org.apache.hadoop.fs.FileStatus;
 import org.apache.hadoop.fs.FileSystem;
@@ -17,14 +15,10 @@ import org.apache.hadoop.fs.Path;
 import org.apache.hadoop.fs.RemoteIterator;
 import org.apache.spark.sql.Dataset;
 import org.apache.spark.sql.Row;
-import org.apache.spark.sql.RowFactory;
 import org.apache.spark.sql.SparkSession;
-import org.apache.spark.sql.types.DataTypes;
-import org.apache.spark.sql.types.StructType;
 
 import java.io.IOException;
 import java.sql.Timestamp;
-import java.time.Instant;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -117,8 +111,11 @@ public class ReadinessJob implements LakeJob {
 
         System.out.println("[readiness] 结果: ready=" + ready + " reason=" + reason
                 + " fileCount=" + fileCount);
-        writeReadiness(spark, platformConfig, source, logicalDate, ready, reason, fileCount,
-                latestEventTime, runId);
+        // GATE 闸门行：check_kind 显式落 GATE，库存列（bytes/arrived_ms/arrival_basis）一律 NULL，
+        // 不让「到达量」出现在闸门行上，读侧用 check_kind='GATE' OR NULL 兼容 V10 之前的历史行。
+        ReadinessWriter.record(spark, platformConfig, new ReadinessWriter.Signal(
+                source, logicalDate, ready, reason, fileCount, latestEventTime, runId,
+                ReadinessWriter.CHECK_KIND_GATE, null, null, null));
     }
 
     /** 从落地路径推导逻辑源名：取最后一段非 dt= 的目录名，如 orders。 */
@@ -156,53 +153,6 @@ public class ReadinessJob implements LakeJob {
             return value == null ? null : (Timestamp) value;
         } catch (RuntimeException e) {
             return null;
-        }
-    }
-
-    private void writeReadiness(
-            SparkSession spark,
-            PlatformConfig platformConfig,
-            String source,
-            LocalDate logicalDate,
-            boolean ready,
-            String reason,
-            long fileCount,
-            Timestamp latestEventTime,
-            String runId) {
-        TableRef table = TableRef.of(platformConfig.catalogName(), LakeTables.OPS_SCHEMA, LakeTables.DATA_READINESS);
-        if (!spark.catalog().tableExists(table.fqn())) {
-            // 没表 = 这一轮检查的结论发布不出去，作业不能算成功（理由见类注释）
-            throw new RetryableJobException("就绪信号表不存在，先跑一次 init: " + table.fqn());
-        }
-        StructType schema = new StructType()
-                .add("source", DataTypes.StringType, false)
-                .add("logical_date", DataTypes.DateType, false)
-                .add("ready", DataTypes.BooleanType, false)
-                .add("reason", DataTypes.StringType, true)
-                .add("file_count", DataTypes.LongType, false)
-                .add("latest_event_time", DataTypes.TimestampType, true)
-                .add("checked_ms", DataTypes.LongType, false)
-                .add("run_id", DataTypes.StringType, false);
-
-        Row row = RowFactory.create(
-                source,
-                java.sql.Date.valueOf(logicalDate),
-                ready,
-                reason,
-                fileCount,
-                latestEventTime,
-                Instant.now().toEpochMilli(),
-                runId);
-        try {
-            spark.createDataFrame(Collections.singletonList(row), schema)
-                    .writeTo(table.fqn())
-                    .append();
-            System.out.printf("[readiness] 已写入 %s source=%s date=%s ready=%s%n",
-                    table.fqn(), source, logicalDate, ready);
-        } catch (Exception e) {
-            // 写不进去不是「旁路失败」：信号没落地，下游永远等不到，必须让调度器看到可重试的失败
-            System.out.println("[readiness] 写入失败: " + e.getMessage());
-            throw new RetryableJobException("写就绪信号失败: " + e.getMessage(), e);
         }
     }
 

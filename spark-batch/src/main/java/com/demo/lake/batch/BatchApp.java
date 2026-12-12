@@ -10,6 +10,7 @@ import com.demo.lake.batch.job.InitJob;
 import com.demo.lake.batch.job.MaintainJob;
 import com.demo.lake.batch.job.QualityJob;
 import com.demo.lake.batch.job.ReadinessJob;
+import com.demo.lake.batch.job.ReadinessScanJob;
 import com.demo.lake.batch.job.RetentionJob;
 import com.demo.lake.batch.job.ShowJob;
 import com.demo.lake.batch.job.TransformJob;
@@ -59,6 +60,7 @@ public final class BatchApp {
         register(new QualityJob());
         register(new RetentionJob());
         register(new ReadinessJob());
+        register(new ReadinessScanJob());
     }
 
     private static void register(LakeJob job) {

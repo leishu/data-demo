@@ -52,6 +52,33 @@ public final class Migrations {
         return SqlScript.readResource(SqlResources.MIGRATE_COL_DQ_LOGICAL_DATE).trim();
     }
 
+    /** V10：ops.data_readiness 补库存扫描列；missingColumns 为空时调用方不应执行本语句。 */
+    public static String addReadinessScanColumns(PlatformConfig platformConfig, List<String> missingColumns) {
+        Map<String, String> vars = vars(platformConfig);
+        vars.put("columns", String.join(", ", missingColumns));
+        vars.put("data_readiness_table",
+                TableRef.of(platformConfig.catalogName(), LakeTables.OPS_SCHEMA, LakeTables.DATA_READINESS).fqn());
+        return one(SqlResources.MIGRATE_DATA_READINESS_ADD_SCAN_COLUMNS, vars);
+    }
+
+    /**
+     * ops.data_readiness 的库存扫描列定义（按表取，不进通用注册表）。
+     *
+     * <p>四列只属于 data_readiness：bytes / arrived_ms / arrival_basis / check_kind 的注释
+     * 与引擎无关，是这条管道的专属口径；走 {@link #columnDefinition(String)} 会因未注册直接
+     * 抛 IllegalArgumentException。示意写法与 {@link #dqResultsLogicalDate()} 一致。</p>
+     */
+    public static String readinessColumnDefinition(String column) {
+        String resource = switch (column) {
+            case "check_kind" -> SqlResources.MIGRATE_COL_READINESS_CHECK_KIND;
+            case "bytes" -> SqlResources.MIGRATE_COL_READINESS_BYTES;
+            case "arrived_ms" -> SqlResources.MIGRATE_COL_READINESS_ARRIVED_MS;
+            case "arrival_basis" -> SqlResources.MIGRATE_COL_READINESS_ARRIVAL_BASIS;
+            default -> throw new IllegalArgumentException("未知的 data_readiness 迁移列: " + column);
+        };
+        return SqlScript.readResource(resource).trim();
+    }
+
     /** V1a：只补实际缺失的列；missingColumns 为空时调用方不应执行本语句。 */
     public static String addBatchRunsEpochColumns(PlatformConfig platformConfig, List<String> missingColumns) {
         Map<String, String> vars = vars(platformConfig);

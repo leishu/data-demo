@@ -142,6 +142,13 @@ class BatchJobServiceTest {
 
         String show = service.submit(LakeJobs.SHOW, null).command();
         assertFalse(show.contains("--ingest-source"), show);
+
+        // readiness 与 readiness-scan 都读落地区：源目录必须与 ingest 是同一个，
+        // 否则库存写到另一个 source 名下，页面按 orders 查永远是 UNKNOWN
+        String gate = service.submit(LakeJobs.READINESS, null).command();
+        assertTrue(gate.endsWith("--ingest-source \"data/fixtures/orders\""), gate);
+        String scan = service.submit(LakeJobs.READINESS_SCAN, null).command();
+        assertTrue(scan.endsWith("--ingest-source \"data/fixtures/orders\""), scan);
     }
 
     @Test

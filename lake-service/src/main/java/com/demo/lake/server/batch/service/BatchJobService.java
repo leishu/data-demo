@@ -740,17 +740,20 @@ public class BatchJobService {
     }
 
     /**
-     * 页面触发的 ingest / all 自动补落地区参数，避免每张作业卡片都要手填 {@code --ingest-source}。
+     * 页面触发的 ingest / all / readiness / readiness-scan 自动补落地区参数，
+     * 避免每张作业卡片都要手填 {@code --ingest-source}。
      * 源目录只在服务配置里写一次；命令模板里已带该参数时保持原样。
      */
     static String withIngestSource(
             String command,
             String job,
             String ingestSource) {
-        // readiness 也读落地区：源目录必须与 ingest 看到的是同一个，否则信号会写到另一个 source 名下
+        // readiness 与 readiness-scan 都读落地区：源目录必须与 ingest 看到的是同一个，
+        // 否则信号/库存会写到另一个 source 名下，页面按 orders 查永远是 UNKNOWN
         boolean needsSource = LakeJobs.INGEST.equals(job)
                 || LakeJobs.ALL.equals(job)
-                || LakeJobs.READINESS.equals(job);
+                || LakeJobs.READINESS.equals(job)
+                || LakeJobs.READINESS_SCAN.equals(job);
         if (!needsSource || ingestSource == null || ingestSource.isBlank()) {
             return command;
         }

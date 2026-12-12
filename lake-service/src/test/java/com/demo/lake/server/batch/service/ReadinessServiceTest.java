@@ -15,6 +15,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** 就绪查询必须走 ? 绑定，并且按 source 过滤，不能靠日期字符串拼 SQL。 */
 class ReadinessServiceTest {
@@ -54,8 +55,29 @@ class ReadinessServiceTest {
         assertEquals("orders_archive", captured.get()[0]);
     }
 
+    @Test
+    void 闸门查询只看GATE行并兼容迁移前的NULL() {
+        // §5.3：INVENTORY 行只数了文件、ready=true，比 GATE 行新；闸门若不加 check_kind 过滤，
+        // 一次 readiness-scan 就会让闸门跳过 schema 校验直接放行。这条断言挡的就是删除该条件。
+        AtomicReference<String> capturedSql = new AtomicReference<>();
+        ReadinessService service = service(new AtomicReference<>(), capturedSql, props -> { });
+
+        service.check("ingest", "2026-12-01");
+
+        String sql = capturedSql.get();
+        assertTrue(sql.contains("check_kind = 'GATE'"), sql);
+        assertTrue(sql.contains("check_kind IS NULL"), "V10 之前的历史行 check_kind 为 NULL，必须兼容: " + sql);
+    }
+
     private static ReadinessService service(
             AtomicReference<Object[]> captured,
+            java.util.function.Consumer<LakeProperties> configure) {
+        return service(captured, new AtomicReference<>(), configure);
+    }
+
+    private static ReadinessService service(
+            AtomicReference<Object[]> captured,
+            AtomicReference<String> capturedSql,
             java.util.function.Consumer<LakeProperties> configure) {
         QueryService queryService = new QueryService(null, null, null, null, null, null) {
             @Override
@@ -64,6 +86,7 @@ class ReadinessServiceTest {
                     Integer maxRows,
                     Object... params) {
                 captured.set(params);
+                capturedSql.set(sql);
                 return new QueryResult(List.of(), List.of(), 0, false, 0, null);
             }
         };

@@ -58,8 +58,15 @@ public final class SqlResources {
     public static final String MIGRATE_BRONZE_ADD_SOURCE_DT = "sql/migrate/V9__bronze_add_source_dt.sql";
     public static final String MIGRATE_BRONZE_BACKFILL_SOURCE_DT =
             "sql/migrate/V9b__bronze_backfill_source_dt.sql";
+    public static final String MIGRATE_DATA_READINESS_ADD_SCAN_COLUMNS =
+            "sql/migrate/V10__ops_readiness_add_scan_columns.sql";
     public static final String MIGRATE_COL_LOGICAL_DATE = "sql/migrate/_col_logical_date.sql";
     public static final String MIGRATE_COL_DQ_LOGICAL_DATE = "sql/migrate/_col_logical_date_dq.sql";
+    public static final String MIGRATE_COL_READINESS_CHECK_KIND = "sql/migrate/_col_check_kind_readiness.sql";
+    public static final String MIGRATE_COL_READINESS_BYTES = "sql/migrate/_col_bytes_readiness.sql";
+    public static final String MIGRATE_COL_READINESS_ARRIVED_MS = "sql/migrate/_col_arrived_ms_readiness.sql";
+    public static final String MIGRATE_COL_READINESS_ARRIVAL_BASIS =
+            "sql/migrate/_col_arrival_basis_readiness.sql";
     public static final String MIGRATE_COL_RUN_KIND = "sql/migrate/_col_run_kind.sql";
     public static final String MIGRATE_COL_FAILURE_CLASS = "sql/migrate/_col_failure_class.sql";
     public static final String MIGRATE_COL_RUN_SEQ = "sql/migrate/_col_run_seq.sql";
@@ -87,9 +94,12 @@ public final class SqlResources {
             MIGRATE_SILVER_ADD_CHANNEL, MIGRATE_SILVER_BACKFILL_CHANNEL,
             MIGRATE_BRONZE_ADD_RUN_ID, MIGRATE_BRONZE_ADD_COLUMNS,
             MIGRATE_BRONZE_ADD_SOURCE_DT, MIGRATE_BRONZE_BACKFILL_SOURCE_DT,
+            MIGRATE_DATA_READINESS_ADD_SCAN_COLUMNS,
             MIGRATE_BATCH_RUNS_ADD_RUN_META, MIGRATE_BATCH_RUNS_ADD_FAILURE_CLASS,
             MIGRATE_BATCH_RUNS_ADD_RUN_SEQ, MIGRATE_DQ_RESULTS_ADD_LOGICAL_DATE,
             MIGRATE_COL_LOGICAL_DATE, MIGRATE_COL_DQ_LOGICAL_DATE,
+            MIGRATE_COL_READINESS_CHECK_KIND, MIGRATE_COL_READINESS_BYTES,
+            MIGRATE_COL_READINESS_ARRIVED_MS, MIGRATE_COL_READINESS_ARRIVAL_BASIS,
             MIGRATE_COL_RUN_KIND, MIGRATE_COL_FAILURE_CLASS, MIGRATE_COL_RUN_SEQ));
 
     /** 全部模板，含下划线开头的片段；单测遍历它保证没有漏登记、没有残留占位符。 */

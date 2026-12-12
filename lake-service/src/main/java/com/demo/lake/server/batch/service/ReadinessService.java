@@ -33,7 +33,9 @@ public class ReadinessService {
     private static final Pattern IDENTIFIER = Pattern.compile("[A-Za-z_][A-Za-z0-9_]*");
     private static final String SELECT_LATEST = """
             SELECT ready, reason, checked_ms, source FROM %s
-            WHERE source = ? AND logical_date = ? ORDER BY checked_ms DESC LIMIT 1
+            WHERE source = ? AND logical_date = ?
+              AND (check_kind = 'GATE' OR check_kind IS NULL)
+            ORDER BY checked_ms DESC LIMIT 1
             """;
 
     private final QueryService queryService;
@@ -105,13 +107,24 @@ public class ReadinessService {
         if (configured != null && !configured.isBlank()) {
             return configured.trim();
         }
+        String fallback = defaultSourceName(properties);
+        return fallback != null ? fallback : job;
+    }
+
+    /**
+     * 缺省源名：从 lake.batch.ingest-source 推导「目录尾段」。
+     *
+     * <p>与 {@link #sourceFor(String)} 的 fallback 分支保持同一推导，
+     * 供看板等不绑定具体作业的场景取缺省 source（无配置时返回 null）。</p>
+     */
+    public static String defaultSourceName(LakeProperties properties) {
         String ingestSource = properties.getBatch().getIngestSource();
         if (ingestSource != null && !ingestSource.isBlank()) {
             String cleaned = ingestSource.replaceAll("/+$", "");
             int slash = cleaned.lastIndexOf('/');
             return slash >= 0 ? cleaned.substring(slash + 1) : cleaned;
         }
-        return job;
+        return null;
     }
 
     private String table() {

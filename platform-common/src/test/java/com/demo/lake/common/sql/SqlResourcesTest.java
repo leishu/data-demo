@@ -44,6 +44,8 @@ class SqlResourcesTest {
         vars.put("quality_detail_filter", "order_id IS NOT NULL");
         vars.put("dq_results_table",
                 TableRef.of(platformConfig.catalogName(), LakeTables.OPS_SCHEMA, LakeTables.DQ_RESULTS).fqn());
+        vars.put("data_readiness_table",
+                TableRef.of(platformConfig.catalogName(), LakeTables.OPS_SCHEMA, LakeTables.DATA_READINESS).fqn());
         vars.put("columns", "started_ms BIGINT, finished_ms BIGINT");
         vars.put("expressions", "order_id, event_time");
         vars.put("bronze_table", TableRef.of(platformConfig, LakeTables.BRONZE_ORDERS).fqn());
@@ -135,6 +137,64 @@ class SqlResourcesTest {
         assertTrue(gold.contains("INSERT OVERWRITE "
                         + TableRef.of(platformConfig, LakeTables.GOLD_DAILY_REVENUE).fqn() + " ("),
                 "INSERT OVERWRITE 必须显式列列表");
+    }
+
+    /**
+     * 基表 DDL 必须覆盖 {@code ReadinessWriter} 显式写入的全部 12 列。
+     *
+     * <p>Iceberg 的 {@code append()} 不做列匹配：DDL 少一列，AppendData 就会以
+     * {@code INSERT_COLUMN_ARITY_MISMATCH} 失败。新装环境不跑 V10 迁移，
+     * 所以新列必须直接进基表 DDL（readiness-scan 首跑不白等迁移）。</p>
+     */
+    @Test
+    void dataReadinessDdlContainsColumnsWrittenByReadinessWriter() {
+        String rendered = SqlTemplate.renderResource(
+                SqlResources.DDL_DATA_READINESS, allVars(platformConfig()));
+        List<String> required = List.of(
+                "source", "logical_date", "ready", "reason", "file_count", "latest_event_time",
+                "checked_ms", "run_id", "check_kind", "bytes", "arrived_ms", "arrival_basis");
+        for (String column : required) {
+            assertTrue(rendered.contains(column),
+                    "ops.data_readiness 基表 DDL 缺少 ReadinessWriter 会写的列: " + column);
+        }
+    }
+
+    @Test
+    void readinessMigrationRendersDedicatedColumnFragments() {
+        PlatformConfig platformConfig = platformConfig();
+        String add = Migrations.addReadinessScanColumns(platformConfig, List.of(
+                Migrations.readinessColumnDefinition("check_kind"),
+                Migrations.readinessColumnDefinition("bytes"),
+                Migrations.readinessColumnDefinition("arrived_ms"),
+                Migrations.readinessColumnDefinition("arrival_basis")));
+        assertTrue(add.contains("ALTER TABLE " + TableRef.of(platformConfig.catalogName(),
+                LakeTables.OPS_SCHEMA, LakeTables.DATA_READINESS).fqn() + " ADD COLUMNS"));
+        assertTrue(add.contains("check_kind STRING"));
+        assertTrue(add.contains("bytes BIGINT"));
+        assertTrue(add.contains("arrival_basis STRING"));
+        assertFalse(SqlTemplate.hasUnresolved(add));
+        // 四列按表专用：字节数/到达时刻的注释与 batch_runs 的通用列不是一个口径，不该进注册表
+        assertFalse(SqlTemplate.hasUnresolved(Migrations.readinessColumnDefinition("arrived_ms")));
+    }
+
+    /**
+     * DDL 漂移守卫：基表 DDL 与 V10 迁移的四列必须逐字同定义。
+     *
+     * <p>挡的是"新环境建表缺列、老库升级正常"这种只在第一次部署时才炸的问题：
+     * 基表少列，新仓库 {@code init} 建的表就不是 12 列，readiness-scan 首跑直接失败；
+     * V10 少列，老库补完仍缺列。两处文本不必同名变量，但列的类型与注释必须严格一致。
+     * 基表行是 {@code "  col      TYPE    COMMENT '...'"}（对齐空格），片段是单空格，
+     * 比较时压缩空白；类型与注释的原文必须逐字相等。</p>
+     */
+    @Test
+    void dataReadinessDdlAndV10ShareSameColumnDefinitions() {
+        String ddl = SqlTemplate.renderResource(SqlResources.DDL_DATA_READINESS, allVars(platformConfig()));
+        String normalized = ddl.replaceAll("\\s+", " ");
+        for (String column : List.of("check_kind", "bytes", "arrived_ms", "arrival_basis")) {
+            String fragment = Migrations.readinessColumnDefinition(column).replaceAll("\\s+", " ");
+            assertTrue(normalized.contains(fragment),
+                    "基表 DDL 与 V10 的列定义逐字漂移: " + column + " => " + fragment);
+        }
     }
 
     @Test

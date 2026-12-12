@@ -40,6 +40,7 @@ public class InitJob implements LakeJob {
         // CREATE TABLE IF NOT EXISTS 不会改老表结构：新增列单独补
         prepareBatchRuns(spark, platformConfig);
         prepareDqResults(spark, platformConfig);
+        prepareReadiness(spark, platformConfig);
 
         System.out.println("[init] 当前库表：");
         spark.sql(String.format(SHOW_TABLES, platformConfig.catalogName(), platformConfig.database())).show(false);
@@ -96,6 +97,29 @@ public class InitJob implements LakeJob {
         // 列定义按表取：dq_results.logical_date 与 batch_runs.logical_date 同名不同注释
         applyColumns(spark, platformConfig, Migrations::addDqResultsLogicalDate, "ops.dq_results",
                 List.of(Migrations.dqResultsLogicalDate()));
+    }
+
+    /**
+     * G03 PR3：老表的 data_readiness 补库存扫描列，新表已由基表 DDL 带上。
+     *
+     * <p>四列只属于这张表（注释与 batch_runs 的通用列不是一个口径），走
+     * {@link Migrations#readinessColumnDefinition} 按表取定义，不能经通用列注册表。</p>
+     */
+    private void prepareReadiness(
+            SparkSession spark,
+            PlatformConfig platformConfig) {
+        TableRef table = TableRef.of(platformConfig.catalogName(), LakeTables.OPS_SCHEMA, LakeTables.DATA_READINESS);
+        if (!spark.catalog().tableExists(table.fqn())) {
+            return;
+        }
+        List<String> columns = Arrays.asList(spark.table(table.fqn()).columns());
+        List<String> missing = new ArrayList<>();
+        for (String col : List.of("check_kind", "bytes", "arrived_ms", "arrival_basis")) {
+            if (!columns.contains(col)) {
+                missing.add(Migrations.readinessColumnDefinition(col));
+            }
+        }
+        applyColumns(spark, platformConfig, Migrations::addReadinessScanColumns, "ops.data_readiness", missing);
     }
 
     /**
