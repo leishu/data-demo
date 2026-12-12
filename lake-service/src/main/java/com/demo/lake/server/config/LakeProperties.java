@@ -33,6 +33,7 @@ public class LakeProperties {
     private final Audit audit = new Audit();
     private final Metrics metrics = new Metrics();
     private final Views views = new Views();
+    private final Pipeline pipeline = new Pipeline();
 
     @Getter
     @Setter
@@ -226,6 +227,21 @@ public class LakeProperties {
         private int retryInitialDelayMs = 5_000;
         /** 退避上限（毫秒）；达到后按固定间隔继续试，直到视图建成功或服务停机 */
         private int retryMaxDelayMs = 60_000;
+    }
+
+    /** 管道日历看板专属参数 */
+    @Getter
+    @Setter
+    public static class Pipeline {
+        /**
+         * 看板结果缓存秒数：必须 > 前端轮询间隔（默认 120 vs 60s），
+         * 否则每个轮询周期都会穿透到 Trino。
+         */
+        private int cacheSeconds = 120;
+        /** 业务日 D 的落地目录应在 D+1 的这个 UTC 小时之前就绪；-1 = 不判到期。 */
+        private int arrivalDeadlineHour = 6;
+        /** lateMissing 超过 D + 这个天数宽限才判 PARTIAL；0 = 不再额外宽限。 */
+        private int reconcileGraceDays = 2;
     }
 
     /**

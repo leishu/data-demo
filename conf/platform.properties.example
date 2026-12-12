@@ -36,6 +36,14 @@ platform.readiness.min-files=1
 # 要求分区里有 _SUCCESS（上游用「整批完成后落标记」的写法时才打开）
 platform.readiness.require-success-marker=false
 
+# ---- 管道日历看板（/api/pipeline/calendar 的期限与口径；服务侧也可用 SPRING_APPLICATION_JSON） ----
+# 业务日 D 的落地目录应在 D+1 天的这个时刻（UTC 小时）之前就绪；-1 表示不判到期
+platform.pipeline.arrival-deadline-hour=6
+# lateMissing 超过 D + 这个天数宽限才判 PARTIAL；0=D 当天不再额外宽限
+platform.pipeline.reconcile-grace-days=2
+# 看板结果缓存秒数；必须大于前端轮询间隔（服务侧绑定 lake.pipeline.cache-seconds）
+# lake.pipeline.cache-seconds=120
+
 platform.spark.master=local[*]
 platform.spark.shuffle.partitions=8
 platform.spark.timezone=UTC

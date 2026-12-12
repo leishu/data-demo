@@ -1,0 +1,113 @@
+package com.demo.lake.server.controller;
+
+import com.demo.lake.server.pipeline.model.PipelineCalendarView;
+import com.demo.lake.server.pipeline.model.PipelineCalendarView.KpiView;
+import com.demo.lake.server.pipeline.model.PipelineCalendarView.RangeKpiView;
+import com.demo.lake.server.pipeline.model.PipelineCalendarView.ScanView;
+import com.demo.lake.server.pipeline.model.PipelineCalendarView.TodayKpiView;
+import com.demo.lake.server.pipeline.model.PipelineDayView;
+import com.demo.lake.server.pipeline.service.PipelineCalendarService;
+import org.junit.jupiter.api.Test;
+import reactor.core.scheduler.Schedulers;
+
+import java.time.LocalDate;
+import java.util.List;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
+
+/** PipelineController 只做参数透传、blocking 卸载；口径校验在 Service。 */
+class PipelineControllerTest {
+
+    @Test
+    void calendarPassesQueryParamsAndReturnsServiceView() {
+        PipelineCalendarView view = calendarView();
+        FakeCalendarService service = new FakeCalendarService(view, null);
+        PipelineController controller = new PipelineController(service, Schedulers.immediate());
+
+        PipelineCalendarView returned = controller.calendar("2026-12-01", "2026-12-11", "orders", "ARRIVAL_DATE").block();
+
+        assertSame(view, returned);
+        assertEquals("2026-12-01", service.from);
+        assertEquals("2026-12-11", service.to);
+        assertEquals("orders", service.source);
+        assertEquals("ARRIVAL_DATE", service.axis);
+    }
+
+    @Test
+    void dayPassesDateSourceAndReturnsDetail() {
+        PipelineDayView view = dayView();
+        FakeCalendarService service = new FakeCalendarService(null, view);
+        PipelineController controller = new PipelineController(service, Schedulers.immediate());
+
+        PipelineDayView returned = controller.day("2026-12-01", "orders").block();
+
+        assertSame(view, returned);
+        assertEquals("2026-12-01", service.date);
+        assertEquals("orders", service.source);
+    }
+
+    private static PipelineCalendarView calendarView() {
+        return new PipelineCalendarView(
+                "orders",
+                LocalDate.of(2026, 12, 1),
+                LocalDate.of(2026, 12, 11),
+                "2026-12-11T13:10:00Z",
+                List.of(),
+                new KpiView(
+                        new TodayKpiView(0, 0, 0, null, "BYTES"),
+                        new RangeKpiView(11, 0, 0, 0, 0, 0, 0, 0),
+                        0,
+                        new ScanView(null, true)),
+                List.of());
+    }
+
+    private static PipelineDayView dayView() {
+        return new PipelineDayView(
+                LocalDate.of(2026, 12, 1),
+                "orders",
+                List.of(),
+                new PipelineCalendarView.LatencyView(null, null),
+                List.of(),
+                List.of(),
+                List.of(),
+                "无需操作");
+    }
+
+    /** 不连任何外部资源；只捕获 Controller 传入参数。 */
+    private static final class FakeCalendarService extends PipelineCalendarService {
+        private final PipelineCalendarView calendarView;
+        private final PipelineDayView dayView;
+        private String from;
+        private String to;
+        private String source;
+        private String axis;
+        private String date;
+
+        FakeCalendarService(PipelineCalendarView calendarView, PipelineDayView dayView) {
+            super(null, null, null, null);
+            this.calendarView = calendarView;
+            this.dayView = dayView;
+        }
+
+        @Override
+        public PipelineCalendarView calendar(
+                String fromRaw,
+                String toRaw,
+                String sourceRaw,
+                String axisRaw) {
+            this.from = fromRaw;
+            this.to = toRaw;
+            this.source = sourceRaw;
+            this.axis = axisRaw;
+            return calendarView;
+        }
+
+        @Override
+        public PipelineDayView day(String dateRaw, String sourceRaw) {
+            this.date = dateRaw;
+            this.source = sourceRaw;
+            return dayView;
+        }
+    }
+}
