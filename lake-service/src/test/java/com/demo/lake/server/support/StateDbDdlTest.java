@@ -40,7 +40,7 @@ class StateDbDdlTest {
 
         List<String> indexes = StateDbDdl.queryIndexes();
         assertTrue(indexes.size() == 4);
-        assertTrue(indexes.get(0).contains(StateDbTables.QUERY_EVENTS));
+        assertTrue(indexes.getFirst().contains(StateDbTables.QUERY_EVENTS));
         assertTrue(indexes.get(1).contains(StateDbTables.QUERY_EVENTS));
         assertTrue(indexes.get(2).contains(StateDbTables.QUERY_LEASES));
         assertTrue(indexes.get(3).contains(StateDbTables.QUERY_WINDOWS));

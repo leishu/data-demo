@@ -59,8 +59,8 @@ class AuthControllerTest {
 
         List<AuditEvent> events = buffer.recent(10);
         assertEquals(1, events.size());
-        assertEquals("auth.failed", events.get(0).event());
-        assertEquals("operator", events.get(0).actor());
+        assertEquals("auth.failed", events.getFirst().event());
+        assertEquals("operator", events.getFirst().actor());
     }
 
     @Test

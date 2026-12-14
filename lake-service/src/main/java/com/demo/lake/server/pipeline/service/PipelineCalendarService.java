@@ -29,6 +29,7 @@ import com.demo.lake.server.pipeline.model.PipelineDayView.PipelineBronzeBatchVi
 import com.demo.lake.server.pipeline.model.PipelineDayView.PipelineDqCheckView;
 import com.demo.lake.server.pipeline.model.PipelineDayView.PipelineRunView;
 import com.demo.lake.server.pipeline.model.PipelineLayer;
+import com.demo.lake.server.pipeline.model.PipelineQueryKind;
 import com.demo.lake.server.pipeline.model.PipelineStatus;
 import com.demo.lake.server.pipeline.model.PipelineView;
 import com.demo.lake.server.query.model.QueryResult;
@@ -404,53 +405,53 @@ public class PipelineCalendarService {
 
         // 固定 8 条查询；单层失败不阻断其它层，四层全部失败才 503。
         QueryOutcome landing = query(
-                "LANDING",
+                PipelineQueryKind.LANDING,
                 String.format(LANDING_SQL, opsTable(LakeTables.DATA_READINESS)),
                 List.of(key.source(), Date.valueOf(key.from()), Date.valueOf(key.to())),
                 warnings);
         QueryOutcome todayArrived = query(
-                "KPI",
+                PipelineQueryKind.KPI,
                 String.format(TODAY_ARRIVED_SQL, opsTable(LakeTables.DATA_READINESS)),
                 todayArrivedParams(key.source()),
                 warnings);
         QueryOutcome odsSourceDt = query(
-                "ODS",
+                PipelineQueryKind.ODS,
                 String.format(ODS_SOURCE_DT_SQL, IngestSql.bronzeSourceDtAccounting(platformConfig)),
                 List.of(Date.valueOf(key.from()), Date.valueOf(key.to())),
                 warnings);
         QueryOutcome reconcile = query(
-                "DWD",
+                PipelineQueryKind.DWD,
                 reconcileSql(),
                 reconcileParams(key.from(), key.to(), queryTo),
                 warnings);
         QueryOutcome silver = query(
-                "DWD",
+                PipelineQueryKind.DWD,
                 String.format(SILVER_SQL, databaseTable(LakeTables.SILVER_ORDERS)),
                 List.of(Date.valueOf(key.from()), Date.valueOf(key.to())),
                 warnings);
         QueryOutcome gold = query(
-                "ADS",
+                PipelineQueryKind.ADS,
                 String.format(GOLD_SQL, databaseTable(LakeTables.GOLD_DAILY_REVENUE)),
                 List.of(Date.valueOf(key.from()), Date.valueOf(key.to())),
                 warnings);
         QueryOutcome runs = query(
-                "RUN",
+                PipelineQueryKind.RUN,
                 String.format(RUNS_SQL, opsTable(LakeTables.BATCH_RUNS)),
                 List.of(Date.valueOf(key.from()), Date.valueOf(key.to())),
                 warnings);
         QueryOutcome dq = query(
-                "DQ",
+                PipelineQueryKind.DQ,
                 String.format(DQ_SQL, opsTable(LakeTables.DQ_RESULTS)),
                 List.of(Date.valueOf(key.from()), Date.valueOf(key.to())),
                 warnings);
 
-        Map<LocalDate, List<String>> landingByDate = byDate(landing.rows(), 0);
-        Map<LocalDate, List<String>> odsSourceDtByDate = byDate(odsSourceDt.rows(), 0);
-        Map<LocalDate, List<String>> reconcileByDate = byDate(reconcile.rows(), 0);
-        Map<LocalDate, List<String>> silverByDate = byDate(silver.rows(), 0);
-        Map<LocalDate, List<String>> goldByDate = byDate(gold.rows(), 0);
-        Map<LocalDate, List<List<String>>> runsByDate = groupByDate(runs.rows(), 0);
-        Map<LocalDate, List<List<String>>> dqByDate = groupByDate(dq.rows(), 0);
+        Map<LocalDate, List<String>> landingByDate = byDate(landing.rows());
+        Map<LocalDate, List<String>> odsSourceDtByDate = byDate(odsSourceDt.rows());
+        Map<LocalDate, List<String>> reconcileByDate = byDate(reconcile.rows());
+        Map<LocalDate, List<String>> silverByDate = byDate(silver.rows());
+        Map<LocalDate, List<String>> goldByDate = byDate(gold.rows());
+        Map<LocalDate, List<List<String>>> runsByDate = groupByDate(runs.rows());
+        Map<LocalDate, List<List<String>>> dqByDate = groupByDate(dq.rows());
 
         LocalDate today = LocalDate.now(clock.withZone(ZoneOffset.UTC));
         int arrivalDeadlineHour = arrivalDeadlineHour();
@@ -487,9 +488,9 @@ public class PipelineCalendarService {
             DqSignalView dqSignal = dqSignal(dayDq);
             LatencyView latency = latency(landingCell, dwdCell, adsCell);
             boolean inventoryFresh = landingCell.checkedAt() != null
-                    && !landingCell.stale().booleanValue();
-            boolean landingNeedsAttention = cells.get(0).status() == PipelineStatus.NO_DATA
-                    || cells.get(0).status() == PipelineStatus.MISSING
+                    && !landingCell.stale();
+            boolean landingNeedsAttention = cells.getFirst().status() == PipelineStatus.NO_DATA
+                    || cells.getFirst().status() == PipelineStatus.MISSING
                     || landingCell.ready() != Boolean.TRUE;
             boolean expected = expected(date, now, arrivalDeadlineHour);
             boolean overdue = expected && inventoryFresh && landingNeedsAttention;
@@ -508,8 +509,7 @@ public class PipelineCalendarService {
         boolean landingAvailable = landing.available();
         boolean odsAvailable = odsSourceDt.available() && reconcile.available();
         boolean dwdAvailable = reconcile.available() && silver.available();
-        boolean adsAvailable = reconcile.available() && silver.available() && gold.available();
-        if (!landingAvailable && !odsAvailable && !dwdAvailable && !adsAvailable) {
+        if (!landingAvailable && !odsAvailable && !dwdAvailable) {
             throw new ApiException(ErrorCode.QUERY_ENGINE_UNAVAILABLE, "管道日历四层均无法读取", Map.of());
         }
 
@@ -558,7 +558,7 @@ public class PipelineCalendarService {
     }
 
     private static CalendarDayView calendarDay(DayView day) {
-        CellView landing = day.cells().get(0);
+        CellView landing = day.cells().getFirst();
         CellView ods = day.cells().get(1);
         return new CalendarDayView(
                 day.date(),
@@ -620,9 +620,9 @@ public class PipelineCalendarService {
             // files/bytes/ready 一律留 null，不伪造零（否则前端分不清「没扫过」和「上游真没投」）
             return CellView.unknown(PipelineLayer.LANDING);
         }
-        long files = longValue(row, 3, 0);
-        boolean ready = booleanValue(row, 1);
-        PipelineStatus status = PipelineStatus.landing(row != null, files, ready);
+        long files = longValue(row, 3);
+        boolean ready = booleanValue(row);
+        PipelineStatus status = PipelineStatus.landing(true, files, ready);
         Long checkedMs = nullableLong(row, 7);
         Long arrivedMs = nullableLong(row, 5);
         boolean stale = checkedMs != null && checkedMs < staleCutoffMs;
@@ -631,7 +631,7 @@ public class PipelineCalendarService {
                 status,
                 text(row, 2),
                 files,
-                longValue(row, 4, 0),
+                longValue(row, 4),
                 ready,
                 arrivedMs,
                 text(row, 6),
@@ -649,12 +649,12 @@ public class PipelineCalendarService {
         if (!sourceAvailable || !reconcileAvailable) {
             return CellView.unknown(PipelineLayer.ODS);
         }
-        long ingestRows = sourceRow == null ? 0 : longValue(sourceRow, 1, 0);
-        long batches = sourceRow == null ? 0 : longValue(sourceRow, 2, 0);
+        long ingestRows = sourceRow == null ? 0 : longValue(sourceRow, 1);
+        long batches = sourceRow == null ? 0 : longValue(sourceRow, 2);
         Long lastIngestMs = sourceRow == null ? null : nullableLong(sourceRow, 3);
         String lastRunId = sourceRow == null ? null : text(sourceRow, 4);
-        long bizRows = reconcileRow == null ? 0 : longValue(reconcileRow, 1, 0);
-        long distinctOrders = reconcileRow == null ? 0 : longValue(reconcileRow, 2, 0);
+        long bizRows = reconcileRow == null ? 0 : longValue(reconcileRow, 1);
+        long distinctOrders = reconcileRow == null ? 0 : longValue(reconcileRow, 2);
         long ownRows = bizRows > 0 ? bizRows : ingestRows;
         PipelineStatus status = PipelineStatus.downstream(ownRows, landingHasData || ingestRows > 0, false);
         return new CellView(
@@ -682,10 +682,10 @@ public class PipelineCalendarService {
         if (!reconcileAvailable || !silverAvailable) {
             return CellView.unknown(PipelineLayer.DWD);
         }
-        long rows = silverRow == null ? 0 : longValue(silverRow, 1, 0);
-        long bizRows = reconcileRow == null ? 0 : longValue(reconcileRow, 1, 0);
-        long staleMissing = reconcileRow == null ? 0 : longValue(reconcileRow, 6, 0);
-        long lateMissing = reconcileRow == null ? 0 : longValue(reconcileRow, 5, 0);
+        long rows = silverRow == null ? 0 : longValue(silverRow, 1);
+        long bizRows = reconcileRow == null ? 0 : longValue(reconcileRow, 1);
+        long staleMissing = reconcileRow == null ? 0 : longValue(reconcileRow, 6);
+        long lateMissing = reconcileRow == null ? 0 : longValue(reconcileRow, 5);
         boolean lateMissingEscalated = lateMissing > 0
                 && lateMissingEscalated(date, today, reconcileGraceDays);
         PipelineStatus status = PipelineStatus.downstream(rows, bizRows > 0, staleMissing > 0 || lateMissingEscalated);
@@ -712,14 +712,14 @@ public class PipelineCalendarService {
             return CellView.unknown(PipelineLayer.ADS);
         }
         ReconciliationView reconciliation = reconciliation(reconcileRow, silverRow, goldRow);
-        long rows = goldRow == null ? 0 : longValue(goldRow, 1, 0);
-        long silverRows = silverRow == null ? 0 : longValue(silverRow, 1, 0);
+        long rows = goldRow == null ? 0 : longValue(goldRow, 1);
+        long silverRows = silverRow == null ? 0 : longValue(silverRow, 1);
         boolean identity1Residual = reconciliation.goldOrderCntDelta() != 0;
         boolean identity2Residual = reconciliation.goldGmvDelta().abs().compareTo(GMV_TOLERANCE) > 0;
         PipelineStatus status = PipelineStatus.downstream(rows, silverRows > 0, identity1Residual || identity2Residual);
         Long lastUpdatedMs = goldRow == null ? null : nullableLong(goldRow, 4);
-        BigDecimal gmv = goldRow == null ? BigDecimal.ZERO : decimalValue(goldRow, 3, BigDecimal.ZERO);
-        long orderCnt = goldRow == null ? 0 : longValue(goldRow, 2, 0);
+        BigDecimal gmv = goldRow == null ? BigDecimal.ZERO : decimalValue(goldRow);
+        long orderCnt = goldRow == null ? 0 : longValue(goldRow, 2);
         return new CellView(
                 PipelineLayer.ADS,
                 status,
@@ -736,17 +736,17 @@ public class PipelineCalendarService {
             List<String> reconcileRow,
             List<String> silverRow,
             List<String> goldRow) {
-        long bizRows = reconcileRow == null ? 0 : longValue(reconcileRow, 1, 0);
-        long distinctOrders = reconcileRow == null ? 0 : longValue(reconcileRow, 2, 0);
-        long expected = reconcileRow == null ? 0 : longValue(reconcileRow, 3, 0);
-        long inSilverSameDay = reconcileRow == null ? 0 : longValue(reconcileRow, 4, 0);
-        long lateMissing = reconcileRow == null ? 0 : longValue(reconcileRow, 5, 0);
-        long staleMissing = reconcileRow == null ? 0 : longValue(reconcileRow, 6, 0);
-        long silverRows = silverRow == null ? 0 : longValue(silverRow, 1, 0);
-        long cancelled = silverRow == null ? 0 : longValue(silverRow, 2, 0);
-        BigDecimal silverGmv = silverRow == null ? BigDecimal.ZERO : decimalValue(silverRow, 3, BigDecimal.ZERO);
-        long goldOrderCnt = goldRow == null ? 0 : longValue(goldRow, 2, 0);
-        BigDecimal goldGmv = goldRow == null ? BigDecimal.ZERO : decimalValue(goldRow, 3, BigDecimal.ZERO);
+        long bizRows = reconcileRow == null ? 0 : longValue(reconcileRow, 1);
+        long distinctOrders = reconcileRow == null ? 0 : longValue(reconcileRow, 2);
+        long expected = reconcileRow == null ? 0 : longValue(reconcileRow, 3);
+        long inSilverSameDay = reconcileRow == null ? 0 : longValue(reconcileRow, 4);
+        long lateMissing = reconcileRow == null ? 0 : longValue(reconcileRow, 5);
+        long staleMissing = reconcileRow == null ? 0 : longValue(reconcileRow, 6);
+        long silverRows = silverRow == null ? 0 : longValue(silverRow, 1);
+        long cancelled = silverRow == null ? 0 : longValue(silverRow, 2);
+        BigDecimal silverGmv = silverRow == null ? BigDecimal.ZERO : decimalValue(silverRow);
+        long goldOrderCnt = goldRow == null ? 0 : longValue(goldRow, 2);
+        BigDecimal goldGmv = goldRow == null ? BigDecimal.ZERO : decimalValue(goldRow);
         long nonCancelled = silverRows - cancelled;
         return new ReconciliationView(
                 expected,
@@ -812,7 +812,7 @@ public class PipelineCalendarService {
         }
         boolean failed = rows.stream().anyMatch(row -> !"SUCCEEDED".equals(text(row, 3)));
         List<String> last = rows.stream()
-                .max(Comparator.comparingLong(row -> longValue(row, 6, 0)))
+                .max(Comparator.comparingLong(row -> longValue(row, 6)))
                 .orElse(rows.getLast());
         return new RunSignalView(
                 rows.size(),
@@ -914,10 +914,10 @@ public class PipelineCalendarService {
     private static List<PipelineCalendarView.ArrivalKpiView> arrivalDays(List<DayView> days) {
         Map<LocalDate, List<DayView>> daysByArrivalDate = new java.util.TreeMap<>();
         for (DayView day : days) {
-            if (day.cells().isEmpty() || day.cells().get(0).arrivedMs() == null) {
+            if (day.cells().isEmpty() || day.cells().getFirst().arrivedMs() == null) {
                 continue;
             }
-            Long arrivedMs = day.cells().get(0).arrivedMs();
+            Long arrivedMs = day.cells().getFirst().arrivedMs();
             LocalDate arrivalDate = Instant.ofEpochMilli(arrivedMs).atZone(ZoneOffset.UTC).toLocalDate();
             daysByArrivalDate.computeIfAbsent(arrivalDate, ignored -> new ArrayList<>()).add(day);
         }
@@ -926,7 +926,7 @@ public class PipelineCalendarService {
             long arrivedBytes = 0;
             long arrivedFiles = 0;
             for (DayView day : group.getValue()) {
-                CellView landing = day.cells().get(0);
+                CellView landing = day.cells().getFirst();
                 arrivedBytes += landing.bytes() == null ? 0 : landing.bytes();
                 arrivedFiles += landing.files() == null ? 0 : landing.files();
             }
@@ -942,10 +942,10 @@ public class PipelineCalendarService {
     private static TodayKpiView todayKpi(QueryOutcome todayArrived) {
         List<String> today = periodRow(todayArrived, "today");
         List<String> yesterday = periodRow(todayArrived, "yesterday");
-        long arrivedBytes = today == null ? 0 : longValue(today, 1, 0);
-        long arrivedFiles = today == null ? 0 : longValue(today, 2, 0);
-        int coveredBizDates = today == null ? 0 : (int) longValue(today, 3, 0);
-        long previousArrivedBytes = yesterday == null ? 0 : longValue(yesterday, 1, 0);
+        long arrivedBytes = today == null ? 0 : longValue(today, 1);
+        long arrivedFiles = today == null ? 0 : longValue(today, 2);
+        int coveredBizDates = today == null ? 0 : (int) longValue(today, 3);
+        long previousArrivedBytes = yesterday == null ? 0 : longValue(yesterday, 1);
         Double deltaPctVsYesterday = null;
         if (previousArrivedBytes > 0) {
             deltaPctVsYesterday = (arrivedBytes - previousArrivedBytes) * 100.0 / previousArrivedBytes;
@@ -1010,7 +1010,7 @@ public class PipelineCalendarService {
     private QueryOutcome queryRuns(LocalDate date) {
         // runs 不按 source 过滤；ops.batch_runs 不携带 source。
         return query(
-                "RUN",
+                PipelineQueryKind.RUN,
                 String.format(RUNS_SQL, opsTable(LakeTables.BATCH_RUNS)),
                 List.of(Date.valueOf(date), Date.valueOf(date)),
                 new ArrayList<>());
@@ -1018,7 +1018,7 @@ public class PipelineCalendarService {
 
     private QueryOutcome queryDq(LocalDate date) {
         return query(
-                "DQ",
+                PipelineQueryKind.DQ,
                 String.format(DQ_SQL, opsTable(LakeTables.DQ_RESULTS)),
                 List.of(Date.valueOf(date), Date.valueOf(date)),
                 new ArrayList<>());
@@ -1026,7 +1026,7 @@ public class PipelineCalendarService {
 
     private QueryOutcome queryBronzeBatches(LocalDate date) {
         return query(
-                "ODS",
+                PipelineQueryKind.ODS,
                 String.format(BRONZE_BATCHES_SQL, databaseTable(LakeTables.BRONZE_ORDERS)),
                 List.of(Date.valueOf(date)),
                 new ArrayList<>());
@@ -1037,7 +1037,7 @@ public class PipelineCalendarService {
                 text(row, 1),
                 text(row, 2),
                 text(row, 3),
-                nullableInteger(row, 4),
+                nullableInteger(row),
                 text(row, 5),
                 nullableLong(row, 8),
                 nullableLong(row, 6),
@@ -1050,7 +1050,7 @@ public class PipelineCalendarService {
         Long lastIngestMs = nullableLong(row, 3);
         return new PipelineBronzeBatchView(
                 text(row, 0),
-                longValue(row, 1, 0),
+                longValue(row, 1),
                 firstIngestMs == null ? null : Instant.ofEpochMilli(firstIngestMs).toString(),
                 lastIngestMs == null ? null : Instant.ofEpochMilli(lastIngestMs).toString());
     }
@@ -1070,7 +1070,7 @@ public class PipelineCalendarService {
         boolean downstreamGap = day.cells().stream().skip(1)
                 .anyMatch(cell -> cell.status() == PipelineStatus.MISSING
                         || cell.status() == PipelineStatus.PARTIAL);
-        boolean transformSide = downstreamGap && day.cells().get(0).ready() == Boolean.TRUE;
+        boolean transformSide = downstreamGap && day.cells().getFirst().ready() == Boolean.TRUE;
         String backfillJob = transformSide ? "transform" : "ingest";
         // 回填命令必须带 --backfill-key：BatchApp 在 --backfill 时走 RunIds.resolveBackfill，
         // 缺这个参数会直接失败。key 用「作业名-日期」，与服务端自动生成的键同一约定。
@@ -1080,7 +1080,7 @@ public class PipelineCalendarService {
     }
 
     private QueryOutcome query(
-            String layer,
+            PipelineQueryKind layer,
             String sql,
             List<Object> params,
             List<WarningView> warnings) {
@@ -1091,7 +1091,7 @@ public class PipelineCalendarService {
         } catch (RuntimeException e) {
             String rawMessage = e.getMessage() == null ? e.toString() : e.getMessage();
             log.warn("管道日历 {} 查询失败: {}", layer, rawMessage);
-            warnings.add(new WarningView(layer, "QUERY_FAILED", "该层读取失败；请查看服务日志"));
+            warnings.add(new WarningView(layer.name(), "QUERY_FAILED", "该层读取失败；请查看服务日志"));
             return new QueryOutcome(false, List.of());
         }
     }
@@ -1190,10 +1190,10 @@ public class PipelineCalendarService {
         return raw;
     }
 
-    private static Map<LocalDate, List<String>> byDate(List<List<String>> rows, int dateColumn) {
+    private static Map<LocalDate, List<String>> byDate(List<List<String>> rows) {
         Map<LocalDate, List<String>> out = new LinkedHashMap<>();
         for (List<String> row : rows) {
-            LocalDate date = parseOutputDate(text(row, dateColumn));
+            LocalDate date = parseOutputDate(text(row, 0));
             if (date != null) {
                 out.putIfAbsent(date, row);
             }
@@ -1201,10 +1201,10 @@ public class PipelineCalendarService {
         return out;
     }
 
-    private static Map<LocalDate, List<List<String>>> groupByDate(List<List<String>> rows, int dateColumn) {
+    private static Map<LocalDate, List<List<String>>> groupByDate(List<List<String>> rows) {
         Map<LocalDate, List<List<String>>> out = new LinkedHashMap<>();
         for (List<String> row : rows) {
-            LocalDate date = parseOutputDate(text(row, dateColumn));
+            LocalDate date = parseOutputDate(text(row, 0));
             if (date != null) {
                 out.computeIfAbsent(date, ignored -> new ArrayList<>()).add(row);
             }
@@ -1238,10 +1238,9 @@ public class PipelineCalendarService {
 
     private static long longValue(
             List<String> row,
-            int index,
-            long fallback) {
+            int index) {
         Long value = nullableLong(row, index);
-        return value == null ? fallback : value;
+        return value == null ? (long) 0 : value;
     }
 
     private static Long nullableLong(List<String> row, int index) {
@@ -1261,8 +1260,8 @@ public class PipelineCalendarService {
         }
     }
 
-    private static Integer nullableInteger(List<String> row, int index) {
-        Long value = nullableLong(row, index);
+    private static Integer nullableInteger(List<String> row) {
+        Long value = nullableLong(row, 4);
         return value == null ? null : value.intValue();
     }
 
@@ -1279,22 +1278,20 @@ public class PipelineCalendarService {
     }
 
     private static BigDecimal decimalValue(
-            List<String> row,
-            int index,
-            BigDecimal fallback) {
-        String value = text(row, index);
+            List<String> row) {
+        String value = text(row, 3);
         if (value == null || value.isBlank()) {
-            return fallback;
+            return BigDecimal.ZERO;
         }
         try {
             return new BigDecimal(value.trim());
         } catch (NumberFormatException e) {
-            return fallback;
+            return BigDecimal.ZERO;
         }
     }
 
-    private static boolean booleanValue(List<String> row, int index) {
-        String value = text(row, index);
+    private static boolean booleanValue(List<String> row) {
+        String value = text(row, 1);
         return "true".equalsIgnoreCase(value) || "1".equals(value);
     }
 

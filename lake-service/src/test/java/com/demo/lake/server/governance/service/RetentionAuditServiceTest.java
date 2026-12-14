@@ -26,7 +26,7 @@ class RetentionAuditServiceTest {
 
     @Test
     void 审计事件映射正确() {
-        RetentionAuditView view = service(new FakeQueries(ROWS)).recent(50).block().get(0);
+        RetentionAuditView view = service(new FakeQueries(ROWS)).recent(50).block().getFirst();
 
         assertEquals("run-ret", view.runId());
         assertEquals("retention.done", view.event());

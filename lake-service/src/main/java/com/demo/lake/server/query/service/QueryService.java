@@ -395,7 +395,7 @@ public class QueryService {
             // 表名 → 表信息；left join 下没有列的表只出现一行，column_name 为 null
             Map<String, TableInfo> byTable = new LinkedHashMap<>();
             for (List<String> row : rs.rows()) {
-                TableInfo info = byTable.computeIfAbsent(row.get(0),
+                TableInfo info = byTable.computeIfAbsent(row.getFirst(),
                         name -> new TableInfo(database(), name, row.get(1), new ArrayList<>()));
                 if (row.get(2) != null) {
                     info.columns().add(new Column(row.get(2), row.get(3), row.get(4)));

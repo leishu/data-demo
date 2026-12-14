@@ -116,21 +116,21 @@ public class IcebergTableMetrics {
             List<Object[]> filesRows = jdbc.query(filesSql(catalog, schema, table),
                     (rs, n) -> new Object[]{rs.getLong(1), rs.getDouble(2), rs.getLong(3)});
             if (!filesRows.isEmpty()) {
-                Object[] row = filesRows.get(0);
+                Object[] row = filesRows.getFirst();
                 files = ((Number) row[0]).longValue();
                 avg = ((Number) row[1]).doubleValue();
                 total = ((Number) row[2]).longValue();
             }
             List<Long> snapshotRows = jdbc.query(snapshotsSql(catalog, schema, table), (rs, n) -> rs.getLong(1));
             if (!snapshotRows.isEmpty()) {
-                snapshots = snapshotRows.get(0);
+                snapshots = snapshotRows.getFirst();
             }
             List<Double> commitRows = jdbc.query(lastCommitSql(catalog, schema, table), (rs, n) -> {
                 double seconds = rs.getDouble(1);
                 return rs.wasNull() ? null : seconds;
             });
-            if (!commitRows.isEmpty() && commitRows.get(0) != null) {
-                lastCommittedMs = Math.round(commitRows.get(0) * 1000.0);
+            if (!commitRows.isEmpty() && commitRows.getFirst() != null) {
+                lastCommittedMs = Math.round(commitRows.getFirst() * 1000.0);
             }
             update(table, files, avg, total, snapshots, lastCommittedMs);
         } catch (DataAccessException e) {

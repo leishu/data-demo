@@ -39,7 +39,7 @@ class LineageServiceTest {
         assertFalse(view.columns().isEmpty());
         assertTrue(view.columns().stream().anyMatch(c -> "gmv".equals(c.targetColumn())));
         assertEquals(1, view.runs().size());
-        LineageView.RunView run = view.runs().get(0);
+        LineageView.RunView run = view.runs().getFirst();
         assertEquals("run-1", run.runId());
         assertEquals("transform", run.job());
         assertEquals("123", run.snapshotId());

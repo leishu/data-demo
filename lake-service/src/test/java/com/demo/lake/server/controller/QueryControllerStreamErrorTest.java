@@ -75,7 +75,7 @@ class QueryControllerStreamErrorTest {
                 .collectList().block();
 
         assertEquals(2, events.size());
-        assertInstanceOf(QueryEvent.Meta.class, events.get(0).data());
+        assertInstanceOf(QueryEvent.Meta.class, events.getFirst().data());
         QueryEvent.Error error = assertInstanceOf(QueryEvent.Error.class, events.get(1).data());
         assertEquals("QUOTA_EXCEEDED", error.code());
         assertEquals(429, error.status());

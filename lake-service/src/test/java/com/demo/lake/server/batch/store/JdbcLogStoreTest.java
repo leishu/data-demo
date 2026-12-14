@@ -52,7 +52,7 @@ class JdbcLogStoreTest {
 
         List<LogStore.LogLine> tail = store.tail("r2", 5000);
         assertEquals(2000, tail.size());
-        assertEquals("L10", tail.get(0).text());
+        assertEquals("L10", tail.getFirst().text());
         assertEquals("L2009", tail.get(tail.size() - 1).text());
     }
 

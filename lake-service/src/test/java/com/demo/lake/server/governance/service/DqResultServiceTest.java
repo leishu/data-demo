@@ -36,7 +36,7 @@ class DqResultServiceTest {
         List<DqResultView> views = service(fake(false)).recent(50).block();
 
         assertEquals(2, views.size());
-        DqResultView failed = views.get(0);
+        DqResultView failed = views.getFirst();
         assertEquals("run-1", failed.runId());
         assertEquals("123", failed.snapshotId());
         assertEquals("silver_unique", failed.check());

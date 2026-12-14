@@ -58,7 +58,7 @@ class PipelineCalendarServiceTest {
         assertTrue(day.cells().stream().allMatch(cell -> cell.status() == PipelineStatus.OK), day.toString());
         assertTrue(PipelineStatus.allOk(day.cells().stream().map(CellView::status).toList()));
 
-        CellView landing = day.cells().get(0);
+        CellView landing = day.cells().getFirst();
         assertEquals(96L, landing.files());
         assertEquals(73400320L, landing.bytes());
         assertEquals("SUCCESS_MARKER", landing.arrivalBasis());
@@ -97,7 +97,7 @@ class PipelineCalendarServiceTest {
         PipelineCalendarService service = service(queryFake, new LakeProperties(), NOW, 0, 0);
 
         DayView scannedEmpty = service.calendar(DAY, DAY, "orders", null).days().getFirst();
-        assertEquals(PipelineStatus.NO_DATA, scannedEmpty.cells().get(0).status());
+        assertEquals(PipelineStatus.NO_DATA, scannedEmpty.cells().getFirst().status());
         assertEquals(PipelineStatus.NO_DATA, scannedEmpty.cells().get(1).status());
         assertEquals(PipelineStatus.NO_DATA, scannedEmpty.cells().get(2).status());
         assertEquals(PipelineStatus.NO_DATA, scannedEmpty.cells().get(3).status());
@@ -105,14 +105,14 @@ class PipelineCalendarServiceTest {
         FakeQueries unscannedQueries = emptyQueries();
         DayView unscanned = service(unscannedQueries, new LakeProperties(), NOW, 0, 0)
                 .calendar(DAY, DAY, "orders", null).days().getFirst();
-        assertEquals(PipelineStatus.UNKNOWN, unscanned.cells().get(0).status());
+        assertEquals(PipelineStatus.UNKNOWN, unscanned.cells().getFirst().status());
         assertEquals(PipelineStatus.NO_DATA, unscanned.cells().get(1).status());
         // 「未扫描」不能拿 0 冒充：一行都没有时 files/bytes/ready 必须是 null，
         // 否则前端分不清「没扫过」和「上游真没投」（§4.3 的两种零）
-        assertNull(unscanned.cells().get(0).files());
-        assertNull(unscanned.cells().get(0).bytes());
-        assertNull(unscanned.cells().get(0).ready());
-        assertNull(unscanned.cells().get(0).arrivedMs());
+        assertNull(unscanned.cells().getFirst().files());
+        assertNull(unscanned.cells().getFirst().bytes());
+        assertNull(unscanned.cells().getFirst().ready());
+        assertNull(unscanned.cells().getFirst().arrivedMs());
     }
 
     @Test
@@ -124,7 +124,7 @@ class PipelineCalendarServiceTest {
         PipelineCalendarView view = service.calendar(DAY, DAY, "orders", null);
         DayView day = view.days().getFirst();
         assertEquals(PipelineStatus.UNKNOWN, day.cells().get(3).status());
-        assertNotEquals(PipelineStatus.UNKNOWN, day.cells().get(0).status());
+        assertNotEquals(PipelineStatus.UNKNOWN, day.cells().getFirst().status());
         assertNotEquals(PipelineStatus.UNKNOWN, day.cells().get(1).status());
         assertNotEquals(PipelineStatus.UNKNOWN, day.cells().get(2).status());
         assertTrue(view.warnings().stream().anyMatch(warning -> "ADS".equals(warning.layer())));
@@ -232,7 +232,7 @@ class PipelineCalendarServiceTest {
                 "1", "scan"))));
         DayView day = service(queryFake, new LakeProperties(), NOW, 0, 0)
                 .calendar(DAY, DAY, "orders", null).days().getFirst();
-        assertEquals(PipelineStatus.PARTIAL, day.cells().get(0).status());
+        assertEquals(PipelineStatus.PARTIAL, day.cells().getFirst().status());
         assertEquals(PipelineStatus.MISSING, day.cells().get(1).status(),
                 "ODS 看落地有文件，不看 ready=false");
     }
@@ -328,7 +328,7 @@ class PipelineCalendarServiceTest {
         assertEquals(31, grid.weeks().stream().flatMap(List::stream).filter(Objects::nonNull).count(),
                 "窗口内的天数一格不漏");
         // 2026-12-01 是周二：前一周的前两格（11-30、12-01 之前）必须在窗口外
-        assertNull(grid.weeks().getFirst().get(0), "11-30 不在查询窗口里，是「没查过」不是「无数据」");
+        assertNull(grid.weeks().getFirst().getFirst(), "11-30 不在查询窗口里，是「没查过」不是「无数据」");
 
         // 月历格与 days[] 同一份事实：状态、到达量、入湖量都要对得上
         PipelineCalendarView.CalendarDayView cell = grid.weeks().stream().flatMap(List::stream)
@@ -407,7 +407,7 @@ class PipelineCalendarServiceTest {
         PipelineCalendarService service = service(queryFake, properties, deadline, 0, 0);
         DayView overdue = service.calendar(DAY, DAY, "orders", null).days().getFirst();
         assertTrue(overdue.overdue());
-        assertEquals(PipelineStatus.NO_DATA, overdue.cells().get(0).status());
+        assertEquals(PipelineStatus.NO_DATA, overdue.cells().getFirst().status());
 
         FakeQueries staleQueries = emptyQueries();
         staleQueries.respond(0, result(List.of(Arrays.asList(DAY, "false", null, "0", "0", null, null,
@@ -448,7 +448,7 @@ class PipelineCalendarServiceTest {
                 String.valueOf(arrivedMs(DATE)), "SUCCESS_MARKER", String.valueOf(fourHoursAgo), "scan"))));
         PipelineCalendarView fresh = service(freshQueries, new LakeProperties(), NOW, 0, 0)
                 .calendar(DAY, DAY, "orders", null);
-        assertEquals(Boolean.FALSE, fresh.days().getFirst().cells().get(0).stale());
+        assertEquals(Boolean.FALSE, fresh.days().getFirst().cells().getFirst().stale());
         assertFalse(fresh.kpi().scan().stale());
 
         // 7 小时前扫过：超过 2×TTL，LANDING 格标过期、kpi.scan 也过期——两处必须同一条判据
@@ -458,7 +458,7 @@ class PipelineCalendarServiceTest {
                 String.valueOf(arrivedMs(DATE)), "SUCCESS_MARKER", String.valueOf(sevenHoursAgo), "scan"))));
         PipelineCalendarView stale = service(staleQueries, new LakeProperties(), NOW, 0, 0)
                 .calendar(DAY, DAY, "orders", null);
-        assertEquals(Boolean.TRUE, stale.days().getFirst().cells().get(0).stale());
+        assertEquals(Boolean.TRUE, stale.days().getFirst().cells().getFirst().stale());
         assertTrue(stale.kpi().scan().stale());
     }
 
@@ -566,8 +566,8 @@ class PipelineCalendarServiceTest {
         FakeQueries queryFake = emptyQueries();
         service(queryFake, new LakeProperties(), NOW, 0, 0).calendar(DAY, DAY, "orders", null);
         Object[] reconcileParams = queryFake.params.get(3);
-        assertEquals("orders", queryFake.params.get(0)[0]);
-        assertEquals(java.sql.Date.valueOf(DATE), queryFake.params.get(0)[1]);
+        assertEquals("orders", queryFake.params.getFirst()[0]);
+        assertEquals(java.sql.Date.valueOf(DATE), queryFake.params.getFirst()[1]);
         assertEquals(java.sql.Timestamp.from(DATE.atStartOfDay(ZoneOffset.UTC).toInstant()), reconcileParams[0]);
         assertEquals(java.sql.Timestamp.from(DATE.plusDays(1).atStartOfDay(ZoneOffset.UTC).toInstant()),
                 reconcileParams[1]);
@@ -580,7 +580,7 @@ class PipelineCalendarServiceTest {
         assertTrue(renderedReconcileSql.contains("count(DISTINCT order_id)"));
         assertTrue(renderedReconcileSql.contains("biz_rows"));
         // 库存读取一律按 check_kind='INVENTORY'，不与闸门行（GATE / VARCHAR NULL）混读
-        assertTrue(queryFake.sql.get(0).contains("check_kind = 'INVENTORY'"), queryFake.sql.get(0));
+        assertTrue(queryFake.sql.getFirst().contains("check_kind = 'INVENTORY'"), queryFake.sql.getFirst());
         assertTrue(queryFake.sql.get(1).contains("check_kind = 'INVENTORY'"), queryFake.sql.get(1));
     }
 

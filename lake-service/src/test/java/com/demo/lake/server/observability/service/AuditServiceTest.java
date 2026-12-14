@@ -24,7 +24,7 @@ class AuditServiceTest {
 
         List<AuditEvent> events = buffer.recent(10);
         assertEquals(1, events.size());
-        AuditEvent event = events.get(0);
+        AuditEvent event = events.getFirst();
         assertEquals("query.execute", event.event());
         assertEquals("operator", event.actor());
         assertEquals("42", event.fields().get("rows"));
@@ -44,7 +44,7 @@ class AuditServiceTest {
         List<AuditEvent> events = buffer.recent(500);
         assertEquals(200, events.size());
         // 时间倒序：最新的在前
-        assertEquals("event.204", events.get(0).event());
+        assertEquals("event.204", events.getFirst().event());
         assertEquals("event.5", events.get(199).event());
     }
 }

@@ -36,7 +36,7 @@ class QueryControllerConfigTest {
         List<JobView> jobs = (List<JobView>) batch.get("jobs");
 
         assertEquals(LakeJobs.METAS.size(), jobs.size());
-        JobView init = jobs.get(0);
+        JobView init = jobs.getFirst();
         assertEquals(LakeJobs.INIT, init.name());
         assertEquals("建库建表", init.title());
         assertEquals(JobMeta.PIPELINE, init.group());
@@ -92,7 +92,7 @@ class QueryControllerConfigTest {
         List<JobView> jobs = (List<JobView>) batch.get("jobs");
 
         assertEquals(1, jobs.size());
-        assertEquals(LakeJobs.VERIFY_SQL, jobs.get(0).name());
-        assertTrue(jobs.get(0).cliOnly());
+        assertEquals(LakeJobs.VERIFY_SQL, jobs.getFirst().name());
+        assertTrue(jobs.getFirst().cliOnly());
     }
 }

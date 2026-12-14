@@ -486,7 +486,7 @@ public class JdbcRunStateStore implements RunStateStore {
         List<BatchRun> rows = jdbc.query(SELECT_BY_ID,
                 (rs, n) -> map(rs),
                 new Object[]{id});
-        return rows.isEmpty() ? Optional.empty() : Optional.of(rows.get(0));
+        return rows.isEmpty() ? Optional.empty() : Optional.of(rows.getFirst());
     }
 
     @Override
@@ -497,7 +497,7 @@ public class JdbcRunStateStore implements RunStateStore {
         List<BatchRun> rows = jdbc.query(SELECT_BY_LOGICAL,
                 (rs, n) -> map(rs),
                 new Object[]{job, Date.valueOf(logicalDate), runKind.name()});
-        return rows.isEmpty() ? Optional.empty() : Optional.of(rows.get(0));
+        return rows.isEmpty() ? Optional.empty() : Optional.of(rows.getFirst());
     }
 
     @Override
