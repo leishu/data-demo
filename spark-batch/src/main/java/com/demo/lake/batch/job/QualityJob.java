@@ -12,15 +12,19 @@ import com.demo.lake.common.cli.Args;
 import com.demo.lake.common.config.PlatformConfig;
 import com.demo.lake.common.quality.QualityCheck;
 import com.demo.lake.common.quality.QualityChecks;
+import com.demo.lake.common.quality.QualitySeverity;
 import com.demo.lake.common.quality.QualitySql;
 import org.apache.spark.sql.Row;
 import org.apache.spark.sql.RowFactory;
 import org.apache.spark.sql.SparkSession;
+import org.apache.spark.sql.functions;
 import org.apache.spark.sql.types.DataTypes;
 import org.apache.spark.sql.types.StructType;
 
-import java.util.ArrayList;
 import java.sql.Date;
+import java.time.LocalDate;
+import java.time.ZoneOffset;
+import java.util.ArrayList;
 import java.util.List;
 
 /**
@@ -30,10 +34,27 @@ import java.util.List;
  * {@code observed > threshold} 即失败。ERROR 项失败会让作业抛异常（BatchApp 落 FAILED 终态），
  * WARN 项只记录不阻断。</p>
  *
+ * <p>两种模式：</p>
+ * <ul>
+ *   <li><b>日常</b>（不带 {@code --logical-date}）：给 {@code --days} 窗口内<b>每个有 silver 数据的日子</b>
+ *       各写一组逐日检查（{@code logical_date=D}），历史日不再空白；没有数据的日子跳过，
+ *       不写 observed=0 的假 PASS。{@code gold_row_count} 是相邻天比值，无法按单日拆，
+ *       只跑一次全表口径（{@code logical_date=NULL}）。</li>
+ *   <li><b>回填</b>（带 {@code --logical-date}）：只检查该逻辑日，七项检查都写 {@code logical_date=D}；
+ *       {@code gold_row_count} 记一条跳过证据。</li>
+ * </ul>
+ *
  * <p>{@code --inject-faults} 是演示开关：往 silver 注入重复订单号与负金额，
  * 让检查能稳定产出失败证据（治理页按 run_id 就能查到）。</p>
  */
 public class QualityJob implements LakeJob {
+
+    /** 日常逐日覆盖的默认窗口天数，与 {@code --days} 语义一致（最近 N 个 UTC 自然日） */
+    static final int DEFAULT_WINDOW_DAYS = 7;
+    /** 结果行各列下标，与 {@link #write} 的 schema 顺序一致；用于落库后反算失败数 */
+    private static final int COL_SEVERITY = 3;
+    private static final int COL_OBSERVED = 4;
+    private static final int COL_THRESHOLD = 5;
 
     @Override
     public String name() {
@@ -63,9 +84,68 @@ public class QualityJob implements LakeJob {
         }
 
         List<Row> rows = new ArrayList<>();
-        int failedErrors = 0;
-        int failedWarns = 0;
-        for (QualityCheck check : QualityChecks.ALL) {
+        if (range != null) {
+            runChecks(spark, platformConfig, runId, QualityChecks.ALL, range, rows);
+        } else {
+            runDailyChecks(spark, platformConfig, args, runId, rows);
+        }
+
+        write(spark, results, rows);
+        int failedErrors = countFailures(rows, QualitySeverity.ERROR);
+        int failedWarns = countFailures(rows, QualitySeverity.WARN);
+        System.out.printf("[quality] 结果已写入 %s（run_id=%s，%d 行，ERROR 失败 %d 项，WARN 失败 %d 项）%n",
+                results.fqn(), runId, rows.size(), failedErrors, failedWarns);
+        if (failedErrors > 0) {
+            throw new BlockingJobException("数据质量检查失败: " + failedErrors + " 项 ERROR，详见 "
+                    + results.fqn() + " run_id=" + runId);
+        }
+    }
+
+    /**
+     * 日常模式：逐日覆盖窗口内有 silver 数据的日子，外加一次全表口径的行数波动。
+     *
+     * <p>只检查有数据的日子，是为了避免把「没数据」写成「检查通过」——那会让页面显示
+     * 一个从未真正检查过的 PASS。全窗口都没数据时仍有 {@code gold_row_count} 一行，
+     * 足以说明作业跑过，不额外阻断（数据到没到由 readiness 闸门负责）。</p>
+     */
+    private void runDailyChecks(
+            SparkSession spark,
+            PlatformConfig platformConfig,
+            Args args,
+            String runId,
+            List<Row> rows) {
+        int days = args.getInt("days", DEFAULT_WINDOW_DAYS);
+        if (days <= 0) {
+            throw new IllegalArgumentException("--days 必须为正整数: " + days);
+        }
+        LocalDate today = LocalDate.now(ZoneOffset.UTC);
+        LocalDate first = today.minusDays(days - 1L);
+        // 相邻天比值是全表口径，只能跑一次，logical_date 写 NULL（页面不把它并入任何一天）
+        runChecks(spark, platformConfig, runId, List.of(QualityChecks.GOLD_ROW_COUNT), null, rows);
+
+        List<QualityCheck> dailyChecks = QualityChecks.ALL.stream()
+                .filter(check -> !QualityChecks.GOLD_ROW_COUNT.equals(check))
+                .toList();
+        List<LocalDate> daysWithData = daysWithSilverData(spark, platformConfig, first, today);
+        System.out.printf("[quality] 日常窗口 %s ~ %s（%d 天），有 silver 数据 %d 天%n",
+                first, today, days, daysWithData.size());
+        for (LocalDate day : daysWithData) {
+            runChecks(spark, platformConfig, runId, dailyChecks, LogicalDateRange.ofDay(day), rows);
+        }
+    }
+
+    /**
+     * 按给定范围跑一组检查并追加结果行。{@code range=null} 表示全表口径（{@code logical_date=NULL}）。
+     */
+    private void runChecks(
+            SparkSession spark,
+            PlatformConfig platformConfig,
+            String runId,
+            List<QualityCheck> checks,
+            LogicalDateRange range,
+            List<Row> rows) {
+        String scope = range == null ? "全表" : range.start().toString();
+        for (QualityCheck check : checks) {
             // 相邻天比值在单日回填下没有意义；回填模式记一条 observed=0 的跳过证据，不改基线
             Row observed = range != null && QualityChecks.GOLD_ROW_COUNT.equals(check)
                     ? RowFactory.create(0.0, 2.0, "回填模式跳过：相邻天比值不适用")
@@ -78,23 +158,48 @@ public class QualityJob implements LakeJob {
             rows.add(RowFactory.create(runId, snapshotId(spark, platformConfig, check), check.name(),
                     check.severity().name(), value, threshold, detail, System.currentTimeMillis(),
                     range == null ? null : Date.valueOf(range.start())));
-            System.out.printf("[quality] %-20s %-6s observed=%.4f threshold=%.4f -> %s (%s)%n",
-                    check.name(), check.severity(), value, threshold,
+            System.out.printf("[quality] %-10s %-20s %-6s observed=%.4f threshold=%.4f -> %s (%s)%n",
+                    scope, check.name(), check.severity(), value, threshold,
                     failed ? "FAIL" : "PASS", detail.isEmpty() ? "-" : detail);
-            if (failed && check.severity().failsJob()) {
-                failedErrors++;
-            } else if (failed) {
-                failedWarns++;
+        }
+    }
+
+    /**
+     * 窗口内哪些业务日有 silver 数据。按 {@code event_time} 取日期，与 silver 检查的范围键一致；
+     * 不能用 {@code silver.dt}——手工注入/历史脏行可能 dt 与 event_time 不在同一天。
+     */
+    private static List<LocalDate> daysWithSilverData(
+            SparkSession spark,
+            PlatformConfig platformConfig,
+            LocalDate first,
+            LocalDate last) {
+        TableRef silver = TableRef.of(platformConfig, LakeTables.SILVER_ORDERS);
+        String windowFilter = "event_time >= TIMESTAMP '" + first + " 00:00:00' AND event_time < TIMESTAMP '"
+                + last.plusDays(1) + " 00:00:00'";
+        return spark.table(silver.fqn())
+                .filter(windowFilter)
+                .select(functions.to_date(functions.col("event_time")).alias("day"))
+                .distinct()
+                .orderBy("day")
+                .collectAsList()
+                .stream()
+                .map(row -> row.getDate(0).toLocalDate())
+                .toList();
+    }
+
+    /** 落库行反算失败数：与页面判定口径一致（observed > threshold），避免维护两套计数 */
+    private static int countFailures(
+            List<Row> rows,
+            QualitySeverity severity) {
+        int failed = 0;
+        for (Row row : rows) {
+            double observed = row.getDouble(COL_OBSERVED);
+            double threshold = row.getDouble(COL_THRESHOLD);
+            if (observed > threshold && severity.name().equals(row.getString(COL_SEVERITY))) {
+                failed++;
             }
         }
-
-        write(spark, results, rows);
-        System.out.printf("[quality] 结果已写入 %s（run_id=%s，ERROR 失败 %d 项，WARN 失败 %d 项）%n",
-                results.fqn(), runId, failedErrors, failedWarns);
-        if (failedErrors > 0) {
-            throw new BlockingJobException("数据质量检查失败: " + failedErrors + " 项 ERROR，详见 "
-                    + results.fqn() + " run_id=" + runId);
-        }
+        return failed;
     }
 
     /**

@@ -41,6 +41,8 @@ import java.util.function.Supplier;
  * ODS 入湖：只读外部落地目录，不造数、不创建落地区。
  *
  * <p>外部落地区由上游（或显式标记的 fixture）负责写入，本作业只按 dt 窗口列出文件并追加进 bronze。
+ * 日常窗口从 bronze 的 {@code max(source_dt)} 水位线之后开始（只读尚未入湖的落地日），
+ * 显式 {@code --days} 时仍按最近 N 天读取；无水位线（空表 / 老表）回退到默认 7 天。
  * 落地区不存在、窗口内没有 parquet 文件、schema 与契约不兼容时都明确失败，绝不生成空数据假装成功。
  * 分区仍由 Iceberg 按 days(event_time) 路由，与上游文件目录解耦。</p>
  *
@@ -61,6 +63,8 @@ public class IngestJob implements LakeJob {
     private static final String DELETE_BACKFILL = "DELETE FROM %s WHERE run_id = '%s'";
     private static final String DT_PREFIX = "dt=";
     private static final String PARQUET_SUFFIX = ".parquet";
+    /** 无水位线（空表 / 老表还没补 source_dt）时的默认读取天数，保持旧的「最近 7 天」回退语义 */
+    static final int DEFAULT_WINDOW_DAYS = 7;
     /** 并发加列的重试次数：多实例同时首次遇到同一新列时，后提交的 ALTER 会失败，重读一次即可 */
     private static final int ADD_COLUMNS_ATTEMPTS = 2;
 
@@ -80,10 +84,6 @@ public class IngestJob implements LakeJob {
         IngestSourceGuard.validateFixture(mode, sourceUri,
                 IngestSourceGuard.allowFixture(args, platformConfig), platformConfig);
 
-        int days = args.getInt("days", 7);
-        if (days < 1) {
-            throw new IllegalArgumentException("--days 必须大于 0，当前值: " + days);
-        }
         boolean backfill = args.flag("backfill");
         LocalDate logicalDate = null;
         if (backfill) {
@@ -99,16 +99,35 @@ public class IngestJob implements LakeJob {
         } else if (args.has("logical-date")) {
             throw new IllegalArgumentException("--logical-date 只在回填模式（--backfill）下使用");
         }
+
+        // 日常窗口不再猜「最近 7 天」：从 bronze 的 source_dt 水位线之后开始，只读尚未入湖的落地日。
+        // --days 仍可显式覆盖（首次回放/运维手工扩大窗口）；无水位线（空表 / 老表还没 source_dt）回退默认窗口。
+        LocalDate today = LocalDate.now(ZoneOffset.UTC);
+        Integer explicitDays = args.has("days") ? args.getInt("days", DEFAULT_WINDOW_DAYS) : null;
+        LocalDate watermark = backfill ? null : readWatermark(spark, platformConfig);
+        List<LocalDate> window = backfill
+                ? List.of(logicalDate)
+                : dailyWindow(watermark, today, explicitDays);
+
         String runId = RunIds.resolve(args);
         System.out.println("[ingest] 模式=" + mode + " 格式=" + format + " 外部落地目录=" + sourceUri);
         System.out.println("[ingest] run_id=" + runId);
         if (backfill) {
             System.out.println("[ingest] 回填逻辑日=" + logicalDate + "（独立 run_id 命名空间，重复执行幂等）");
+        } else if (explicitDays != null) {
+            System.out.println("[ingest] 读取窗口: 最近 " + explicitDays + " 个 UTC 自然日（--days 显式指定，优先于水位线）");
+        } else if (window.isEmpty()) {
+            System.out.println("[ingest] 读取窗口: bronze 水位线 source_dt=" + watermark
+                    + " 已覆盖今天(UTC) " + today + "，无新增落地日；按成功跳过（不是没数据）");
         } else {
-            System.out.println("[ingest] 读取窗口: 最近 " + days + " 个 UTC 自然日（临时窗口，不是数据就绪水位线）");
+            System.out.println("[ingest] 读取窗口: " + window.get(0) + " ~ " + window.get(window.size() - 1)
+                    + "（" + window.size() + " 天，bronze 水位线 source_dt=" + watermark + " 之后）");
+        }
+        if (!backfill && window.isEmpty()) {
+            return; // 已追平水位线：没有新落地日可读，重复调度不应报错（勾选「重跑全链路」时尤其重要）
         }
 
-        List<String> files = listParquetFiles(spark, sourceUri, backfill ? null : days, logicalDate);
+        List<String> files = listParquetFiles(spark, sourceUri, window);
         Dataset<Row> raw = spark.read().option("mergeSchema", "true")
                 .parquet(files.toArray(new String[0]));
         IngestSchemaGuard.validate(raw.schema());
@@ -373,34 +392,87 @@ public class IngestJob implements LakeJob {
     }
 
     /**
+     * 读 bronze 的入湖水位线：{@code max(source_dt)}，即「已经入湖到哪一天」。
+     *
+     * <p>只读、且必须在写数据之前调用（否则本次写入会把自己的水位线抬高）。表不存在、
+     * 老表还没 {@code source_dt} 列、或列全为 NULL 时返回 null，由 {@link #dailyWindow}
+     * 回退到默认窗口；老表的列/回填由后面的 {@code prepareBronze} 完成，下一轮才用得上水位线。</p>
+     *
+     * <p>水位线是「读窗口的起点」，不是「某逻辑日已到齐」的判定；后者仍由 readiness 闸门负责，
+     * 不要把这个值拿去当迟到/到齐阈值（G01.4）。</p>
+     *
+     * <p>单源假设：bronze 只对应配置里的一个上游。切到另一个 {@code --ingest-source} 时，
+     * 旧源的水位线会抑制新源读取；多源需要按源名分别记水位线，当前设计不做（§11 非目标）。</p>
+     */
+    private LocalDate readWatermark(
+            SparkSession spark,
+            PlatformConfig platformConfig) {
+        TableRef bronze = TableRef.of(platformConfig, LakeTables.BRONZE_ORDERS);
+        if (!spark.catalog().tableExists(bronze.fqn())) {
+            return null;
+        }
+        if (!Arrays.asList(spark.table(bronze.fqn()).columns()).contains("source_dt")) {
+            return null;
+        }
+        Row row = spark.sql("SELECT max(source_dt) AS watermark FROM " + bronze.fqn()).head();
+        return row.isNullAt(0) ? null : row.getDate(0).toLocalDate();
+    }
+
+    /**
+     * 从水位线推导日常入湖的落地日窗口。
+     *
+     * <p>显式 {@code --days N}：仍按「最近 N 个 UTC 自然日」读取（首次回放 / 运维手工扩大窗口）。
+     * 否则从水位线之后开始，只读尚未入湖的落地日——窗口由数据定义，不再靠「最近 7 天」猜。
+     * 水位线已覆盖今天时返回空列表，由调用方按「无新增」成功返回，而不是报「没文件」。</p>
+     */
+    static List<LocalDate> dailyWindow(
+            LocalDate watermark,
+            LocalDate today,
+            Integer explicitDays) {
+        if (explicitDays != null) {
+            if (explicitDays < 1) {
+                throw new IllegalArgumentException("--days 必须大于 0，当前值: " + explicitDays);
+            }
+            return daysEndingAt(today, explicitDays);
+        }
+        if (watermark == null) {
+            return daysEndingAt(today, DEFAULT_WINDOW_DAYS);
+        }
+        List<LocalDate> window = new ArrayList<>();
+        for (LocalDate day = watermark.plusDays(1); !day.isAfter(today); day = day.plusDays(1)) {
+            window.add(day);
+        }
+        return window;
+    }
+
+    /** 生成以 {@code today} 结尾、长度为 {@code count} 的连续自然日窗口。 */
+    private static List<LocalDate> daysEndingAt(LocalDate today, int count) {
+        List<LocalDate> days = new ArrayList<>();
+        for (int offset = count - 1; offset >= 0; offset--) {
+            days.add(today.minusDays(offset));
+        }
+        return days;
+    }
+
+    /**
      * 列出窗口内每个 dt 目录下的 parquet 文件；根目录缺失或窗口内无文件都直接失败。
      * 用 Hadoop FileSystem 而不是 java.nio，才能同时支持 file:// 与 s3a:// 落地区。
      */
     private List<String> listParquetFiles(
             SparkSession spark,
             String sourceUri,
-            Integer days,
-            LocalDate logicalDate) throws IOException {
+            List<LocalDate> window) throws IOException {
         Path root = new Path(hadoopUri(sourceUri));
         FileSystem fileSystem = root.getFileSystem(spark.sparkContext().hadoopConfiguration());
         if (!fileSystem.exists(root) || !fileSystem.getFileStatus(root).isDirectory()) {
             throw new IllegalStateException("外部落地目录不存在或不是目录: " + sourceUri);
         }
 
-        List<String> expected = new ArrayList<>();
-        if (logicalDate != null) {
-            expected.add(DT_PREFIX + logicalDate);
-        } else {
-            LocalDate today = LocalDate.now(ZoneOffset.UTC);
-            for (int offset = days - 1; offset >= 0; offset--) {
-                expected.add(DT_PREFIX + today.minusDays(offset));
-            }
-        }
         List<String> files = new ArrayList<>();
-        for (String directoryName : expected) {
-            Path directory = new Path(root, directoryName);
+        for (LocalDate day : window) {
+            Path directory = new Path(root, DT_PREFIX + day);
             if (!fileSystem.exists(directory)) {
-                System.out.println("[ingest] 窗口内缺少落地分区 " + directoryName + "（跳过，不生成空数据）");
+                System.out.println("[ingest] 窗口内缺少落地分区 " + DT_PREFIX + day + "（跳过，不生成空数据）");
                 continue;
             }
             if (!fileSystem.getFileStatus(directory).isDirectory()) {

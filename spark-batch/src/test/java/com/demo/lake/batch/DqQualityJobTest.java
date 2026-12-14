@@ -87,6 +87,22 @@ class DqQualityJobTest {
                     row.getString(0) + " 应通过: observed=" + row.getDouble(2));
         }
 
+        // 日常模式逐日覆盖：6 项检查写 logical_date=有数据的那一天，行数波动保持全表口径（NULL）
+        String day = LocalDate.now(ZoneOffset.UTC).minusDays(1).toString();
+        String today = LocalDate.now(ZoneOffset.UTC).toString();
+        long scoped = spark.sql("SELECT count(*) FROM " + results.fqn()
+                + " WHERE run_id = 'dq-clean-run' AND logical_date = DATE '" + day + "'")
+                .head().getLong(0);
+        assertEquals(6L, scoped, "有 silver 数据的历史日应写出 6 项逐日检查");
+        List<Row> global = spark.sql("SELECT `check`, logical_date FROM " + results.fqn()
+                + " WHERE run_id = 'dq-clean-run' AND logical_date IS NULL").collectAsList();
+        assertEquals(1, global.size(), "只有相邻天比值是全表口径");
+        assertEquals("gold_row_count", global.get(0).getString(0));
+        long blankDay = spark.sql("SELECT count(*) FROM " + results.fqn()
+                + " WHERE run_id = 'dq-clean-run' AND logical_date = DATE '" + today + "'")
+                .head().getLong(0);
+        assertEquals(0L, blankDay, "没有 silver 数据的日子不应写假 PASS");
+
         // 证据要指向被检查来源表最近一次提交，不能是随机 max(snapshot_id)
         List<Row> snapshots = spark.sql("SELECT `check`, snapshot_id FROM " + results.fqn()
                 + " WHERE run_id = 'dq-clean-run'").collectAsList();

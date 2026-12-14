@@ -206,7 +206,7 @@ public final class BatchApp {
         System.out.println("  --backfill            回填模式：只读 --logical-date，按 --backfill-key 幂等");
         System.out.println("  --logical-date <date> 回填逻辑日 YYYY-MM-DD（回填时必填）");
         System.out.println("  --backfill-key <key>  回填幂等键：run_id = backfill-<key>（回填时必填）");
-        System.out.println("  --days <n>            读取外部落地目录最近 n 个 UTC 自然日，默认 7");
+        System.out.println("  --days <n>            显式读取最近 n 个 UTC 自然日（缺省按 bronze 的 max(source_dt) 水位线增量）");
         System.out.println("  --ingest-source <uri> 覆盖 platform.ingest.source.uri（必填）");
         System.out.println("  --ingest-mode <m>     external(默认) | fixture（需 --allow-fixture）");
         System.out.println("  --ingest-format <f>   落地格式，当前只支持 parquet");
