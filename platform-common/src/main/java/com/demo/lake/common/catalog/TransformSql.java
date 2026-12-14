@@ -53,11 +53,35 @@ public final class TransformSql {
             "  merchant_id, category, order_cnt, buyer_cnt, gmv, refund_amount, net_revenue, updated_at";
 
     /**
-     * DWD -&gt; ADS：按天/商户/品类重算汇总。
-     * 日常走动态分区覆盖（由 SparkSession 固定 dynamic 模式），只替换读到的分区。
+     * DWD -&gt; ADS 日常：按天/商户/品类重算汇总。
+     * 动态分区覆盖（SparkSession 固定 dynamic 模式）只替换 {@code SELECT} 读到的分区，
+     * 所以这里的窗口不是性能优化而是**语义要求**：口径必须与 {@link #mergeBronzeIntoSilver} 一致。
+     *
+     * <p>为什么不能像早先那样只过滤 {@code status}：那会每天把全部分区重写一遍，
+     * 而 {@code updated_at} 取的是同一次查询里的 {@code CURRENT_TIMESTAMP()}，一次运行内是常量，
+     * 于是每个 dt 的 {@code max(updated_at)} 全等于本次运行时刻——页面上「完成时间」整列同值、
+     * 「耗时＝完成−到达」对历史日被放大成重算时间。收窄到同一个 {@code days} 窗口后，
+     * 窗口外的分区不再被触碰，其 {@code updated_at} 才真的是「这一天最后一次被处理」。</p>
      *
      * <p>注意：buyer_cnt 是 (dt, 商户, 品类) 粒度下的去重用户数，跨行相加得到的是“人次”，
      * 不是全站去重买家数。</p>
+     */
+    public static String rebuildGold(PlatformConfig platformConfig, int days) {
+        if (days <= 0) {
+            throw new IllegalArgumentException("重算窗口天数必须为正数: " + days);
+        }
+        Map<String, String> vars = vars(platformConfig);
+        vars.put("gold_partition", "");
+        vars.put("gold_columns", GOLD_COLUMNS);
+        vars.put("gold_select", "dt, merchant_id, category,");
+        vars.put("gold_filter", "event_time >= CURRENT_DATE() - INTERVAL " + days + " DAYS "
+                + "AND status <> 'CANCELLED'");
+        return one(SqlResources.TRANSFORM_GOLD, vars);
+    }
+
+    /**
+     * DWD -&gt; ADS 全量重算（不限窗口）：一次性重建与测试夹具专用，
+     * **日常链路不要走这个入口**，否则又会把全部 dt 的 {@code updated_at} 刷成同一时刻。
      */
     public static String rebuildGold(PlatformConfig platformConfig) {
         Map<String, String> vars = vars(platformConfig);

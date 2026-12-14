@@ -25,6 +25,7 @@ public final class SqlResources {
     public static final String DDL_LINEAGE_RUNS = "sql/ddl/60_ops_lineage_runs.sql";
     public static final String DDL_RETENTION_AUDIT = "sql/ddl/70_ops_retention_audit.sql";
     public static final String DDL_DATA_READINESS = "sql/ddl/55_ops_data_readiness.sql";
+    public static final String DDL_LAYER_PROGRESS = "sql/ddl/80_ops_layer_progress.sql";
 
     public static final String VIEW_BRONZE_MASKED = "sql/view/10_bronze_orders_masked.sql";
     public static final String VIEW_BRONZE_RESTRICTED = "sql/view/11_bronze_orders_restricted.sql";
@@ -84,7 +85,7 @@ public final class SqlResources {
 
     private static final List<String> ALL = Collections.unmodifiableList(Arrays.asList(
             DDL_DATABASES, DDL_BRONZE, DDL_SILVER, DDL_GOLD, DDL_BATCH_RUNS, DDL_DQ_RESULTS,
-            DDL_LINEAGE_RUNS, DDL_RETENTION_AUDIT, DDL_DATA_READINESS,
+            DDL_LINEAGE_RUNS, DDL_RETENTION_AUDIT, DDL_DATA_READINESS, DDL_LAYER_PROGRESS,
             VIEW_BRONZE_MASKED, VIEW_BRONZE_RESTRICTED, VIEW_SILVER_MASKED, VIEW_SILVER_RESTRICTED,
             PROPS_ROW_LEVEL, PROPS_PLAIN,
             INGEST_BRONZE_INSERT, INGEST_BRONZE_SOURCE_DT_ACCOUNTING,

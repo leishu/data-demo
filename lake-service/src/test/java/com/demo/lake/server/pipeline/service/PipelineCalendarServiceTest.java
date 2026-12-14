@@ -50,7 +50,7 @@ class PipelineCalendarServiceTest {
 
         PipelineCalendarView view = service.calendar(DAY, DAY, "orders", "BIZ_DATE");
 
-        assertEquals(8, queryFake.queryCount);
+        assertEquals(9, queryFake.queryCount);
         assertEquals(1, view.days().size());
         DayView day = view.days().getFirst();
         assertEquals(List.of(PipelineLayer.LANDING, PipelineLayer.ODS, PipelineLayer.DWD, PipelineLayer.ADS),
@@ -215,6 +215,7 @@ class PipelineCalendarServiceTest {
 
     @Test
     void futureDatesAreNoDataWhenScanSucceededAndNoRowsExist() {
+        // future 判的是「这个业务日（UTC 日）开始了没有」，跟展示时区无关
         LocalDate future = LocalDate.ofInstant(NOW, ZoneOffset.UTC).plusDays(2);
         FakeQueries queryFake = emptyQueries();
         DayView day = service(queryFake, new LakeProperties(), NOW, 0, 0)
@@ -288,13 +289,53 @@ class PipelineCalendarServiceTest {
         FakeQueries queryFake = emptyQueries();
         PipelineCalendarService service = service(queryFake, new LakeProperties(), NOW, 0, 0);
         PipelineCalendarView view = service.calendar(null, null, null, null);
-        LocalDate today = LocalDate.ofInstant(NOW, ZoneOffset.UTC);
+        // 缺省的「今天」按展示时区（默认北京时间）：页面把时刻画成北京时间，日期控件不能还写着昨天
+        LocalDate today = LocalDate.ofInstant(NOW, java.time.ZoneId.of("Asia/Shanghai"));
         assertEquals(14, view.days().size());
         assertEquals(today, view.to());
         assertEquals(today.minusDays(13), view.from());
         PipelineCalendarView.RangeKpiView range = view.kpi().range();
         assertEquals(14, range.bizDates());
         assertEquals(14, range.done() + range.partial() + range.missing() + range.noData() + range.unknown());
+    }
+
+    @Test
+    void displayZoneDecidesDefaultWindowAndTodayKpiBoundaryButNotFutureFlag() {
+        // 北京时间 2026-12-12 04:00（UTC 还停在 12-11）：三件事必须同时成立——
+        // 1) 缺省窗口右端是「北京今天」12-12，不是 UTC 的 12-11；
+        // 2) kpi.today 的日界是北京 12-12 00:00 → 12-13 00:00（= UTC 12-11T16:00Z → 12-12T16:00Z）；
+        // 3) 业务日 12-12（UTC 日）还没开始，所以要标 future：标「未扫描」会被算进「有缺口」，
+        //    每天凌晨 0–8 点造一次假告警。
+        Instant beijingEarlyMorning = Instant.parse("2026-12-11T20:00:00Z");
+        FakeQueries queryFake = emptyQueries();
+        PipelineCalendarView view = service(queryFake, new LakeProperties(), beijingEarlyMorning, 0, 0)
+                .calendar(null, null, "orders", null);
+
+        assertEquals(LocalDate.of(2026, 12, 12), view.to());
+        assertEquals(LocalDate.of(2026, 11, 29), view.from());
+        assertTrue(view.days().getLast().future(), "北京 08:00 前，这一天的业务日还没开始");
+
+        Object[] todayParams = queryFake.params.get(1);
+        assertEquals(Instant.parse("2026-12-11T16:00:00Z").toEpochMilli(), todayParams[1]);
+        assertEquals(Instant.parse("2026-12-12T16:00:00Z").toEpochMilli(), todayParams[2]);
+        assertEquals(Instant.parse("2026-12-10T16:00:00Z").toEpochMilli(), todayParams[3]);
+    }
+
+    @Test
+    void arrivalDayBucketingUsesDisplayZoneInsteadOfUtcDate() {
+        LocalDate bizDate = LocalDate.of(2026, 12, 11);
+        // 北京时间 12-12 03:00 到达（UTC 仍是 12-11 19:00）：到达日要归 12-12，
+        // 否则柱子在 12-11 那一列、tooltip 却写着 12-12 03:00。
+        long arrivedMs = Instant.parse("2026-12-11T19:00:00Z").toEpochMilli();
+        FakeQueries queryFake = emptyQueries();
+        queryFake.respond(0, result(List.of(Arrays.asList(bizDate.toString(), "true", null, "1", "100",
+                String.valueOf(arrivedMs), "SUCCESS_MARKER", "1", "scan"))));
+
+        PipelineCalendarView view = service(queryFake, new LakeProperties(), NOW, 0, 0)
+                .calendar(bizDate.toString(), bizDate.toString(), "orders", "ARRIVAL_DATE");
+
+        assertEquals(LocalDate.of(2026, 12, 12), view.kpi().arrivalDays().getFirst().date());
+        assertEquals(bizDate, view.days().getFirst().date(), "days[] 仍按业务日，不跟着展示时区改");
     }
 
     @Test
@@ -309,7 +350,7 @@ class PipelineCalendarServiceTest {
         assertEquals(31, view.days().size());
         assertEquals(31, view.kpi().range().bizDates(), "计数闭合跟着窗口走");
         // 月历只是 days[] 的另一种排版：不多打一条查询，也不引入第二套口径
-        assertEquals(8, queryFake.queryCount);
+        assertEquals(9, queryFake.queryCount);
     }
 
     @Test
@@ -376,7 +417,7 @@ class PipelineCalendarServiceTest {
         service.calendar(DAY, DAY, "orders", null, "MATRIX", List.of());
         service.calendar(DAY, DAY, "orders", null, "CALENDAR", List.of());
         service.calendar(DAY, DAY, "orders", null, "CALENDAR", List.of());
-        assertEquals(16, queryFake.queryCount, "第二个视图要真查一次，第三次命中缓存");
+        assertEquals(18, queryFake.queryCount, "第二个视图要真查一次，第三次命中缓存");
     }
 
     @Test
@@ -433,9 +474,47 @@ class PipelineCalendarServiceTest {
 
         service.calendar(DAY, DAY, "orders", "BIZ_DATE");
         service.calendar(DAY, DAY, "orders", "BIZ_DATE");
-        assertEquals(8, queryFake.queryCount);
+        assertEquals(9, queryFake.queryCount);
         service.calendar(DAY, DAY, "orders", "ARRIVAL_DATE");
-        assertEquals(16, queryFake.queryCount);
+        assertEquals(18, queryFake.queryCount);
+    }
+
+    @Test
+    void incompleteViewIsNotCachedSoTheNextRequestSeesTheRealData() {
+        // 一次瞬时失败（Trino 取消、浏览器 abort 打断 JDBC）如果被钉住整整一个 TTL，
+        // 页面会在两分钟里一直显示「这一层整列没有批次」，而点开单日抽屉又是好的（抽屉每次现查）。
+        FakeQueries queryFake = completeDayQueries();
+        queryFake.failedQueries = Set.of(2); // query 3 = ODS 入湖账
+        LakeProperties properties = new LakeProperties();
+        properties.getPipeline().setCacheSeconds(120);
+        PipelineCalendarService service = service(queryFake, properties, NOW, 0, 0);
+
+        PipelineCalendarView broken = service.calendar(DAY, DAY, "orders", "BIZ_DATE");
+        assertEquals("QUERY_FAILED", broken.warnings().getFirst().code());
+        assertNull(broken.days().getFirst().cells().get(1).batches(), "读不到必须是未知，不能是 0 批");
+        assertEquals(9, queryFake.queryCount);
+
+        queryFake.failedQueries = Set.of();
+        PipelineCalendarView healed = service.calendar(DAY, DAY, "orders", "BIZ_DATE");
+        assertTrue(healed.warnings().isEmpty(), "重试用例本身没失败：这次不该再带 QUERY_FAILED");
+        assertEquals(18, queryFake.queryCount, "失败的结果不进缓存：下一次请求必须真查");
+    }
+
+    @Test
+    void odsKeepsBatchCountWhenOnlyTheReconcileQueryFails() {
+        // 对账只是「业务日口径」的另一个来源：它读不到时「这一天入了几批」照样有答案。
+        // 早先要求两个查询都成功才给数，一次对账失败就能让「文件/批次」列整列变横线。
+        FakeQueries queryFake = completeDayQueries();
+        queryFake.failedQueries = Set.of(3); // query 4 = DWD 对账
+        PipelineCalendarService service = service(queryFake, new LakeProperties(), NOW, 0, 0);
+
+        CellView ods = service.calendar(DAY, DAY, "orders", null).days().getFirst().cells().get(1);
+
+        assertEquals(1L, ods.batches(), "批次来自入湖账，不受对账失败影响");
+        assertEquals(1200L, ods.ingestRows());
+        assertNull(ods.bizRows(), "业务日口径没读到必须是未知，不能伪造成 0 行");
+        assertNull(ods.distinctOrders());
+        assertEquals(PipelineStatus.UNKNOWN, ods.status(), "口径缺了就不能乐观地标正常");
     }
 
     @Test
@@ -466,11 +545,11 @@ class PipelineCalendarServiceTest {
     void singleDayIncludesRunsDqBronzeBatchesCellsAndCopyableNextAction() {
         FakeQueries queryFake = completeDayQueries();
         long firstIngestMs = arrivedMs(DATE);
-        queryFake.respond(8, result(List.of(Arrays.asList(DAY, "run-1", "transform", "FAILED", "3", "RETRYABLE",
+        queryFake.respond(9, result(List.of(Arrays.asList(DAY, "run-1", "transform", "FAILED", "3", "RETRYABLE",
                 String.valueOf(firstIngestMs), String.valueOf(firstIngestMs + 1000), "1000", "failed once"))));
-        queryFake.respond(9, result(List.of(Arrays.asList(DAY, "run-1", "silver_unique", "ERROR", "1", "0",
+        queryFake.respond(10, result(List.of(Arrays.asList(DAY, "run-1", "silver_unique", "ERROR", "1", "0",
                 "duplicate", String.valueOf(firstIngestMs + 1000)))));
-        queryFake.respond(10, result(List.of(Arrays.asList("run-1", "1200",
+        queryFake.respond(11, result(List.of(Arrays.asList("run-1", "1200",
                 String.valueOf(firstIngestMs), String.valueOf(firstIngestMs + 500)))));
         PipelineCalendarService service = service(queryFake, new LakeProperties(), NOW, 0, 0);
 
@@ -528,7 +607,7 @@ class PipelineCalendarServiceTest {
     }
 
     @Test
-    void concurrentSameKeySingleFlightRunsOnlyOneSetOfEightQueries() throws Exception {
+    void concurrentSameKeySingleFlightRunsOnlyOneSetOfNineQueries() throws Exception {
         FakeQueries queryFake = emptyQueries();
         queryFake.delayMs = 50;
         PipelineCalendarService service = service(queryFake, new LakeProperties(), NOW, 0, 0);
@@ -546,7 +625,7 @@ class PipelineCalendarServiceTest {
         } finally {
             executor.shutdownNow();
         }
-        assertEquals(8, queryFake.queryCount);
+        assertEquals(9, queryFake.queryCount);
     }
 
     @Test
@@ -584,8 +663,45 @@ class PipelineCalendarServiceTest {
         assertTrue(queryFake.sql.get(1).contains("check_kind = 'INVENTORY'"), queryFake.sql.get(1));
     }
 
-    private static FakeQueries completeDayQueries() {
-        FakeQueries queryFake = emptyQueries();
+    /**
+     * 首次完成记账存在时，「完成」与「耗时」都用它，而不是 {@code max(updated_at)}。
+     * 这正是那个「整列完成时间都相同」的病根：记账才是每个业务日各自的时刻。
+     */
+    @Test
+    void firstDoneProgressWinsOverLastWrite() {
+        FakeQueries queryFake = completeDayQueries();
+        long arrivedMs = arrivedMs(DATE);
+        long dwdFirstDone = arrivedMs + 20 * 60 * 1000L;
+        long adsFirstDone = arrivedMs + 30 * 60 * 1000L;
+        queryFake.respond(8, result(List.of(
+                Arrays.asList(DAY, "DWD", String.valueOf(dwdFirstDone)),
+                Arrays.asList(DAY, "ADS", String.valueOf(adsFirstDone)))));
+
+        DayView day = service(queryFake, new LakeProperties(), NOW, 0, 0)
+                .calendar(DAY, DAY, "orders", null).days().getFirst();
+
+        assertEquals("ADS", day.completion().layer());
+        assertEquals(PipelineCalendarView.CompletionView.FIRST_DONE, day.completion().basis());
+        assertEquals(adsFirstDone, day.completion().doneMs());
+        assertEquals(20 * 60 * 1000L, day.latency().arriveToDwdMs());
+        assertEquals(30 * 60 * 1000L, day.latency().arriveToAdsMs());
+    }
+
+    /** 没有记账（启用记账之前的日子）时退回最近写入，并如实标 LAST_WRITE，不冒充「首次完成」。 */
+    @Test
+    void missingProgressFallsBackToLastWriteWithExplicitBasis() {
+        long arrivedMs = arrivedMs(DATE);
+        long adsLastWrite = arrivedMs + 4 * 60 * 60 * 1000L + 15 * 60 * 1000L;
+
+        DayView day = service(completeDayQueries(), new LakeProperties(), NOW, 0, 0)
+                .calendar(DAY, DAY, "orders", null).days().getFirst();
+
+        assertEquals(PipelineCalendarView.CompletionView.LAST_WRITE, day.completion().basis());
+        assertEquals("ADS", day.completion().layer());
+        assertEquals(adsLastWrite, day.completion().doneMs());
+    }
+
+    private static FakeQueries completeDayQueries() {        FakeQueries queryFake = emptyQueries();
         long checkedMs = NOW.toEpochMilli();
         long arrivedMs = arrivedMs(DATE);
         long processedMs = arrivedMs + 4 * 60 * 60 * 1000;

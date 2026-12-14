@@ -21,18 +21,20 @@ Iceberg 是存储/表格式层（format-version=2）；catalog：本地为 hadoo
 
 各接入点：
 
-- 批作业入口：`bin/dev-batch.sh --job all` → `spark-batch/BatchApp` → 各 `job/*Job`（`InitJob` / `IngestJob` / `TransformJob` / `EvolveJob` / `QualityJob` / `MaintainJob` / `ShowJob` / `VerifySqlJob` / `RetentionJob`；另有 CLI 专用 `FixtureSourceJob` 生成显式契约夹具，不进 `all` 与服务白名单）；`all` 的顺序是 init → ingest → transform → quality → maintain → show（加 `--evolve` 在 transform 后插入 evolve），`verify-sql` 与 `retention` 只在显式 `--job` 时跑。`ShowJob` 的巡检输出同时给出三张业务表和四张 `ops` 元数据表（`batch_runs` / `dq_results` / `lineage_runs` / `retention_audit`）的行数，运维表没配保留策略，清不清靠这个数判断。
+- 批作业入口：`bin/dev-batch.sh --job all` → `spark-batch/BatchApp` → 各 `job/*Job`（`InitJob` / `IngestJob` / `TransformJob` / `EvolveJob` / `QualityJob` / `MaintainJob` / `ShowJob` / `VerifySqlJob` / `RetentionJob`；另有 CLI 专用 `FixtureSourceJob` 生成显式契约夹具，不进 `all` 与服务白名单）；`all` 的顺序是 init → ingest → transform → quality → maintain → show（加 `--evolve` 在 transform 后插入 evolve），`verify-sql` 与 `retention` 只在显式 `--job` 时跑。`ShowJob` 的巡检输出同时给出三张业务表和四张 `ops` 元数据表（`batch_runs` / `dq_results` / `lineage_runs` / `retention_audit`）的行数，运维表没配保留策略，清不清靠这个数判断；第五张 `ops.layer_progress`（业务日 × 层的首次完成记账）不进巡检——它的量级是「业务日 × 2 行」，看一眼没意义，而且它与业务表同寿命。
 - 即席查询：`lake-adhoc`（官方 trino-jdbc 薄封装 + `${var}` 预处理 + 表格输出），`bin/trino-query.sh`。
 - 服务路径：`lake-service`（REST / SSE + 语义层 + 配额 + 审计）。
 - 数据到达与处理监控：`lake-service` 的 `PipelineCalendarService` 派生日期 × 层矩阵；
   `GET /api/pipeline/calendar` + `GET /api/pipeline/days/{date}`（P0-3），控制台 `#/pipeline` 只读消费（P0-4），不落第四份进度表；
   `view=MATRIX|CALENDAR` 是同一份 `days[]` 的两种排版（P2），省略时由 `PipelineView.defaultFor` 按角色取默认（运维类矩阵、只读类月历），视图同时决定缺省窗口；月历网格 `calendar.weeks` 是纯重排，不额外查库；
-  上游库存由 `spark-batch` 的 `readiness-scan` 物化进 `ops.data_readiness`（`check_kind='INVENTORY'`）。
+  上游库存由 `spark-batch` 的 `readiness-scan` 物化进 `ops.data_readiness`（`check_kind='INVENTORY'`）；
+  「这天几点跑完」由 `transform` 在每层写完后记进 `ops.layer_progress`（只插不改，`LayerProgressWriter`），
+  接口以 `completion.basis` 区分「首次完成」与「最近写入」，没有记账的历史日如实退回后者。
 
 ## 2. 时间模型（权威口径）
 
 - 会话时区钉死为 UTC：`spark.sql.session.timeZone=UTC`（PlatformConfig 的 sparkConf 生成）。
-- **运行/元数据时间的权威表示是 epoch 毫秒**（`bigint`），编进 schema，不靠会话时区解释：`ops.batch_runs` 的 `started_ms/finished_ms`、`ops.dq_results.checked_ms`、`ops.lineage_runs.recorded_ms` 都是绝对时刻，由 JVM 侧（`Instant.toEpochMilli()` / `System.currentTimeMillis()`）写入（`unix_millis` 只出现在 V1b 迁移里，用来把旧的 `started_at/finished_at` 墙钟回填成 epoch）。
+- **运行/元数据时间的权威表示是 epoch 毫秒**（`bigint`），编进 schema，不靠会话时区解释：`ops.batch_runs` 的 `started_ms/finished_ms`、`ops.dq_results.checked_ms`、`ops.lineage_runs.recorded_ms`、`ops.layer_progress.first_done_ms` 都是绝对时刻，由 JVM 侧（`Instant.toEpochMilli()` / `System.currentTimeMillis()`）写入（`unix_millis` 只出现在 V1b 迁移里，用来把旧的 `started_at/finished_at` 墙钟回填成 epoch）。
 - 业务表的 `event_time` 仍是 `TIMESTAMP`，靠上一条的 UTC 会话时区保证解释唯一。
 - ODS/DWD 用 `days(event_time)` **隐藏分区**（不入湖日期）：迟到数据自动落到正确的历史分区；落地目录的 `dt=` 与 Iceberg 分区故意不绑定，`ingest` 只按事件时间路由。
 - 第二分区字段是**身份分区**，不是第二个时间轴：`bronze_orders` 加 `source_dt`（按投递日查入湖量、KPI 的 `arrived*` 聚合），`silver_orders` 加 `dt`（月历按月汇总、gold 重建按日过滤）。两者与 `days(event_time)` 一对一，分区数不增长；旧文件保留旧 spec，靠 `maintain` 的 `rewrite_data_files` 逐步收敛（`InitJob.prepare*Partition` 负责幂等演进，判定靠 `TablePartitioning` 解析 `SHOW CREATE TABLE`）。

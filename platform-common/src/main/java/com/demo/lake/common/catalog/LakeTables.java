@@ -26,7 +26,8 @@ import java.util.Map;
  * 这条链路零兼容问题（代价是写放大）。</p>
  *
  * <p>另有一个 ops 层（独立 namespace {@value #OPS_SCHEMA}）：{@code ops.batch_runs} 记录批作业
- * 的终态运行历史。放在业务库之外，就不会出现在 lake-service 的表浏览清单里。</p>
+ * 的终态运行历史，{@code ops.layer_progress} 记录「业务日 × 层」的首次完成时刻。
+ * 放在业务库之外，就不会出现在 lake-service 的表浏览清单里。</p>
  *
  * <p>DDL 文本放在 classpath 的 {@code sql/ddl/} 下，由本类绑定配置参数后交给 Spark；
  * 表名常量仍由 Java 侧持有，单测会校验模板里的表名与常量一致。</p>
@@ -56,8 +57,10 @@ public final class LakeTables {
     public static final String RETENTION_AUDIT = "retention_audit";
     /** 数据就绪信号：readiness 作业写、调度器/服务端读 */
     public static final String DATA_READINESS = "data_readiness";
+    /** 业务日 × 层的首次完成记账：transform 只插不改，管道日历据此算真实完成时刻 */
+    public static final String LAYER_PROGRESS = "layer_progress";
 
-    /** 建库 2 条 + 建表 4 条，顺序即执行顺序。 */
+    /** 建库 2 条 + 建表 9 条，顺序即执行顺序。 */
     public static List<String> all(PlatformConfig platformConfig) {
         List<String> out = new ArrayList<>();
         out.addAll(ddl(platformConfig, SqlResources.DDL_DATABASES, false));
@@ -69,6 +72,7 @@ public final class LakeTables {
         out.addAll(ddl(platformConfig, SqlResources.DDL_LINEAGE_RUNS, false));
         out.addAll(ddl(platformConfig, SqlResources.DDL_RETENTION_AUDIT, false));
         out.addAll(ddl(platformConfig, SqlResources.DDL_DATA_READINESS, false));
+        out.addAll(ddl(platformConfig, SqlResources.DDL_LAYER_PROGRESS, false));
         return out;
     }
 

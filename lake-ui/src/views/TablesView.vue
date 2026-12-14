@@ -4,6 +4,7 @@ import { useRouter } from 'vue-router'
 import { Loading } from '@element-plus/icons-vue'
 import { api } from '@/api'
 import { loadConfig, store, tableFqn } from '@/store'
+import { DISPLAY_TZ_LABEL, fmtTime } from '@/utils'
 import ResultTable from '@/components/ResultTable.vue'
 import ErrorNotice from '@/components/ErrorNotice.vue'
 
@@ -50,9 +51,10 @@ function freshnessText(f) {
   return h < 1 ? '不到 1 小时前' : `${Math.floor(h)} 小时前`
 }
 
+/* 别用 `new Date(ms).toISOString()`：那是 UTC 串，和页面上其它时刻差 8 小时 */
 function freshnessTitle(f) {
   if (!f?.lastUpdatedMs) return '还没有快照记录'
-  return `最近快照：${new Date(f.lastUpdatedMs).toISOString()}`
+  return `最近快照：${fmtTime(f.lastUpdatedMs)}（${DISPLAY_TZ_LABEL}）`
 }
 
 async function loadGovernance() {

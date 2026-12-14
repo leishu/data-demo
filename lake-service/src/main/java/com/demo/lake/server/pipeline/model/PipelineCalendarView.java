@@ -75,7 +75,11 @@ public record PipelineCalendarView(
         }
     }
 
-    /** ARRIVAL_DATE：按 arrived_ms 的 UTC 日期聚合；days[] 仍按业务日。 */
+    /**
+     * ARRIVAL_DATE：按 arrived_ms 的**展示时区日期**（默认北京时间）聚合；days[] 仍按业务日。
+     *
+     * <p>到达日看的是「哪天到的」，跟页面显示的时刻同一个日界；业务日仍是 UTC 日标签。</p>
+     */
     public record ArrivalKpiView(
             LocalDate date,
             long arrivedBytes,
@@ -83,7 +87,12 @@ public record PipelineCalendarView(
             int coveredBizDates) {
     }
 
-    /** 今日到达：按 arrived_ms 归集，不按业务日 logical_date 收窄。 */
+    /**
+     * 今日到达：按 arrived_ms 归集，不按业务日 logical_date 收窄。
+     *
+     * <p>「今日」的日界是展示时区的 00:00（默认北京时间），与 {@link ArrivalKpiView} 同口径，
+     * 不是 UTC 日界——否则北京时间 00:00–08:00 会把「今天」算成昨天。</p>
+     */
     public record TodayKpiView(
             long arrivedBytes,
             long arrivedFiles,
@@ -120,11 +129,37 @@ public record PipelineCalendarView(
             LatencyView latency,
             RunSignalView run,
             DqSignalView dq,
-            ReconciliationView reconcile) {
+            ReconciliationView reconcile,
+            CompletionView completion) {
 
         /** 兼容早期 P0-4 读取名；契约输出键是 reconcile。 */
         public ReconciliationView reconciliation() {
             return reconcile;
+        }
+    }
+
+    /**
+     * 这一天的「完成」：优先取首次完成记账（{@code ops.layer_progress}），没有记账时退回最近写入。
+     *
+     * <p>{@code basis} 必须原样传到页面上：<b>「首次完成」和「最近写入」是两个不同的承诺</b>，
+     * 前者能回答「这天几点跑完、端到端用了多久」，后者只能回答「最后一次有人写它是几点」。
+     * 把两者渲染成同一列同一句话，就是之前那张「整列都是 12-14 10:38」的看板在撒谎的方式。</p>
+     *
+     * <p>{@code layer} 是取到值的层：ADS 有记账就用 ADS，只有 DWD 就退回 DWD（与 cells 的降级顺序一致）。</p>
+     */
+    public record CompletionView(
+            Long doneMs,
+            String layer,
+            String basis) {
+
+        /** 首次完成记账（`ops.layer_progress` 里这一天的首条记录） */
+        public static final String FIRST_DONE = "FIRST_DONE";
+        /** 没有记账，退回 `max(updated_at)`：含后来重算的时间 */
+        public static final String LAST_WRITE = "LAST_WRITE";
+
+        /** 这一天什么都读不到：不编一个时刻，也不谎称「最近写入」。 */
+        public static CompletionView unknown() {
+            return new CompletionView(null, null, null);
         }
     }
 
@@ -182,7 +217,11 @@ public record PipelineCalendarView(
         }
     }
 
-    /** 到达 → DWD / ADS 的数据派生耗时，不用 batch_runs.durationMs。 */
+    /**
+     * 到达 → DWD / ADS 的数据派生耗时，不用 batch_runs.durationMs。
+     *
+     * <p>终点优先取 {@link DayView#completion()} 的首次完成记账；没有记账时退回最近写入（含重算时间）。</p>
+     */
     public record LatencyView(
             Long arriveToDwdMs,
             Long arriveToAdsMs) {

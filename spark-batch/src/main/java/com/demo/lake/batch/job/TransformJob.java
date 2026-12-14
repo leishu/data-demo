@@ -1,14 +1,20 @@
 package com.demo.lake.batch.job;
 
 import com.demo.lake.batch.LakeJob;
+import com.demo.lake.batch.LayerProgressWriter;
 import com.demo.lake.common.batch.LogicalDateRange;
 import com.demo.lake.common.batch.LakeJobs;
+import com.demo.lake.common.batch.RunIds;
 import com.demo.lake.common.catalog.LakeTables;
 import com.demo.lake.common.catalog.TableRef;
 import com.demo.lake.common.catalog.TransformSql;
 import com.demo.lake.common.cli.Args;
 import com.demo.lake.common.config.PlatformConfig;
 import org.apache.spark.sql.SparkSession;
+
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneOffset;
 
 /**
  * 批处理主链路：
@@ -50,12 +56,26 @@ public class TransformJob implements LakeJob {
         TableRef silver = TableRef.of(platformConfig, LakeTables.SILVER_ORDERS);
         TableRef gold = TableRef.of(platformConfig, LakeTables.GOLD_DAILY_REVENUE);
 
+        // 首次完成记账的窗口：日常是「最近 days 天」（含今天），回填就是那一个逻辑日。
+        // 回填不记账：它写的是历史日，记下来的会是「今天」，那是「最近写入」而不是「首次完成」。
+        LocalDate today = LocalDate.now(ZoneOffset.UTC);
+        LocalDate windowStart = range == null ? today.minusDays(days - 1L) : range.start();
+        LocalDate windowTo = range == null ? today : range.start();
+        boolean recordProgress = range == null;
+        String runId = args.get(RunIds.ARG);
+
+        // 记账判据是「updated_at >= 本轮开始时刻」：必须在本轮写之前取，不能取 after。
+        Instant silverSince = Instant.now();
         long silverBefore = spark.table(silver.fqn()).count();
         System.out.println("[transform] MERGE bronze -> silver（去重 + upsert）");
         String mergeSql = range == null
                 ? TransformSql.mergeBronzeIntoSilver(platformConfig, days)
                 : TransformSql.mergeBronzeIntoSilver(platformConfig, range);
         spark.sql(mergeSql);
+        if (recordProgress) {
+            LayerProgressWriter.record(spark, platformConfig, runId, LayerProgressWriter.LAYER_DWD,
+                    silver, windowStart, windowTo, silverSince);
+        }
 
         long silverAfter = spark.table(silver.fqn()).count();
         if (range == null) {
@@ -66,9 +86,11 @@ public class TransformJob implements LakeJob {
                     range.start(), silverBefore, silverAfter);
         }
 
-        System.out.println("[transform] INSERT OVERWRITE silver -> gold（按天/商户/品类聚合）");
+        System.out.println("[transform] INSERT OVERWRITE silver -> gold（按天/商户/品类聚合，"
+                + (range == null ? "最近 " + days + " 天" : "逻辑日 " + range.start()) + "）");
+        Instant goldSince = Instant.now();
         if (range == null) {
-            spark.sql(TransformSql.rebuildGold(platformConfig));
+            spark.sql(TransformSql.rebuildGold(platformConfig, days));
         } else {
             // 与 TransformSql.rebuildGold(range) 的过滤条件逐字对齐：只有 CANCELLED 或 event_time
             // 越界时也必须走空日分支，否则静态覆盖产出 0 行、旧分区残留。
@@ -80,6 +102,10 @@ public class TransformJob implements LakeJob {
             } else {
                 spark.sql(TransformSql.rebuildGold(platformConfig, range));
             }
+        }
+        if (recordProgress) {
+            LayerProgressWriter.record(spark, platformConfig, runId, LayerProgressWriter.LAYER_ADS,
+                    gold, windowStart, windowTo, goldSince);
         }
 
         System.out.println("[transform] gold 明细 Top 10（按 GMV）：");

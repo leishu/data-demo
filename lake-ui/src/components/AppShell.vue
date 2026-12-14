@@ -4,7 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus/es/components/message/index.mjs'
 import { auth, logout } from '@/auth'
 import { refreshHealth, store } from '@/store'
-import { fmtTime } from '@/utils'
+import { DISPLAY_TZ_LABEL, fmtTime } from '@/utils'
 
 const route = useRoute()
 const router = useRouter()
@@ -143,7 +143,7 @@ onUnmounted(() => {
           <el-button size="small" text @click="onLogout">退出</el-button>
           <span class="divider-v"></span>
           <el-button size="small" text :loading="checking" @click="check">刷新</el-button>
-          <span class="faint ts">{{ store.healthCheckedAt ? fmtTime(store.healthCheckedAt) : '' }}</span>
+          <span class="faint ts" :title="`最近一次健康检查的时刻（${DISPLAY_TZ_LABEL}）`">{{ store.healthCheckedAt ? fmtTime(store.healthCheckedAt) : '' }}</span>
         </div>
       </header>
 

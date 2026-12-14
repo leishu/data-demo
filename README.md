@@ -290,13 +290,19 @@ open http://localhost:8088/swagger-ui.html # 接口文档（OpenAPI 3 / Swagger 
 `lake-service` 自带单页控制台，源码在 `lake-ui/`（Vue 3.5 + vue-router 4 + Vite 7），
 构建产物写到 `lake-service/src/main/resources/static/ui/`，所以 jar 里自带页面，不需要额外的 Web 服务器。
 
+时区口径（**所有页面统一**）：绝对时刻——审计 `at`、作业起止、治理检查/写入时间、表快照、管道到达/扫描/
+生成时刻、右上角健康检查时间——一律按**北京时间（UTC+8）**渲染，走 `lake-ui/src/utils.js` 的
+`fmtTime / fmtMinute / fmtDate`，不跟浏览器时区漂（否则同一个分享链接在两台机器上时间不同）；
+**数据日期 / 业务日 / 分区 `dt`·`source_dt`** 仍是 **UTC 日标签**（业务日 D = 北京时间 D 08:00 → D+1 08:00）。
+新增页面要显示时间就用这几个函数，别再写 `new Date(x).toISOString()`。
+
 | 页面 | 能做什么 |
 |---|---|
 | 查询台 `#/query` | SQL 编辑器（Ctrl/⌘+Enter 执行）、结果边到边渲染（SSE）、表格（类型标注、数值右对齐、NULL 置灰）、耗时/截断提示、QueryStats、复制 TSV |
 | 表浏览 `#/tables` | 三层表清单 + 采样预览（20/50/200 行，表头带字段中文名）；表项带分层/敏感级别/新鲜度徽标，选中后显示负责人、业务域、保留期、SLA 和最近更新时间；一键「在查询台打开」 |
 | 批作业 `#/jobs` | 按白名单触发作业、运行记录自动刷新、点开看退出码/耗时/日志尾部（RUNNING 时用 SSE 实时跟）；运行中可确认后取消作业 |
 | 指标语义 `#/semantics` | 选指标/维度/过滤，预览 Trino / Spark 两种方言 SQL，或直接执行语义查询 |
-| 到达与处理 `#/pipeline` | 按业务日看上游到达与四层（LANDING/ODS/DWD/ADS）处理：顶部状态条 + 四张 KPI（今日到达、覆盖业务日、有缺口、应到未到）、**矩阵/月历两种视图**（矩阵=共享时间轴 + 柱状图可切业务日/到达日、阶段行固定按业务日；月历=整月七列网格，格内只给状态色与两个量）、RUN/DQ 旁证行与右侧区间面板；明细表点击行打开单日抽屉（四层数字、跨层对账、延迟、运行、质量、入湖批次、下一步命令）。视图缺省按角色（BATCH/OPS 矩阵、只读角色月历），切换同时换窗口（矩阵近 14 天 / 月历整月）。60s 轮询、切后台暂停，URL 记录 `from/to/axis/view/status/date` |
+| 到达与处理 `#/pipeline` | 按业务日看上游到达与四层（LANDING/ODS/DWD/ADS）处理：顶部状态条 + 四张 KPI（今日到达、覆盖业务日、有缺口、应到未到）、**矩阵/月历两种视图**（矩阵=共享时间轴 + 柱状图可切业务日/到达日、阶段行固定按业务日；月历=整月七列网格，格内只给状态色与两个量）、RUN/DQ 旁证行与右侧区间面板；明细表点击行打开单日抽屉（四层数字、跨层对账、延迟、运行、质量、入湖批次、下一步命令）。视图缺省按角色（BATCH/OPS 矩阵、只读角色月历），切换同时换窗口（矩阵近 14 天 / 月历整月）。明细表的「完成时间」优先取 `ops.layer_progress` 的首次完成记账（`transform` 写完一层只插不改地记），没有记账的历史日退回 `max(updated_at)` 并以灰字标「最近写入」——**页面上的时刻一律北京时间（UTC+8），「数据日期」仍是 UTC 日标签**（业务日 D = 北京时间 D 08:00 → D+1 08:00；`kpi.today` 与到达日归集用北京日界，`future` 仍按 UTC 判，见 `docs/PIPELINE_CALENDAR_DESIGN.md` §4.6）。60s 轮询、切后台暂停，URL 记录 `from/to/axis/view/status/date` |
 | 审计 `#/audit` | 最近审计事件（动作/身份/字段/SQL 指纹）；按事件 ID 调阅脱敏 SQL 原文、置位/解除法律保全。列表 QUERY 或 AUDITOR 角色都能看（viewer / analyst / operator / auditor 四个账号，`admin` 不行），原文与保全需 AUDITOR 角色 |
 | 数据治理 `#/governance` | 质量检查失败项、表级资产档案、表/列血缘（可反查写入 run 与快照）、保留审计事件；点 run_id 跳到对应作业日志 |
 | 配置 `#/config` | 目录名 / 查询上限 / 作业卡片对所有角色可见；仓库 / Trino 连接 / 作业命令模板仅 BATCH / OPS 回显，可展开原始 JSON |
@@ -472,7 +478,7 @@ bin/stack.sh down        # 停服务与 infra，保留数据卷
 | `init` | 建库 + 三层表 + `ops.batch_runs` | 幂等；表属性含 `format-version=2`、CoW 写模式；运行历史表放独立 `ops` namespace，不进业务表清单 |
 | `ingest` | 只读外部落地目录 → 写入 ODS | 日常窗口从 bronze 的 `max(source_dt)` 水位线之后增量列 `dt=` 目录（无水位线回退 7 天，`--days` 可显式覆盖；追平今天则成功跳过），不造数、不创建落地区；目录缺失/窗口内无文件/schema 与契约不兼容即失败；上游新增列自动 `ADD COLUMNS` 后当次写入，改类型/缺列拒绝；每行带 `run_id` 可回溯批次 |
 | `fixture-source` | 生成显式契约夹具（CLI 专用） | 测试替身，不是生产数据；需 `--allow-fixture` + 路径含 `fixtures/`，不进服务白名单；含 3% 重复单 + 10% 迟到，用于验重投收敛与按事件时间入分区 |
-| `transform` | ODS→DWD `MERGE`，DWD→ADS `INSERT OVERWRITE` | 只扫近 N 天分区；只更新变化的行 |
+| `transform` | ODS→DWD `MERGE`，DWD→ADS `INSERT OVERWRITE` | 两个入口用**同一个 `--days` 窗口**（默认 7）；只扫近 N 天分区、只更新变化的行。gold 若比 silver 宽一天就会每天全表重写，把所有分区的 `updated_at` 刷成同一时刻。每层写完后把本轮写过的业务日记进 `ops.layer_progress`（只插不改，所以首条记录就是首次完成时刻；`--logical-date` 回填不记） |
 | `evolve` | 加 `channel` 列并回填 | 纯元数据变更 + CoW 重写，用来演示 schema 演进 |
 | `maintain` | `rewrite_data_files` / `rewrite_manifests` / `expire_snapshots` | 建议按天调度 |
 | `show` | 快照、历史、分区布局、数据抽样 | 只读巡检 |

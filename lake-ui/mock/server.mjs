@@ -229,13 +229,26 @@ function queryResult(columns, rows, elapsedMs = 42) {
 // ---------------------------------------------------------------------------
 
 const DAY_MS = 86400000
+/** 展示时区：与 lake-ui/src/utils.js、PipelineCalendarService.DISPLAY_ZONE 同一口径（UTC+8） */
+const DISPLAY_TZ_OFFSET_MS = 8 * 60 * 60 * 1000
 
 function isoDate(date) {
   return date.toISOString().slice(0, 10)
 }
 
+/** 业务日 / 分区是 UTC 日：`future` 判「这一天开始了没有」，不跟展示时区 */
 function utcToday() {
   return isoDate(new Date())
+}
+
+/** 「人看的今天」：缺省窗口、今日到达的日界，按北京时间 */
+function displayToday() {
+  return isoDate(new Date(Date.now() + DISPLAY_TZ_OFFSET_MS))
+}
+
+/** 某个时刻落在北京时间的哪一天（到达日归集） */
+function displayDateOf(ms) {
+  return isoDate(new Date(Number(ms) + DISPLAY_TZ_OFFSET_MS))
 }
 
 function shiftDate(date, days) {
@@ -332,6 +345,12 @@ function mockPipelineDay(date, index, scanMs) {
   const overall = overallOf(cells)
   const failed = shape === 'failed'
   const checkedRun = shape === 'dqerr'
+  // 夹具里首次完成 = 最后写入（同一轮）：页面口径由 basis 决定，值不必造两个
+  const completion = noAds
+    ? noDwd
+      ? { doneMs: null, layer: null, basis: null }
+      : { doneMs: dwdDone, layer: 'DWD', basis: 'FIRST_DONE' }
+    : { doneMs: adsDone, layer: 'ADS', basis: 'FIRST_DONE' }
   return {
     date,
     future,
@@ -343,6 +362,7 @@ function mockPipelineDay(date, index, scanMs) {
       arriveToDwdMs: noLanding || noDwd ? null : dwdDone - arrived,
       arriveToAdsMs: noLanding || noAds ? null : adsDone - arrived
     },
+    completion,
     run: {
       count: future || (overall === 'NO_DATA' && shape !== 'nodata') ? 0 : 1,
       failed,
@@ -436,7 +456,7 @@ function calendarWeeksOf(days) {
 
 function buildPipelineCalendar(params, auth) {
   const view = pipelineView(params, auth)
-  const to = validDate(params.get('to')) || utcToday()
+  const to = validDate(params.get('to')) || displayToday()
   const from = validDate(params.get('from'))
     || (view === 'CALENDAR' ? monthStart(to) : shiftDate(to, -13))
   const end = validDate(params.get('to')) || (view === 'CALENDAR' ? monthEnd(to) : to)
@@ -451,7 +471,7 @@ function buildPipelineCalendar(params, auth) {
   const count = (status) => days.filter((day) => day.overall === status).length
   const todayArrived = days.filter((day) => {
     const arrivedMs = day.cells[0].arrivedMs
-    return arrivedMs !== null && new Date(arrivedMs).toISOString().slice(0, 10) === utcToday()
+    return arrivedMs !== null && displayDateOf(arrivedMs) === displayToday()
   })
   const todayBytes = todayArrived.reduce((sum, day) => sum + (day.cells[0].bytes || 0), 0)
   const todayFiles = todayArrived.reduce((sum, day) => sum + (day.cells[0].files || 0), 0)
@@ -489,7 +509,7 @@ function buildPipelineCalendar(params, auth) {
 }
 
 function buildPipelineDay(rawDate, source) {
-  const date = validDate(rawDate) || utcToday()
+  const date = validDate(rawDate) || displayToday()
   const calendar = buildPipelineCalendar(new URLSearchParams({ from: date, to: date, source }))
   const day = calendar.days[0]
   const runId = `mock-run-${date}`
@@ -499,6 +519,7 @@ function buildPipelineDay(rawDate, source) {
     source,
     cells: day.cells,
     latency: day.latency,
+    completion: day.completion,
     runs: [
       {
         runId,

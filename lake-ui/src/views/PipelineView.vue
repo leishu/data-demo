@@ -4,11 +4,30 @@ import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus/es/components/message/index.mjs'
 import { Loading } from '@element-plus/icons-vue'
 import { api } from '@/api'
-import { copyText, fmtDuration, fmtFailureClass, fmtJobStatus, statusTone, tagType } from '@/utils'
+import {
+  copyText,
+  DISPLAY_TZ_LABEL,
+  fmtDate,
+  fmtDuration,
+  fmtFailureClass,
+  fmtJobStatus,
+  fmtMinute,
+  statusTone,
+  tagType,
+  todayDate
+} from '@/utils'
 import ErrorNotice from '@/components/ErrorNotice.vue'
 
 /** 页面轮询间隔：服务端缓存 120s，轮询 60s，最多每两次轮询真查一次（§6.4） */
 const POLL_MS = 60000
+/**
+ * 某一层没读到（服务端给 QUERY_FAILED / QUERY_CANCELLED）时的补查间隔。
+ *
+ * 那种响应页面会画成「这一层没有值」——最典型的就是「文件/批次」列里文件有数、批次整列是横线，
+ * 而点开单日抽屉又一切正常（抽屉每次现查）。服务端已经不再缓存这种残结果，
+ * 所以 10 秒后补一次通常就好了，不必等满 60 秒的轮询，也不必让用户自己点刷新。
+ */
+const INCOMPLETE_RETRY_MS = 10000
 const WINDOWS = [7, 14, 30, 92]
 const FILTERS = ['all', 'done', 'gap', 'missing', 'partial', 'nodata', 'unknown', 'failed', 'overdue']
 const FILTER_LABEL = {
@@ -61,6 +80,8 @@ const detailLoading = ref(false)
 const detailError = ref(null)
 let detailSeq = 0
 let pollTimer = null
+/** 单层没读到时的补查定时器（见 {@link scheduleIncompleteRetry}），同一时刻最多一个 */
+let incompleteTimer = null
 /**
  * 加载中又有人要刷新（切视图/切窗口/轮询）：记一笔，等当前请求收尾后再补一次。
  * 直接 return 会让先改掉的控件状态（from/to/view）与拿回来的数据错位——
@@ -156,8 +177,13 @@ const rows = computed(() =>
     const ods = day.cells?.[1] || {}
     const dwd = day.cells?.[2] || {}
     const ads = day.cells?.[3] || {}
-    const doneMs = ads.lastUpdatedMs ?? dwd.lastUpdatedMs ?? null
-    const doneLayer = ads.lastUpdatedMs != null ? 'ADS' : dwd.lastUpdatedMs != null ? 'DWD' : ''
+    // 完成时间优先取服务端的 completion（首次完成记账），没有记账才退回 max(updated_at)。
+    // 两种来源必须一起带上 basis，否则页面会把「最近写入」说成「完成」。
+    const completion = day.completion || {}
+    const fallbackMs = ads.lastUpdatedMs ?? dwd.lastUpdatedMs ?? null
+    const doneMs = completion.doneMs ?? fallbackMs
+    const doneLayer = completion.layer || (ads.lastUpdatedMs != null ? 'ADS' : dwd.lastUpdatedMs != null ? 'DWD' : '')
+    const doneBasis = completion.basis || (fallbackMs != null ? 'LAST_WRITE' : null)
     const durationMs = day.latency?.arriveToAdsMs ?? day.latency?.arriveToDwdMs ?? null
     return {
       ...day,
@@ -169,12 +195,29 @@ const rows = computed(() =>
       statusLabel: statusLabel(day),
       doneMs,
       doneLayer,
+      doneBasis,
       durationMs
     }
   })
 )
 
-/** 状态条取最近一个有数据的业务日：最近一天可能还没到达，拿它当「数据日期」会全是空值 */
+/** 完成时间有两种来源，页面上必须说清是哪一种（§7.2） */
+function doneTitle(row) {
+  if (row.doneBasis === 'FIRST_DONE') {
+    return `${row.doneLayer} 首次完成：ops.layer_progress 里这个业务日的首条记账，不含后来重算的时间`
+  }
+  return `${row.doneLayer} 最近写入：这一天没有首次完成记账（记账启用前就已处理完的日子），`
+    + '这里只能给 max(updated_at)，含后来重算的时间'
+}
+
+function durationTitle(row) {
+  if (row.doneBasis === 'FIRST_DONE') {
+    return '到达 → 首次完成。这是真实的端到端延迟；作业耗时在「运行记录」里按 run 给'
+  }
+  return '到达 → 最近写入。含后来重算的时间，不是这一次作业的耗时；作业耗时在「运行记录」里按 run 给'
+}
+
+/** 状态条取最近一个有数据的业务日：最近一天可能还没到达，拿它当「最新业务日」会全是空值 */
 const statusRow = computed(() => {
   const past = rows.value.filter((row) => !row.future)
   const withData = [...past]
@@ -310,19 +353,11 @@ function fmtSignedMoney(value) {
   return number > 0 ? `+${fmtMoney(number)}` : fmtMoney(number)
 }
 
-/** 页面统一按 UTC 展示（平台时区默认 UTC，§12.10），不跟浏览器本地时区漂移 */
-function fmtUtc(value) {
-  if (value === null || value === undefined || value === '') return '—'
-  const date = typeof value === 'number' ? new Date(value) : new Date(value)
-  if (Number.isNaN(date.getTime())) return String(value)
-  return date.toISOString().slice(5, 16).replace('T', ' ')
-}
-
-function dateOfMs(value) {
-  if (value === null || value === undefined) return ''
-  const date = new Date(value)
-  return Number.isNaN(date.getTime()) ? '' : date.toISOString().slice(0, 10)
-}
+/*
+ * 时刻一律按北京时间渲染（`@/utils` 的 DISPLAY_TZ_*），服务端只发绝对时刻。
+ * 日轴仍是**业务日 = UTC 日标签**：业务日 D 覆盖北京时间 D 08:00 → D+1 08:00，
+ * 所以「未来」按 UTC 今天判，与展示时区无关（docs/PIPELINE_CALENDAR_DESIGN.md §12.10）。
+ */
 
 function deltaText() {
   const delta = todayKpi.value.deltaPctVsYesterday
@@ -342,11 +377,15 @@ function percent(value) {
   return total ? Math.round(((value || 0) * 100) / total) : 0
 }
 
-/** 时间轴顶部柱：业务日视图取当日落地字节；到达日视图按 arrived_ms 归集（§4.1） */
+/**
+ * 时间轴顶部柱：业务日视图取当日落地字节；到达日视图按 arrived_ms 归集（§4.1）。
+ * 「哪一天到的」是时刻问题，所以按**北京时间**的日期归集——与服务端 `kpi.arrivalDays`
+ * 同一口径（同一天界，`arrived_ms` 为空不进组），否则柱子会落在 08:00 前那 8 小时的错日上。
+ */
 const arrivalGroups = computed(() => {
   const groups = new Map()
   for (const row of rows.value) {
-    const date = dateOfMs(row.landing?.arrivedMs)
+    const date = fmtDate(row.landing?.arrivedMs)
     if (!date) continue
     const group = groups.get(date) || { bytes: 0, files: 0, bizDates: [] }
     group.bytes += Number(row.landing?.bytes || 0)
@@ -382,7 +421,7 @@ function barTitle(row) {
   if (landing.arrivedMs === null || landing.arrivedMs === undefined) {
     return `${row.date}：未扫描或没有到达量`
   }
-  return `${row.date}（业务日）到达 ${fmtBytes(landing.bytes)} / ${fmtNum(landing.files)} 文件；到达时间 ${fmtUtc(landing.arrivedMs)}`
+  return `${row.date}（业务日）到达 ${fmtBytes(landing.bytes)} / ${fmtNum(landing.files)} 文件；到达时间 ${fmtMinute(landing.arrivedMs)}`
 }
 
 function cellTooltip(row, cell) {
@@ -392,29 +431,34 @@ function cellTooltip(row, cell) {
   switch (cell.layer) {
     case 'LANDING':
       lines.push(`文件 ${fmtNum(cell.files)} · 字节 ${fmtBytes(cell.bytes)} · ${cell.ready === true ? '就绪' : '未就绪'}`)
-      lines.push(`到达 ${fmtUtc(cell.arrivedMs)}（${cell.arrivalBasis || '无依据'}）`)
-      lines.push(`库存扫描 ${fmtUtc(cell.checkedAt)}${cell.stale ? '（已过期）' : ''}`)
+      lines.push(`到达 ${fmtMinute(cell.arrivedMs)}（${cell.arrivalBasis || '无依据'}）`)
+      lines.push(`库存扫描 ${fmtMinute(cell.checkedAt)}${cell.stale ? '（已过期）' : ''}`)
       if (cell.reason) lines.push(`原因：${cell.reason}`)
       break
     case 'ODS':
       lines.push(`入湖 ${fmtNum(cell.ingestRows)} 行 / ${fmtNum(cell.batches)} 批`)
-      lines.push(`业务日事件 ${fmtNum(cell.bizRows)} 行 · ${fmtNum(cell.distinctOrders)} 个订单`)
-      lines.push(`最近入湖 ${fmtUtc(cell.lastIngestMs)}`)
+      // 批次属于入湖账；业务日口径来自对账，两者可以只有一个有值（§4.7）
+      if (cell.bizRows === null || cell.bizRows === undefined) {
+        lines.push('业务日口径这次没读到（对账查询失败或请求被取消），不是 0 行')
+      } else {
+        lines.push(`业务日事件 ${fmtNum(cell.bizRows)} 行 · ${fmtNum(cell.distinctOrders)} 个订单`)
+      }
+      lines.push(`最近入湖 ${fmtMinute(cell.lastIngestMs)}`)
       break
     case 'DWD':
       lines.push(`silver 行数 ${fmtNum(cell.rows)}`)
-      lines.push(`最后写入 ${fmtUtc(cell.lastUpdatedMs)}`)
+      lines.push(`最后写入 ${fmtMinute(cell.lastUpdatedMs)}`)
       break
     case 'ADS':
       lines.push(`gold 行数 ${fmtNum(cell.rows)} · 订单 ${fmtNum(cell.orderCnt)} · GMV ${fmtMoney(cell.gmv)}`)
-      lines.push(`最后写入 ${fmtUtc(cell.lastUpdatedMs)}`)
+      lines.push(`最后写入 ${fmtMinute(cell.lastUpdatedMs)}`)
       break
     default:
       break
   }
   if (isOverdue(row) && cell.layer === 'LANDING') lines.push('应到未到：超过了到达期限仍不满足')
   if (cell.layer === 'ODS' && Number(cell.batches) > 1) lines.push('重投：同一投递日出现多个批次')
-  if (row.future) lines.push('未来日期')
+  if (row.future) lines.push('未来：业务日按 UTC 日算，北京时间 08:00 才起算')
   return lines.join('\n')
 }
 
@@ -425,7 +469,7 @@ function monthCellTooltip(cell) {
   if (cell.overdue) lines.push('应到未到：超过到达期限仍不满足')
   if (cell.runFailed) lines.push('该日有失败的运行记录（角标，不覆盖数据状态）')
   if (cell.dqStatus && cell.dqStatus !== 'NOT_CHECKED') lines.push(`质量检查：${cell.dqStatus}`)
-  if (cell.future) lines.push('未来日期：还没有数据，属于正常')
+  if (cell.future) lines.push('未来日期：业务日还没开始（UTC 日，北京时间 08:00 起算），没有数据属于正常')
   lines.push('点击查看当日明细')
   return lines.join('\n')
 }
@@ -440,6 +484,9 @@ function cellSummary(cell) {
       }`
     case 'ODS':
       if (cell.ingestRows === null && cell.bizRows === null) return '—'
+      if (cell.bizRows === null || cell.bizRows === undefined) {
+        return `入湖 ${fmtNum(cell.ingestRows)} 行（${fmtNum(cell.batches)} 批） · 业务日口径未取到`
+      }
       return `入湖 ${fmtNum(cell.ingestRows)} 行（${fmtNum(cell.batches)} 批） · 业务日 ${fmtNum(
         cell.bizRows
       )} 行 · ${fmtNum(cell.distinctOrders)} 单`
@@ -456,10 +503,10 @@ function cellTime(cell) {
   if (!cell) return '—'
   if (cell.layer === 'LANDING') {
     if (cell.arrivedMs === null || cell.arrivedMs === undefined) return '—'
-    return `到达 ${fmtUtc(cell.arrivedMs)}${cell.arrivalBasis === 'FILE_MTIME' ? '（参考）' : ''}`
+    return `到达 ${fmtMinute(cell.arrivedMs)}${cell.arrivalBasis === 'FILE_MTIME' ? '（参考）' : ''}`
   }
-  if (cell.layer === 'ODS') return cell.lastIngestMs ? `入湖 ${fmtUtc(cell.lastIngestMs)}` : '—'
-  return cell.lastUpdatedMs ? `写入 ${fmtUtc(cell.lastUpdatedMs)}` : '—'
+  if (cell.layer === 'ODS') return cell.lastIngestMs ? `入湖 ${fmtMinute(cell.lastIngestMs)}` : '—'
+  return cell.lastUpdatedMs ? `写入 ${fmtMinute(cell.lastUpdatedMs)}` : '—'
 }
 
 function runHref(runId) {
@@ -478,7 +525,7 @@ function runClass(row) {
 
 function runTitle(row) {
   if (!row.run || !row.run.count) return `${row.date}：没有运行记录`
-  return `${row.date}：${row.run.count} 次运行，最后一次 ${fmtJobStatus(row.run.lastStatus)}（${fmtUtc(
+  return `${row.date}：${row.run.count} 次运行，最后一次 ${fmtJobStatus(row.run.lastStatus)}（${fmtMinute(
     row.run.lastFinishedMs
   )}）${row.run.failed ? '，有失败' : ''}`
 }
@@ -559,6 +606,7 @@ async function load() {
       toInput.value = String(data.to)
     }
     if (error.value) error.value = null
+    scheduleIncompleteRetry(data)
   } catch (e) {
     error.value = e
     // 失败时不要停在「已选中但没数据」的视图上：退回上一次成功渲染的那个，
@@ -582,22 +630,26 @@ function onRangeChange() {
 }
 
 function applyWindow(daysInWindow) {
-  const anchor = calendar.value?.to || toInput.value || new Date().toISOString().slice(0, 10)
+  const anchor = calendar.value?.to || toInput.value || todayDate()
   toInput.value = String(anchor)
-  fromInput.value = String(new Date(new Date(`${anchor}T00:00:00Z`) - (daysInWindow - 1) * 86400000).toISOString().slice(0, 10))
+  fromInput.value = dayOffset(anchor, -(daysInWindow - 1))
   syncUrl()
   load()
 }
 
+/**
+ * 下面三个都是**纯日期标签**的加减（`YYYY-MM-DD` 当坐标轴用，不涉及时刻），
+ * 所以统一用 `Z` 锚点 + UTC getter 做算术：与展示时区无关，也不会被浏览器的夏令时带偏。
+ */
 function isoDate(date) {
   return date.toISOString().slice(0, 10)
 }
 
-function utcDayOffset(iso, days) {
+function dayOffset(iso, days) {
   return isoDate(new Date(new Date(`${iso}T00:00:00Z`).getTime() + days * 86400000))
 }
 
-/** 某一天所在的整月（UTC）：月历的缺省窗口就是它 */
+/** 某一天所在的整月：月历的缺省窗口就是它 */
 function monthBounds(iso) {
   const day = new Date(`${iso}T00:00:00Z`)
   const first = new Date(Date.UTC(day.getUTCFullYear(), day.getUTCMonth(), 1))
@@ -618,7 +670,7 @@ function onViewChange(next) {
     fromInput.value = bounds.from
     toInput.value = bounds.to
   } else {
-    fromInput.value = utcDayOffset(anchor, -13)
+    fromInput.value = dayOffset(anchor, -13)
     toInput.value = anchor
   }
   syncUrl()
@@ -628,9 +680,12 @@ function onViewChange(next) {
 /**
  * 切视图的锚点：优先当前 to，但它不能落在未来——月历的 to 通常是月末，
  * 直接拿它当锚点会让矩阵窗口整段落在未来（14 个「未来」日看着像全挂了）。
+ *
+ * 上界取**北京时间的今天**（窗口是展示口径，与服务端缺省窗口同一个日界）。
+ * 别改成 UTC 今天：北京 00:00–08:00 之间会比服务端默认值早一天，切个视图窗口就往前跳。
  */
 function anchorDate() {
-  const today = isoDate(new Date())
+  const today = todayDate()
   const candidate = toInput.value || calendar.value?.to || today
   return candidate > today ? today : candidate
 }
@@ -830,6 +885,18 @@ function reconciliationItems() {
   ]
 }
 
+/** 单层读失败/被取消时排一次补查；已经在排就不叠加，避免连续失败时打成一串请求 */
+function scheduleIncompleteRetry(data) {
+  const incomplete = (data?.warnings || []).some(
+    (warning) => warning.code === 'QUERY_FAILED' || warning.code === 'QUERY_CANCELLED'
+  )
+  if (!incomplete || incompleteTimer) return
+  incompleteTimer = setTimeout(() => {
+    incompleteTimer = null
+    if (!document.hidden) load()
+  }, INCOMPLETE_RETRY_MS)
+}
+
 function startPolling() {
   stopPolling()
   pollTimer = setInterval(() => {
@@ -841,6 +908,10 @@ function stopPolling() {
   if (pollTimer) {
     clearInterval(pollTimer)
     pollTimer = null
+  }
+  if (incompleteTimer) {
+    clearTimeout(incompleteTimer)
+    incompleteTimer = null
   }
 }
 
@@ -938,17 +1009,24 @@ watch(
       <el-card class="status-card">
         <div class="status-bar">
           <div v-if="statusRow" class="status-main">
-            <span class="faint">数据日期</span>
+            <span class="faint"
+                  title="最近一个有数据的业务日（业务日 D = UTC 日标签，覆盖北京时间 D 08:00 到 D+1 08:00）。它不是「今天」，也不是北京日期"
+            >
+              最新业务日
+            </span>
             <b class="mono">{{ statusRow.date }}</b>
             <span class="sep"></span>
             <span class="faint">到达</span>
-            <b class="mono">{{ fmtUtc(statusRow.landing.arrivedMs) }}</b>
+            <b class="mono" :title="DISPLAY_TZ_LABEL">{{ fmtMinute(statusRow.landing.arrivedMs) }}</b>
             <span>{{ fmtBytes(statusRow.landing.bytes) }} / {{ fmtNum(statusRow.landing.files) }} 文件</span>
             <span class="sep"></span>
             <span class="faint">已处理</span>
-            <b class="mono">{{ fmtUtc(statusRow.doneMs) }}</b>
-            <span v-if="statusRow.doneMs" class="ok-text" title="ADS 已写出">✓</span>
+            <b class="mono" :title="`${doneTitle(statusRow)}；显示为北京时间（UTC+8）`">
+              {{ fmtMinute(statusRow.doneMs) }}
+            </b>
+            <span v-if="statusRow.doneMs" class="ok-text" title="最远一层已写出">✓</span>
             <span v-if="statusRow.doneLayer" class="faint">{{ statusRow.doneLayer }}</span>
+            <span v-if="statusRow.doneBasis === 'LAST_WRITE'" class="faint" title="没有首次完成记账，退回最近写入">最近写入</span>
             <span v-if="statusRow.durationMs !== null">{{ fmtDuration(statusRow.durationMs) }}</span>
           </div>
           <div class="status-right">
@@ -956,10 +1034,13 @@ watch(
             <!-- 作用域是本窗口，不是全表：查很久以前的区间时那批库存可能已被 retention 清掉，
                  显示「未扫描」是诚实的，不代表扫描没跑过（§6.1） -->
             <span class="faint"
-                  title="本区间内最新一次库存扫描（按 INVENTORY 行的 checked_ms 取最大值）；查历史区间时可能已被 retention 清理，显示「未扫描」不等于扫描没跑">
-              库存扫描 {{ scanKpi.lastScannedAt ? fmtUtc(scanKpi.lastScannedAt) : '未扫描' }} UTC
+                  title="本区间内最新一次库存扫描（按 INVENTORY 行的 checked_ms 取最大值）；查历史区间时可能已被 retention 清理，显示「未扫描」不等于扫描没跑。时间为北京时间（UTC+8）"
+            >
+              库存扫描 {{ scanKpi.lastScannedAt ? fmtMinute(scanKpi.lastScannedAt) : '未扫描' }}
             </span>
-            <span class="faint">最后更新 {{ fmtUtc(calendar.generatedAt) }} UTC</span>
+            <span class="faint" title="本次结果的生成时刻，北京时间（UTC+8）">
+              最后更新 {{ fmtMinute(calendar.generatedAt) }}
+            </span>
             <el-button size="small" text :loading="loading" @click="load">刷新</el-button>
           </div>
         </div>
@@ -967,6 +1048,10 @@ watch(
           <el-tag size="small" effect="plain">源 {{ calendar.source }}</el-tag>
           <el-tag size="small" effect="plain" type="info">{{ calendar.from }} → {{ calendar.to }}</el-tag>
           <span class="faint">60s 轮询 · 服务端缓存 120s · 页面切到后台时暂停</span>
+          <!-- 这句是整页时区口径的锚：数据按 UTC 日切，人看的时刻按北京时间，两者不是一回事 -->
+          <span class="faint" title="湖表分区 dt / source_dt 是 UTC 自然日，业务日 D 覆盖北京时间 D 08:00 到 D+1 08:00">
+            时刻均为{{ DISPLAY_TZ_LABEL }} · 业务日按 UTC 日（北京 08:00 起算）
+          </span>
         </div>
       </el-card>
 
@@ -975,12 +1060,12 @@ watch(
           type="button"
           class="kpi"
           :class="{ active: statusFilter === 'all' }"
-          title="今日到达按 arrived_ms 归集；arrivedBytes 是这些业务日目录的当前大小之和，不是今日新增字节。环比只按字节算，行数重投会翻倍。"
+          title="今日到达按 arrived_ms 归集，日界是北京时间的 00:00（不是 UTC 日界）；arrivedBytes 是这些业务日目录的当前大小之和，不是今日新增字节。环比只按字节算，行数重投会翻倍。"
           @click="setFilter('all')"
         >
           <span class="kpi-head">
             <span>今日到达</span>
-            <span class="scope">按到达时间</span>
+            <span class="scope">北京日 00:00 起</span>
           </span>
           <span class="kpi-value">{{ fmtBytes(todayKpi.arrivedBytes) }}</span>
           <span class="kpi-sub">
@@ -1032,7 +1117,7 @@ watch(
           type="button"
           class="kpi kpi-danger"
           :class="{ active: statusFilter === 'overdue' }"
-          title="业务日 D 的落地目录应在 D+1 的到达期限（UTC，默认 06:00）之前出现且 ready=true；库存过期时不判到期。"
+          title="业务日 D 的落地目录应在 D+1 的到达期限（北京时间默认 14:00，即服务端配置的 UTC 06:00）之前出现且 ready=true；库存过期时不判到期。"
           @click="setFilter('overdue')"
         >
           <span class="kpi-head">
@@ -1127,7 +1212,7 @@ watch(
                 :key="`date-${row.date}`"
                 class="tl-date"
                 :class="{ future: row.future }"
-                :title="`${row.date}${row.future ? '（未来）' : ''}${isOverdue(row) ? ' · 应到未到' : ''}`"
+                :title="`${row.date}${row.future ? '（未来：业务日按 UTC 日算，北京时间 08:00 起算）' : ''}${isOverdue(row) ? ' · 应到未到' : ''}`"
                 @click="openDrawer(row.date)"
               >
                 {{ row.date.slice(5) }}
@@ -1298,7 +1383,7 @@ watch(
             >
               <span class="mono">{{ row.date }}</span>
               <span class="err-text">{{ fmtJobStatus(row.run?.lastStatus) }}</span>
-              <span class="faint">{{ fmtUtc(row.run?.lastFinishedMs) }}</span>
+              <span class="faint">{{ fmtMinute(row.run?.lastFinishedMs) }}</span>
             </button>
             <button v-if="failedDays.length" type="button" class="fail-more" @click="setFilter('failed')">
               查看全部 {{ failedDays.length }} 天
@@ -1315,8 +1400,10 @@ watch(
           <span class="legend-item">△ 重投</span>
           <span class="legend-item"><i class="dot-inline"></i>应到未到</span>
           <span class="legend-item">斜纹 = 未知</span>
-          <span class="legend-item">虚线框 = 未来</span>
-          <span class="legend-item">时间均为 UTC</span>
+          <span class="legend-item" title="业务日按 UTC 日切割：D 覆盖北京时间 D 08:00 到 D+1 08:00。今天这一列在 08:00 前仍算「未来」——这段数据还没开始产生">虚线框 = 未来</span>
+          <span class="legend-item" title="服务端只发绝对时刻，页面统一换算成北京时间；业务日 / 分区仍是 UTC 日">
+            时间均为{{ DISPLAY_TZ_LABEL }}
+          </span>
         </div>
       </el-card>
 
@@ -1359,7 +1446,7 @@ watch(
           <el-table-column label="到达时间" width="126">
             <template #default="{ row }">
               <template v-if="row.landing?.arrivedMs !== null && row.landing?.arrivedMs !== undefined">
-                <span class="mono">{{ fmtUtc(row.landing.arrivedMs) }}</span>
+                <span class="mono">{{ fmtMinute(row.landing.arrivedMs) }}</span>
                 <el-tag
                   v-if="row.landing.arrivalBasis === 'FILE_MTIME'"
                   size="small"
@@ -1419,9 +1506,10 @@ watch(
               <span
                 v-if="row.doneMs"
                 class="mono"
-                :title="row.doneLayer === 'DWD' ? 'ADS 还没有数据，退回 silver 最后写入时间' : 'ADS 最后写入时间'"
+                :class="{ faint: row.doneBasis === 'LAST_WRITE' }"
+                :title="doneTitle(row)"
               >
-                {{ fmtUtc(row.doneMs) }}
+                {{ fmtMinute(row.doneMs) }}
               </span>
               <span v-else class="faint">—</span>
             </template>
@@ -1429,7 +1517,9 @@ watch(
 
           <el-table-column label="耗时" width="80" align="right">
             <template #default="{ row }">
-              <span class="mono">{{ row.durationMs !== null ? fmtDuration(row.durationMs) : '—' }}</span>
+              <span class="mono" :title="durationTitle(row)">{{
+                row.durationMs !== null ? fmtDuration(row.durationMs) : '—'
+              }}</span>
             </template>
           </el-table-column>
 
@@ -1538,7 +1628,11 @@ watch(
           <b class="mono">{{ drawerDay?.latency?.arriveToDwdMs !== null ? fmtDuration(drawerDay?.latency?.arriveToDwdMs) : '—' }}</b>
           <span class="faint">到达 → ADS</span>
           <b class="mono">{{ drawerDay?.latency?.arriveToAdsMs !== null ? fmtDuration(drawerDay?.latency?.arriveToAdsMs) : '—' }}</b>
-          <span class="faint note">数据派生（silver/gold 的 max(updated_at) − arrived_ms），不是作业耗时</span>
+          <span class="faint note">{{
+            drawerDay?.completion?.basis === 'FIRST_DONE'
+              ? '数据派生（首次完成记账 − arrived_ms），是真实端到端延迟，不是作业耗时'
+              : '数据派生（silver/gold 的 max(updated_at) − arrived_ms）：这一天没有首次完成记账，含后来重算的时间'
+          }}</span>
         </div>
 
         <div class="section-title">当日运行</div>
@@ -1565,7 +1659,7 @@ watch(
           </el-table-column>
           <el-table-column label="开始/结束" width="170">
             <template #default="{ row }">
-              <span class="faint mono">{{ fmtUtc(row.startedMs) }} / {{ fmtUtc(row.finishedMs) }}</span>
+              <span class="faint mono">{{ fmtMinute(row.startedMs) }} / {{ fmtMinute(row.finishedMs) }}</span>
             </template>
           </el-table-column>
           <el-table-column label="说明" min-width="120">
@@ -1618,10 +1712,10 @@ watch(
             <template #default="{ row }"><span class="mono">{{ fmtNum(row.rows) }}</span></template>
           </el-table-column>
           <el-table-column label="首次入湖" width="126">
-            <template #default="{ row }"><span class="faint mono">{{ fmtUtc(row.firstIngest) }}</span></template>
+            <template #default="{ row }"><span class="faint mono">{{ fmtMinute(row.firstIngest) }}</span></template>
           </el-table-column>
           <el-table-column label="最后入湖" width="126">
-            <template #default="{ row }"><span class="faint mono">{{ fmtUtc(row.lastIngest) }}</span></template>
+            <template #default="{ row }"><span class="faint mono">{{ fmtMinute(row.lastIngest) }}</span></template>
           </el-table-column>
         </el-table>
         <div v-else class="faint note">该日没有 bronze 行（或者还没跑过 ingest）</div>
@@ -1782,6 +1876,7 @@ watch(
   border-radius: 999px;
   padding: 0 6px;
   line-height: 16px;
+  white-space: nowrap;
 }
 
 .delta-up {

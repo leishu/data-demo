@@ -466,7 +466,10 @@ onUnmounted(() => {
               </el-tag>
             </template>
           </el-table-column>
-          <el-table-column label="逻辑日" width="96">
+          <el-table-column width="96">
+            <template #header>
+              <span title="业务日标签按 UTC 日：D 覆盖北京时间 D 08:00 到 D+1 08:00">逻辑日</span>
+            </template>
             <template #default="{ row }"><span class="mono faint">{{ row.logicalDate || '—' }}</span></template>
           </el-table-column>
           <el-table-column label="类型" width="76">
@@ -476,7 +479,10 @@ onUnmounted(() => {
               </span>
             </template>
           </el-table-column>
-          <el-table-column label="开始" min-width="110">
+          <el-table-column min-width="110">
+            <template #header>
+              <span title="北京时间（UTC+8）">开始</span>
+            </template>
             <template #default="{ row }"><span class="faint">{{ fmtTime(row.startedAt) }}</span></template>
           </el-table-column>
           <el-table-column label="耗时" width="88" align="right">

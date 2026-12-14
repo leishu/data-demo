@@ -17,7 +17,7 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-/** silver MERGE 的日常/回填两种渲染：日常必须与改造前逐字节一致，回填必须半开区间 + target 侧守卫。 */
+/** silver MERGE / gold 覆盖的日常、回填、全量三种渲染：窗口、分区方式与列清单都必须被断言锁住。 */
 class TransformSqlTest {
 
     private static PlatformConfig config() {
@@ -87,11 +87,18 @@ class TransformSqlTest {
     @Test
     void goldBackfillUsesStaticPartitionAndDailyKeepsDynamicOverwrite() {
         PlatformConfig config = config();
-        String daily = TransformSql.rebuildGold(config);
-        assertTrue(daily.contains("WHERE status <> 'CANCELLED'"), daily);
+        String daily = TransformSql.rebuildGold(config, 7);
+        assertTrue(daily.contains("event_time >= CURRENT_DATE() - INTERVAL 7 DAYS "
+                + "AND status <> 'CANCELLED'"), daily);
         assertFalse(daily.contains("PARTITION ("), "日常不应该写死分区");
         assertTrue(daily.contains("  dt, merchant_id, category, order_cnt"), daily);
         assertFalse(daily.contains("TIMESTAMP '"), "日常不能带回填谓词");
+
+        // 全量入口只给一次性重建与夹具用：它没有窗口，会把所有 dt 的 updated_at 刷成同一时刻
+        String full = TransformSql.rebuildGold(config);
+        assertTrue(full.contains("WHERE status <> 'CANCELLED'"), full);
+        assertFalse(full.contains("CURRENT_DATE()"), "全量重建不带窗口，否则名不副实");
+        assertThrows(IllegalArgumentException.class, () -> TransformSql.rebuildGold(config, 0));
 
         String backfill = TransformSql.rebuildGold(config, LogicalDateRange.parse("2026-12-01"));
         assertTrue(backfill.contains("PARTITION (dt = DATE '2026-12-01')"), backfill);

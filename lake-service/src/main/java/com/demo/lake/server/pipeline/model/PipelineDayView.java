@@ -4,6 +4,7 @@ import java.time.LocalDate;
 import java.util.List;
 
 import com.demo.lake.server.pipeline.model.PipelineCalendarView.CellView;
+import com.demo.lake.server.pipeline.model.PipelineCalendarView.CompletionView;
 import com.demo.lake.server.pipeline.model.PipelineCalendarView.LatencyView;
 
 /** GET /api/pipeline/days/{date} 的单日详情；只给文本，不触发作业。 */
@@ -15,7 +16,8 @@ public record PipelineDayView(
         List<PipelineRunView> runs,
         List<PipelineDqCheckView> dq,
         List<PipelineBronzeBatchView> bronzeBatches,
-        String nextAction) {
+        String nextAction,
+        CompletionView completion) {
 
     /** 单日运行明细；durationMs 只在这里出现，不能按 logical_date 冒充某层完成耗时。 */
     public record PipelineRunView(

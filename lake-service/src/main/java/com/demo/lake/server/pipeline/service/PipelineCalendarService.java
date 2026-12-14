@@ -14,6 +14,7 @@ import com.demo.lake.server.pipeline.model.PipelineCalendarView;
 import com.demo.lake.server.pipeline.model.PipelineCalendarView.CalendarDayView;
 import com.demo.lake.server.pipeline.model.PipelineCalendarView.CalendarView;
 import com.demo.lake.server.pipeline.model.PipelineCalendarView.CellView;
+import com.demo.lake.server.pipeline.model.PipelineCalendarView.CompletionView;
 import com.demo.lake.server.pipeline.model.PipelineCalendarView.DayView;
 import com.demo.lake.server.pipeline.model.PipelineCalendarView.DqSignalView;
 import com.demo.lake.server.pipeline.model.PipelineCalendarView.KpiView;
@@ -45,6 +46,7 @@ import java.time.DayOfWeek;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeParseException;
 import java.time.temporal.TemporalAdjusters;
@@ -69,6 +71,20 @@ public class PipelineCalendarService {
     private static final String NOT_CHECKED = "NOT_CHECKED";
     /** 缓存条目上限：区间/源都是用户可选的，不设上限就是一条只增不减的内存 */
     private static final int CACHE_MAX_ENTRIES = 32;
+    /**
+     * 展示时区（默认北京时间，UTC+8）：只用于「人看的今天」和「哪天到的」这类按日界切分的地方，
+     * 即缺省窗口的 {@code to}、{@code kpi.today} 的日界、{@code kpi.arrivalDays} 的归集日。
+     *
+     * <p><b>不改数据契约</b>：湖表分区 {@code dt}/{@code source_dt}、业务日、到期期限仍是 UTC
+     * （{@code platform.spark.timezone=UTC}、{@code arrival-deadline-hour} 按 UTC 小时配）。
+     * 「业务日 D」覆盖北京时间 D 08:00 → D+1 08:00，所以 {@code future} 仍按 UTC 今天判：
+     * 北京 08:00 前，北京时间今天这一天的业务日事实上还没开始，标「未来」比标「未扫描」诚实
+     * （后者会被计入「有缺口」，每天凌晨造一次假告警）。见 {@code PIPELINE_CALENDAR_DESIGN.md} §12.10。</p>
+     *
+     * <p>前端 {@code lake-ui/src/utils.js} 的 {@code DISPLAY_TZ_OFFSET_MS} 必须与这里一致，
+     * 否则页面显示的到达时刻会落在错的到达日柱子上。</p>
+     */
+    private static final ZoneId DISPLAY_ZONE = ZoneId.of("Asia/Shanghai");
 
     private static final String LANDING_SQL = """
             WITH ranked AS (
@@ -203,6 +219,17 @@ public class PipelineCalendarService {
             ORDER BY checked_ms
             """;
 
+    /**
+     * 首次完成记账：一天最多两行（DWD / ADS）。没有行就是没有首条记录——启用记账之前就已处理完的日子
+     * （永远补不回来），或该层那一轮根本没写过；调用方退回「最近写入」并如实标注（§4.7 / §7.2）。
+     */
+    private static final String PROGRESS_SQL = """
+            SELECT logical_date, layer, first_done_ms
+            FROM %s
+            WHERE logical_date BETWEEN ? AND ?
+            ORDER BY logical_date
+            """;
+
     private static final String BRONZE_BATCHES_SQL = """
             SELECT run_id,
                    count(*) AS row_cnt,
@@ -261,6 +288,9 @@ public class PipelineCalendarService {
      * <p>视图只决定两件事：窗口缺省值与 `days[]` 的排版。矩阵默认近 14 个业务日，
      * 月历默认「今天所在的整月」——月历首屏如果不是完整一个月，看到的是跨月的两周碎片，
      * 既不像月历也不能回答「这个月哪天有缺口」。显式给了 from/to 时两视图都照用。</p>
+     *
+     * <p>缺省的「今天」取展示时区（{@link #DISPLAY_ZONE}）：页面把时刻画成北京时间，
+     * 日期控件里却写着昨天的日期，是最容易被当成「时区还没改」的那种错。</p>
      */
     public PipelineCalendarView calendar(
             String fromRaw,
@@ -269,7 +299,7 @@ public class PipelineCalendarService {
             String axisRaw,
             String viewRaw,
             List<String> roles) {
-        LocalDate today = LocalDate.now(clock.withZone(ZoneOffset.UTC));
+        LocalDate today = todayInDisplayZone();
         PipelineView view = view(viewRaw, roles);
         LocalDate to;
         LocalDate from;
@@ -318,7 +348,8 @@ public class PipelineCalendarService {
                 runs,
                 dq,
                 batches,
-                nextAction(date, day));
+                nextAction(date, day),
+                day.completion());
     }
 
     private PipelineCalendarView cached(CacheKey key) {
@@ -340,8 +371,10 @@ public class PipelineCalendarService {
             }
             PipelineCalendarView loaded = load(key);
             long cachedAtNanos = System.nanoTime();
-            pruneCache(cachedAtNanos, cacheTtlNanos());
-            cache.put(key, new CacheEntry(cachedAtNanos, loaded));
+            if (cacheable(loaded)) {
+                pruneCache(cachedAtNanos, cacheTtlNanos());
+                cache.put(key, new CacheEntry(cachedAtNanos, loaded));
+            }
             proposed.complete(loaded);
             return loaded;
         } catch (RuntimeException e) {
@@ -350,6 +383,25 @@ public class PipelineCalendarService {
         } finally {
             inFlight.remove(key, proposed);
         }
+    }
+
+    /**
+     * 只缓存「九条查询全成功」的结果。
+     *
+     * <p>单层读失败时这份结果仍然会返回给页面——四层互不阻断，能看到几层是几层，
+     * 失败层按 {@link CellView#unknown} 渲染成「—」。但它<b>不能进缓存</b>：
+     * 缓存 TTL 是分钟级，一次瞬时失败（Trino 取消、连接被掐、请求被浏览器 abort 打断的
+     * JDBC 查询）会被钉住整整一个 TTL，页面在这段时间里反复刷新都命中同一份残结果——
+     * 用户看到的是「ODS 那一列突然整列没有批次、而点开单日抽屉又是好的」，且怎么刷都不恢复。
+     * 失败的结果属于「这一次没读到」，不是「这一层没有数据」，不值得复用它。</p>
+     */
+    private static boolean cacheable(PipelineCalendarView view) {
+        return view.warnings().stream().noneMatch(PipelineCalendarService::layerMissing);
+    }
+
+    /** 这一层这次没读到（失败或被取消）：页面按 unknown 画，结果也不能被复用。 */
+    private static boolean layerMissing(WarningView warning) {
+        return "QUERY_FAILED".equals(warning.code()) || "QUERY_CANCELLED".equals(warning.code());
     }
 
     /**
@@ -403,7 +455,8 @@ public class PipelineCalendarService {
         List<WarningView> warnings = new ArrayList<>();
         LocalDate queryTo = key.to().plusDays(1);
 
-        // 固定 8 条查询；单层失败不阻断其它层，四层全部失败才 503。
+        // 固定 9 条查询；单层失败不阻断其它层，四层全部失败才 503。
+        // 第 9 条（首次完成记账）是纯口径查询：读不到只让「完成时间」退回最近写入，不改任何状态。
         QueryOutcome landing = query(
                 PipelineQueryKind.LANDING,
                 String.format(LANDING_SQL, opsTable(LakeTables.DATA_READINESS)),
@@ -444,6 +497,11 @@ public class PipelineCalendarService {
                 String.format(DQ_SQL, opsTable(LakeTables.DQ_RESULTS)),
                 List.of(Date.valueOf(key.from()), Date.valueOf(key.to())),
                 warnings);
+        QueryOutcome progress = query(
+                PipelineQueryKind.PROGRESS,
+                String.format(PROGRESS_SQL, opsTable(LakeTables.LAYER_PROGRESS)),
+                List.of(Date.valueOf(key.from()), Date.valueOf(key.to())),
+                warnings);
 
         Map<LocalDate, List<String>> landingByDate = byDate(landing.rows());
         Map<LocalDate, List<String>> odsSourceDtByDate = byDate(odsSourceDt.rows());
@@ -452,15 +510,18 @@ public class PipelineCalendarService {
         Map<LocalDate, List<String>> goldByDate = byDate(gold.rows());
         Map<LocalDate, List<List<String>>> runsByDate = groupByDate(runs.rows());
         Map<LocalDate, List<List<String>>> dqByDate = groupByDate(dq.rows());
+        Map<LocalDate, List<List<String>>> progressByDate = groupByDate(progress.rows());
 
-        LocalDate today = LocalDate.now(clock.withZone(ZoneOffset.UTC));
+        // 「这一天开始了没有」按 UTC 日判（业务日就是 UTC 日标签）：北京 08:00 前，
+        // 北京时间的今天其实还没开始，标 future 比标「未扫描」诚实。展示时刻另按 DISPLAY_ZONE。
+        LocalDate utcToday = LocalDate.now(clock.withZone(ZoneOffset.UTC));
         int arrivalDeadlineHour = arrivalDeadlineHour();
         int reconcileGraceDays = reconcileGraceDays();
         List<DayView> days = new ArrayList<>();
         int windowDays = (int) (key.to().toEpochDay() - key.from().toEpochDay() + 1);
         for (int i = 0; i < windowDays; i++) {
             LocalDate date = key.from().plusDays(i);
-            boolean future = date.isAfter(today);
+            boolean future = date.isAfter(utcToday);
             List<String> landingRow = landingByDate.get(date);
             List<String> odsRow = odsSourceDtByDate.get(date);
             List<String> reconcileRow = reconcileByDate.get(date);
@@ -468,12 +529,13 @@ public class PipelineCalendarService {
             List<String> goldRow = goldByDate.get(date);
             List<List<String>> dayRuns = runsByDate.getOrDefault(date, List.of());
             List<List<String>> dayDq = dqByDate.getOrDefault(date, List.of());
+            List<List<String>> dayProgress = progressByDate.getOrDefault(date, List.of());
 
             CellView landingCell = landingCell(landing.available(), landingRow, staleCutoffMs);
             CellView odsCell = odsCell(odsSourceDt.available(), reconcile.available(), odsRow, reconcileRow,
                     landingCell.files() != null && landingCell.files() > 0);
             CellView dwdCell = dwdCell(reconcile.available(), silver.available(), reconcileRow, silverRow,
-                    date, today, reconcileGraceDays);
+                    date, utcToday, reconcileGraceDays);
             CellView adsCell = adsCell(reconcile.available(), silver.available(), gold.available(),
                     reconcileRow, silverRow, goldRow);
             List<CellView> cells = List.of(landingCell, odsCell, dwdCell, adsCell);
@@ -486,7 +548,10 @@ public class PipelineCalendarService {
             ReconciliationView reconciliation = reconciliation(reconcileRow, silverRow, goldRow);
             RunSignalView run = runSignal(dayRuns);
             DqSignalView dqSignal = dqSignal(dayDq);
-            LatencyView latency = latency(landingCell, dwdCell, adsCell);
+            Long dwdFirstDoneMs = firstDone(dayProgress, "DWD");
+            Long adsFirstDoneMs = firstDone(dayProgress, "ADS");
+            CompletionView completion = completion(dwdCell, adsCell, dwdFirstDoneMs, adsFirstDoneMs);
+            LatencyView latency = latency(landingCell, dwdCell, adsCell, dwdFirstDoneMs, adsFirstDoneMs);
             boolean inventoryFresh = landingCell.checkedAt() != null
                     && !landingCell.stale();
             boolean landingNeedsAttention = cells.getFirst().status() == PipelineStatus.NO_DATA
@@ -503,7 +568,8 @@ public class PipelineCalendarService {
                     latency,
                     run,
                     dqSignal,
-                    reconciliation));
+                    reconciliation,
+                    completion));
         }
 
         boolean landingAvailable = landing.available();
@@ -578,12 +644,23 @@ public class PipelineCalendarService {
                 CellView.noData(PipelineLayer.DWD), CellView.noData(PipelineLayer.ADS));
     }
 
+    /**
+     * 「今日到达」的日界：按**展示时区**的今天 00:00 起算。
+     *
+     * <p>卡片上写的是「今日」，看页面的人在哪个时区就按哪个时区切；用 UTC 日界的话，
+     * 北京时间 00:00–08:00 这 8 小时会把「今天」算成昨天，早上第一眼看过去是错的。
+     * 顺便保证与 {@link #arrivalDays(List)}（到达日归集）同一个日界，两个数字对得上。</p>
+     */
     private List<Object> todayArrivedParams(String source) {
-        LocalDate today = LocalDate.now(clock.withZone(ZoneOffset.UTC));
-        long todayStartMs = today.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli();
-        long todayEndMs = today.plusDays(1).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli();
-        long yesterdayStartMs = today.minusDays(1).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli();
+        LocalDate today = todayInDisplayZone();
+        long todayStartMs = today.atStartOfDay(DISPLAY_ZONE).toInstant().toEpochMilli();
+        long todayEndMs = today.plusDays(1).atStartOfDay(DISPLAY_ZONE).toInstant().toEpochMilli();
+        long yesterdayStartMs = today.minusDays(1).atStartOfDay(DISPLAY_ZONE).toInstant().toEpochMilli();
         return List.of(source, todayStartMs, todayEndMs, yesterdayStartMs, todayStartMs);
+    }
+
+    private LocalDate todayInDisplayZone() {
+        return LocalDate.now(clock.withZone(DISPLAY_ZONE));
     }
 
     private List<Object> reconcileParams(
@@ -640,23 +717,41 @@ public class PipelineCalendarService {
                 null, null, null, null, null, null, null, null, null, null);
     }
 
+    /**
+     * ODS 格：入湖行数/批次数来自 bronze 入湖账，业务日口径（bizRows/distinctOrders）来自对账查询。
+     *
+     * <p>两者的可用性必须分开：对账只是<b>另一个口径</b>，它读不到时「这一天入了几批」照样有答案。
+     * 早先这里要求两个查询都成功才给数，于是一次对账查询失败（Trino 超时、请求被 abort 打断的
+     * JDBC 中断）就能让「文件/批次」列整列变成横线——文件数在、批次却全没了，
+     * 而点开单日抽屉又一切正常（抽屉每次现查）。读不到的是业务日口径，不是批次。</p>
+     */
     private static CellView odsCell(
             boolean sourceAvailable,
             boolean reconcileAvailable,
             List<String> sourceRow,
             List<String> reconcileRow,
             boolean landingHasData) {
-        if (!sourceAvailable || !reconcileAvailable) {
+        if (!sourceAvailable) {
+            // 入湖账本身读不到：连「入了多少行」都不知道，整格未知
             return CellView.unknown(PipelineLayer.ODS);
         }
         long ingestRows = sourceRow == null ? 0 : longValue(sourceRow, 1);
         long batches = sourceRow == null ? 0 : longValue(sourceRow, 2);
         Long lastIngestMs = sourceRow == null ? null : nullableLong(sourceRow, 3);
         String lastRunId = sourceRow == null ? null : text(sourceRow, 4);
-        long bizRows = reconcileRow == null ? 0 : longValue(reconcileRow, 1);
-        long distinctOrders = reconcileRow == null ? 0 : longValue(reconcileRow, 2);
-        long ownRows = bizRows > 0 ? bizRows : ingestRows;
-        PipelineStatus status = PipelineStatus.downstream(ownRows, landingHasData || ingestRows > 0, false);
+        // null = 「这个口径这次没读到」，与「业务日确实是 0 行」区分开，前端渲染成 —
+        Long bizRows = reconcileAvailable
+                ? (reconcileRow == null ? 0L : longValue(reconcileRow, 1))
+                : null;
+        Long distinctOrders = reconcileAvailable
+                ? (reconcileRow == null ? 0L : longValue(reconcileRow, 2))
+                : null;
+        // 状态仍要诚实：业务日口径缺了就没法判「应处理的都处理了」，标未知而不是乐观地标正常；
+        // 但已经拿到的入湖行数/批次照常给，不跟着一起变横线
+        PipelineStatus status = bizRows == null
+                ? PipelineStatus.UNKNOWN
+                : PipelineStatus.downstream(bizRows > 0 ? bizRows : ingestRows,
+                        landingHasData || ingestRows > 0, false);
         return new CellView(
                 PipelineLayer.ODS,
                 status,
@@ -769,7 +864,12 @@ public class PipelineCalendarService {
         return today.isAfter(date.plusDays(graceDays));
     }
 
-    /** §4.5：D+1 arrival-deadline-hour(UTC)；-1 关闭；库存过期由调用方另行把关。 */
+    /**
+     * §4.5：D+1 arrival-deadline-hour(UTC)；-1 关闭；库存过期由调用方另行把关。
+     *
+     * <p>期限本身是**绝对时刻**（配置项按 UTC 小时给，默认 06:00 UTC = 北京时间 14:00），
+     * 不受展示时区影响：换算成北京时间只发生在页面上，判定一律用 UTC。</p>
+     */
     public static boolean expected(
             LocalDate date,
             Instant now,
@@ -786,14 +886,63 @@ public class PipelineCalendarService {
         return !now.isBefore(deadline);
     }
 
+    /**
+     * 这一天的「完成」：首次完成记账优先，没有记账退回最近写入。
+     *
+     * <p>层级顺序与 cells 的降级顺序一致（ADS 有就说 ADS，否则 DWD）：
+     * 页面上的「完成」指的是数据流到的最远一层，不是任意一层。</p>
+     */
+    private static CompletionView completion(
+            CellView dwd,
+            CellView ads,
+            Long dwdFirstDoneMs,
+            Long adsFirstDoneMs) {
+        if (adsFirstDoneMs != null) {
+            return new CompletionView(adsFirstDoneMs, "ADS", CompletionView.FIRST_DONE);
+        }
+        if (dwdFirstDoneMs != null) {
+            return new CompletionView(dwdFirstDoneMs, "DWD", CompletionView.FIRST_DONE);
+        }
+        if (ads.lastUpdatedMs() != null) {
+            return new CompletionView(ads.lastUpdatedMs(), "ADS", CompletionView.LAST_WRITE);
+        }
+        if (dwd.lastUpdatedMs() != null) {
+            return new CompletionView(dwd.lastUpdatedMs(), "DWD", CompletionView.LAST_WRITE);
+        }
+        return CompletionView.unknown();
+    }
+
+    /** 记账行：[logical_date, layer, first_done_ms]；同一天每个层至多一行。 */
+    private static Long firstDone(
+            List<List<String>> progressRows,
+            String layer) {
+        for (List<String> row : progressRows) {
+            if (layer.equals(text(row, 1))) {
+                return nullableLong(row, 2);
+            }
+        }
+        return null;
+    }
+
+    /**
+     * 到达 → DWD / ADS 的耗时，终点优先取首次完成记账。
+     *
+     * <p>{@code dwdFirstDoneMs} / {@code adsFirstDoneMs} 为 null 时退回该层的 {@code max(updated_at)}：
+     * 这是「最近写入」，含后来重算的时间，所以字段值本身没错，只是口径更弱——由
+     * {@link CompletionView#basis()} 告诉页面该写哪一个词。</p>
+     */
     private static LatencyView latency(
             CellView landing,
             CellView dwd,
-            CellView ads) {
+            CellView ads,
+            Long dwdFirstDoneMs,
+            Long adsFirstDoneMs) {
         Long arrivedMs = landing.arrivedMs();
-        Long arriveToDwdMs = durationSinceArrival(arrivedMs, dwd.lastUpdatedMs());
-        Long adsOrDwdUpdatedMs = ads.lastUpdatedMs() == null ? dwd.lastUpdatedMs() : ads.lastUpdatedMs();
-        Long arriveToAdsMs = durationSinceArrival(arrivedMs, adsOrDwdUpdatedMs);
+        Long dwdDoneMs = dwdFirstDoneMs == null ? dwd.lastUpdatedMs() : dwdFirstDoneMs;
+        Long adsDoneMs = adsFirstDoneMs == null ? ads.lastUpdatedMs() : adsFirstDoneMs;
+        Long arriveToDwdMs = durationSinceArrival(arrivedMs, dwdDoneMs);
+        Long adsOrDwdDoneMs = adsDoneMs == null ? dwdDoneMs : adsDoneMs;
+        Long arriveToAdsMs = durationSinceArrival(arrivedMs, adsOrDwdDoneMs);
         return new LatencyView(arriveToDwdMs, arriveToAdsMs);
     }
 
@@ -801,6 +950,11 @@ public class PipelineCalendarService {
             Long arrivedMs,
             Long doneMs) {
         if (arrivedMs == null || doneMs == null) {
+            return null;
+        }
+        // 结束早于开始 = 这两个时刻不是同一批数据的故事（典型：上游重投，文件 mtime 比处理时刻还新）。
+        // 负数会被读成"负的延迟"，比留空更误导；这类情况在 run 明细里能看出是重投。
+        if (doneMs < arrivedMs) {
             return null;
         }
         return doneMs - arrivedMs;
@@ -910,7 +1064,13 @@ public class PipelineCalendarService {
                 axis == PipelineAxis.ARRIVAL_DATE ? arrivalDays(days) : List.of());
     }
 
-    /** ARRIVAL_DATE：只重排已返回的 days，按 arrived_ms 的 UTC 日期聚合到达量；不改 days[]。 */
+    /**
+     * ARRIVAL_DATE：只重排已返回的 days，按 arrived_ms 的**展示时区日期**聚合到达量；不改 days[]。
+     *
+     * <p>「哪天到的」是时刻问题，跟页面显示的时刻用同一个日界（{@link #DISPLAY_ZONE}）：
+     * 若这里按 UTC 日、页面按北京时间显示，北京时间 00:00–08:00 到的批次会挂在前一日的柱子上，
+     * 柱子的 tooltip 却写着第二天的时刻——两处口径必须一致。</p>
+     */
     private static List<PipelineCalendarView.ArrivalKpiView> arrivalDays(List<DayView> days) {
         Map<LocalDate, List<DayView>> daysByArrivalDate = new java.util.TreeMap<>();
         for (DayView day : days) {
@@ -918,7 +1078,7 @@ public class PipelineCalendarService {
                 continue;
             }
             Long arrivedMs = day.cells().getFirst().arrivedMs();
-            LocalDate arrivalDate = Instant.ofEpochMilli(arrivedMs).atZone(ZoneOffset.UTC).toLocalDate();
+            LocalDate arrivalDate = Instant.ofEpochMilli(arrivedMs).atZone(DISPLAY_ZONE).toLocalDate();
             daysByArrivalDate.computeIfAbsent(arrivalDate, ignored -> new ArrayList<>()).add(day);
         }
         List<PipelineCalendarView.ArrivalKpiView> out = new ArrayList<>();
@@ -1089,11 +1249,37 @@ public class PipelineCalendarService {
             List<List<String>> rows = queryResult.rows() == null ? List.of() : queryResult.rows();
             return new QueryOutcome(true, List.copyOf(rows));
         } catch (RuntimeException e) {
+            if (cancelled(e)) {
+                // 浏览器换窗口/刷新会让这次请求被取消，JDBC 随即中断。它不是「这一层读不到」，
+                // 记 WARN 会把一次页面操作刷成一屏假故障；但对并发等在同一 key 上的调用方，
+                // 这一层确实没有数——照旧给 unknown，只是换个 code（同样不写缓存）。
+                log.debug("管道日历 {} 查询被取消: {}", layer, e.getMessage());
+                warnings.add(new WarningView(layer.name(), "QUERY_CANCELLED", "请求已取消，本层这次没取到数；重新加载即可"));
+                return new QueryOutcome(false, List.of());
+            }
             String rawMessage = e.getMessage() == null ? e.toString() : e.getMessage();
             log.warn("管道日历 {} 查询失败: {}", layer, rawMessage);
             warnings.add(new WarningView(layer.name(), "QUERY_FAILED", "该层读取失败；请查看服务日志"));
             return new QueryOutcome(false, List.of());
         }
+    }
+
+    /** 取消是「调用方不要了」，不是数据/依赖出错：沿 cause 链看中断类异常，也看线程中断位。 */
+    private static boolean cancelled(Throwable error) {
+        if (Thread.currentThread().isInterrupted()) {
+            return true;
+        }
+        for (Throwable cursor = error; cursor != null; cursor = cursor.getCause()) {
+            if (cursor instanceof InterruptedException
+                    || cursor instanceof java.io.InterruptedIOException
+                    || cursor instanceof java.util.concurrent.CancellationException) {
+                return true;
+            }
+            if (cursor.getCause() == cursor) {
+                break;
+            }
+        }
+        return false;
     }
 
     private String source(String sourceRaw) {

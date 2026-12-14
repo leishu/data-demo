@@ -96,7 +96,7 @@ class SqlResourcesTest {
     void ddlRenderingKeepsTableNamesAndPropertyDifferences() {
         PlatformConfig platformConfig = platformConfig();
         List<String> ddl = LakeTables.all(platformConfig);
-        assertEquals(10, ddl.size()); // 2 建库 + 8 建表（业务 3 + ops 5）
+        assertEquals(11, ddl.size()); // 2 建库 + 9 建表（业务 3 + ops 6）
         for (String stmt : ddl) {
             assertFalse(SqlTemplate.hasUnresolved(stmt), "DDL 残留占位符: " + stmt);
         }
@@ -111,6 +111,7 @@ class SqlResourcesTest {
         assertTrue(ddl.get(7).contains(LakeTables.OPS_SCHEMA + "." + LakeTables.LINEAGE_RUNS));
         assertTrue(ddl.get(8).contains(LakeTables.OPS_SCHEMA + "." + LakeTables.RETENTION_AUDIT));
         assertTrue(ddl.get(9).contains(LakeTables.OPS_SCHEMA + "." + LakeTables.DATA_READINESS));
+        assertTrue(ddl.get(10).contains(LakeTables.OPS_SCHEMA + "." + LakeTables.LAYER_PROGRESS));
 
         // bronze/silver 有行级写入属性，gold/ops 没有
         assertTrue(ddl.get(2).contains("'write.merge.mode'"));
@@ -157,6 +158,22 @@ class SqlResourcesTest {
         for (String column : required) {
             assertTrue(rendered.contains(column),
                     "ops.data_readiness 基表 DDL 缺少 ReadinessWriter 会写的列: " + column);
+        }
+    }
+
+    /**
+     * 首次完成记账表同理：DDL 少一列，MERGE 的显式列清单就会以 arity mismatch 失败，
+     * 而且失败只在记账侧（旁路，吞掉异常）——页面会安静地退回「最近写入」，很难追。
+     */
+    @Test
+    void layerProgressDdlContainsColumnsWrittenByLayerProgressWriter() {
+        String rendered = SqlTemplate.renderResource(
+                SqlResources.DDL_LAYER_PROGRESS, allVars(platformConfig()));
+        List<String> required = List.of(
+                "logical_date", "layer", "first_done_ms", "first_run_id", "recorded_ms");
+        for (String column : required) {
+            assertTrue(rendered.contains(column),
+                    "ops.layer_progress 基表 DDL 缺少 LayerProgressWriter 会写的列: " + column);
         }
     }
 

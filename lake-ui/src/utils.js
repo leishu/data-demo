@@ -7,12 +7,87 @@ export function fmtDuration(ms) {
   return `${m}m ${s}s`
 }
 
-export function fmtTime(iso) {
-  if (!iso) return '—'
-  const d = new Date(iso)
-  if (Number.isNaN(d.getTime())) return String(iso)
-  const pad = (n) => String(n).padStart(2, '0')
-  return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`
+/**
+ * 展示时区：页面上的**时刻**一律按北京时间（UTC+8）渲染。
+ *
+ * 数据侧契约不变——湖表分区 / 业务日 / `dt` / `source_dt` 仍然是 UTC 自然日
+ * （`platform.spark.timezone=UTC`）。这里只决定「绝对时刻怎么画成人读的时间」：
+ * 服务端一律发绝对时刻（ISO 带 Z 或 epoch ms），画成哪个时区是渲染层的事。
+ *
+ * 不跟浏览器时区漂：同一个分享链接在两台机器上显示不同的话，截图、工单、值班交接
+ * 全对不上（`PIPELINE_CALENDAR_DESIGN.md` §12.10）。
+ *
+ * 中国大陆 1991 年之后不再实行夏令时，所以固定 +08:00 就够，不必带 Intl 的时区数据库。
+ * 改这里必须同步改服务端 `PipelineCalendarService.DISPLAY_ZONE`（默认 `Asia/Shanghai`），
+ * 否则「今日到达」「到达日归集」用的日界会和页面显示差一天。
+ */
+const DISPLAY_TZ_OFFSET_MS = 8 * 60 * 60 * 1000
+
+/** 页面上标注时间口径时统一用这句，避免各处各写一种说法 */
+export const DISPLAY_TZ_LABEL = '北京时间（UTC+8）'
+
+/**
+ * 解析成绝对时刻。裸时间串（没有 `Z`、也没有 `±hh:mm`）按 UTC 解释：
+ * 服务端的线上格式是 UTC，跟着浏览器时区解析会静默偏 8 小时。
+ */
+function parseInstant(value) {
+  if (value === null || value === undefined || value === '') return null
+  if (value instanceof Date) return Number.isNaN(value.getTime()) ? null : value
+  if (typeof value === 'number') {
+    const fromNumber = new Date(value)
+    return Number.isNaN(fromNumber.getTime()) ? null : fromNumber
+  }
+  const text = String(value).trim()
+  const normalized = /^\d{4}-\d{2}-\d{2}$/.test(text)
+    ? `${text}T00:00:00Z`
+    : /([zZ]|[+-]\d{2}:?\d{2})$/.test(text)
+      ? text
+      : `${text.replace(' ', 'T')}Z`
+  const date = new Date(normalized)
+  return Number.isNaN(date.getTime()) ? null : date
+}
+
+/** 北京时间墙钟的各字段：先平移到 UTC+8，再用 UTC getter 读，彻底避开本机时区 */
+function displayParts(value) {
+  const instant = parseInstant(value)
+  if (!instant) return null
+  const shifted = new Date(instant.getTime() + DISPLAY_TZ_OFFSET_MS)
+  return {
+    year: shifted.getUTCFullYear(),
+    month: shifted.getUTCMonth() + 1,
+    day: shifted.getUTCDate(),
+    hour: shifted.getUTCHours(),
+    minute: shifted.getUTCMinutes(),
+    second: shifted.getUTCSeconds()
+  }
+}
+
+const pad2 = (n) => String(n).padStart(2, '0')
+
+/** `MM-DD HH:mm:ss`（北京时间）；解析不了就原样回显，别把「未扫描」渲染成 NaN */
+export function fmtTime(value) {
+  const p = displayParts(value)
+  if (!p) return value === null || value === undefined || value === '' ? '—' : String(value)
+  return `${pad2(p.month)}-${pad2(p.day)} ${pad2(p.hour)}:${pad2(p.minute)}:${pad2(p.second)}`
+}
+
+/** `MM-DD HH:mm`（北京时间）：看板里够用，且不给状态条撑宽 */
+export function fmtMinute(value) {
+  const p = displayParts(value)
+  if (!p) return value === null || value === undefined || value === '' ? '—' : String(value)
+  return `${pad2(p.month)}-${pad2(p.day)} ${pad2(p.hour)}:${pad2(p.minute)}`
+}
+
+/** `YYYY-MM-DD`（北京时间）：把一个时刻归到「北京时间的哪一天」 */
+export function fmtDate(value) {
+  const p = displayParts(value)
+  if (!p) return value === null || value === undefined || value === '' ? '' : String(value)
+  return `${p.year}-${pad2(p.month)}-${pad2(p.day)}`
+}
+
+/** 北京时间的今天：缺省窗口、日期控件锚点用它，别用 `toISOString()`（那是 UTC 今天） */
+export function todayDate() {
+  return fmtDate(Date.now())
 }
 
 const NUMERIC = /^(bigint|integer|int|smallint|tinyint|double|real|decimal|numeric|float)/i
