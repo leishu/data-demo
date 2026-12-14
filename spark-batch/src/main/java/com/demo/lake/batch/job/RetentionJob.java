@@ -15,6 +15,8 @@ import org.apache.spark.sql.SparkSession;
 import org.apache.spark.sql.types.DataTypes;
 import org.apache.spark.sql.types.StructType;
 
+import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -24,6 +26,11 @@ import java.util.Map;
  *
  * <p>不碰业务表结构，只用普通 DELETE 按分区键过滤。执行前后都往 {@code ops.retention_audit}
  * 写审计事件，dry-run 也留痕，便于回答「谁在什么时候评估过哪些分区」。</p>
+ *
+ * <p>另有一条 ops 表清理：{@code ops.data_readiness} 是时间序列（每次扫描追加一个窗口），
+ * 按 {@code checked_ms} 只保留最近 30 天，且只删 {@code check_kind='INVENTORY'} 的库存行——
+ * 不能用 {@code logical_date} 删，一次扫描会写整个窗口，按业务日删会把最新一批仍需要的日期删掉；
+ * 也不能连 GATE 行一起删，那是调度闸门的信号（量级小，不参与库存膨胀）。</p>
  */
 public class RetentionJob implements LakeJob {
 
@@ -32,6 +39,12 @@ public class RetentionJob implements LakeJob {
             LakeTables.BRONZE_ORDERS, "CAST(event_time AS DATE)",
             LakeTables.SILVER_ORDERS, "CAST(event_time AS DATE)",
             LakeTables.GOLD_DAILY_REVENUE, "dt");
+
+    /** 库存表保留天数：默认 30，可用 platform.pipeline.readiness-retention-days 覆盖 */
+    static final int READINESS_RETENTION_DAYS = 30;
+    private static final String READINESS_RETENTION_CONFIG = "platform.pipeline.readiness-retention-days";
+    private static final String READINESS_CHECK_KIND = "INVENTORY";
+    private static final String EVENT_DONE = "retention.done";
 
     @Override
     public String name() {
@@ -51,8 +64,6 @@ public class RetentionJob implements LakeJob {
         }
 
         List<Row> audit = new ArrayList<>();
-        int totalPartitions = 0;
-        long totalRows = 0;
         for (AssetDefinition asset : GovernanceCatalog.ASSETS) {
             String table = asset.getTable();
             String partition = PARTITION.get(table);
@@ -86,16 +97,72 @@ public class RetentionJob implements LakeJob {
                 spark.sql("DELETE FROM " + fqn + " WHERE " + predicate);
                 System.out.printf("[retention] 已删除 %s 的 %d 个旧分区（%d 行）%n", table, count, rows);
             }
-            totalPartitions += count;
-            totalRows += rows;
-            audit.add(auditRow(runId, "retention.done", table, dryRun, count, rows,
+            audit.add(auditRow(runId, EVENT_DONE, table, dryRun, count, rows,
                     detail, System.currentTimeMillis()));
-            auditLine("retention.done", runId, table, dryRun, count, rows);
+            auditLine(EVENT_DONE, runId, table, dryRun, count, rows);
         }
+        retainReadiness(spark, platformConfig, runId, dryRun, audit);
 
         writeAudit(spark, target, audit);
-        System.out.printf("[retention] %s 完成（run_id=%s，待删分区 %d 个 / %d 行，审计事件 %d 条）%n",
+        int totalPartitions = 0;
+        long totalRows = 0;
+        for (Row row : audit) {
+            if (EVENT_DONE.equals(row.getString(1))) {
+                totalPartitions += row.getInt(4);
+                totalRows += row.getLong(5);
+            }
+        }
+        System.out.printf("[retention] %s 完成（run_id=%s，待删批次/分区 %d 个 / %d 行，审计事件 %d 条）%n",
                 dryRun ? "DRY-RUN" : "EXECUTE", runId, totalPartitions, totalRows, audit.size());
+    }
+
+    /**
+     * 库存表保留：按 {@code checked_ms} 只留最近 N 天，且只删 {@code check_kind='INVENTORY'} 行。
+     *
+     * <p>一次扫描会把整个窗口写成一批（共享一个 {@code checked_ms}），所以清理单位是「批次」而不是
+     * 业务日：只要最新一批还在保留期内，窗口里每个日期仍有最新库存行可读。GATE 行是调度闸门信号，
+     * 与库存混在同一张表，但这条清理不能误删它。</p>
+     */
+    private void retainReadiness(
+            SparkSession spark,
+            PlatformConfig platformConfig,
+            String runId,
+            boolean dryRun,
+            List<Row> audit) {
+        TableRef readiness = TableRef.of(platformConfig.catalogName(), LakeTables.OPS_SCHEMA, LakeTables.DATA_READINESS);
+        String table = LakeTables.OPS_SCHEMA + "." + LakeTables.DATA_READINESS;
+        if (!spark.catalog().tableExists(readiness.fqn())) {
+            System.out.println("[retention] 跳过 " + table + "：表不存在");
+            return;
+        }
+        int days = platformConfig.getInt(READINESS_RETENTION_CONFIG, READINESS_RETENTION_DAYS);
+        if (days <= 0) {
+            // 0/负数会把 cutoff 推到未来，等于清空整张库存表；宁可让作业失败
+            throw new IllegalArgumentException(READINESS_RETENTION_CONFIG + " 必须为正整数: " + days);
+        }
+        long cutoffMs = System.currentTimeMillis() - Duration.ofDays(days).toMillis();
+        String predicate = "check_kind = '" + READINESS_CHECK_KIND + "' AND checked_ms < " + cutoffMs;
+        String detail = "retention=" + days + "d cutoff=" + Instant.ofEpochMilli(cutoffMs)
+                + " kind=" + READINESS_CHECK_KIND;
+
+        audit.add(auditRow(runId, "retention.start", table, dryRun, 0, 0,
+                detail + " dry_run=" + dryRun, System.currentTimeMillis()));
+        auditLine("retention.start", runId, table, dryRun, 0, 0);
+
+        Row counts = spark.sql("SELECT count(*) AS row_cnt, count(DISTINCT checked_ms) AS batch_cnt FROM "
+                + readiness.fqn() + " WHERE " + predicate).head();
+        long rows = counts.getLong(0);
+        int batches = (int) counts.getLong(1);
+        System.out.printf("[retention] %s table=%s retention=%dd batches=%d rows=%d => cutoff=%s%n",
+                dryRun ? "DRY-RUN" : "EXECUTE", table, days, batches, rows, Instant.ofEpochMilli(cutoffMs));
+
+        if (!dryRun && rows > 0) {
+            spark.sql("DELETE FROM " + readiness.fqn() + " WHERE " + predicate);
+            System.out.printf("[retention] 已删除 %s 的 %d 个旧批次（%d 行）%n", table, batches, rows);
+        }
+        audit.add(auditRow(runId, EVENT_DONE, table, dryRun, batches, rows,
+                detail, System.currentTimeMillis()));
+        auditLine(EVENT_DONE, runId, table, dryRun, batches, rows);
     }
 
     private static Row auditRow(String runId, String event, String table, boolean dryRun,

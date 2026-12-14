@@ -41,6 +41,8 @@ platform.readiness.require-success-marker=false
 platform.pipeline.arrival-deadline-hour=6
 # lateMissing 超过 D + 这个天数宽限才判 PARTIAL；0=D 当天不再额外宽限
 platform.pipeline.reconcile-grace-days=2
+# 库存表 ops.data_readiness 的保留天数：按 checked_ms 只留最近 N 天的 INVENTORY 行（GATE 行不动）
+platform.pipeline.readiness-retention-days=30
 # 看板结果缓存秒数；必须大于前端轮询间隔（服务侧绑定 lake.pipeline.cache-seconds）
 # lake.pipeline.cache-seconds=120
 

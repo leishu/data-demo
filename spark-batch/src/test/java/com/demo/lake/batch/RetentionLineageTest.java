@@ -121,7 +121,7 @@ class RetentionLineageTest {
         assertEquals(2L, spark.table(bronze.fqn()).count(), "dry-run 不应删数据");
         List<Row> events = spark.sql("SELECT event, dry_run, partitions, row_count FROM " + audit.fqn()
                 + " WHERE run_id = 'run-ret-dry'").collectAsList();
-        assertEquals(6, events.size(), "三张表各写前后两条审计事件");
+        assertEquals(8, events.size(), "三张业务表 + data_readiness 各写前后两条审计事件");
         for (Row row : events) {
             assertTrue(row.getBoolean(1), "dry-run 事件应标记 dry_run=true");
         }
@@ -144,7 +144,7 @@ class RetentionLineageTest {
 
         List<Row> events = spark.sql("SELECT event, dry_run, partitions, row_count FROM " + audit.fqn()
                 + " WHERE run_id = 'run-ret-exec'").collectAsList();
-        assertEquals(6, events.size());
+        assertEquals(8, events.size());
         for (Row row : events) {
             assertTrue(!row.getBoolean(1), "execute 事件应标记 dry_run=false");
         }
