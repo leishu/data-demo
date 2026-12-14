@@ -56,7 +56,8 @@ public class IcebergTableMetrics {
     private Thread worker;
 
     public IcebergTableMetrics(MeterRegistry registry, PlatformConfig platformConfig, LakeProperties properties,
-                               @Qualifier("trinoJdbc") JdbcTemplate jdbc) {
+                               @Qualifier("trinoJdbc")
+                               JdbcTemplate jdbc) {
         this.registry = registry;
         this.platformConfig = platformConfig;
         this.properties = properties;

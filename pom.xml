@@ -313,7 +313,7 @@
       命名门禁：只检查命名（大小写、缩写黑名单、连续大写），不碰格式。
         规则表 config/checkstyle/naming.xml，角色后缀表 docs/NAMING.md，
         存量豁免 config/checkstyle/naming-suppressions.xml。
-      格式门禁：当前检查「方法参数 >=3 换行」与「一行一条语句 / try-with-resources 每资源一行」。
+      格式门禁：当前检查「方法参数 >=3 换行」「注解独占一行（含方法参数）」与「一行一条语句 / try-with-resources 每资源一行」。
         规则表 config/checkstyle/formatting.xml，说明见 docs/CODING_STANDARDS.md，
         存量已清完，豁免清单 config/checkstyle/formatting-suppressions.xml 为空。
       改到豁免文件时顺手删掉对应条目。
@@ -337,7 +337,7 @@
             <goals><goal>check</goal></goals>
           </execution>
           <!--
-            格式门禁：与命名门禁分开跑，规则表 config/checkstyle/formatting.xml。
+            格式门禁（方法参数换行 / 注解独占一行 / 一行一语句）：与命名门禁分开跑，规则表 config/checkstyle/formatting.xml。
             必须指定独立 outputFile，否则两次 check 抢同一个 checkstyle-result.xml。
           -->
           <execution>

@@ -47,8 +47,10 @@ public class BatchController {
     private final Scheduler blocking;
 
     public record RunDetailView(
-            @Schema(description = "运行记录（状态、时间、耗时、日志路径等）") BatchRun run,
-            @Schema(description = "日志尾部若干行") List<String> tail) {
+            @Schema(description = "运行记录（状态、时间、耗时、日志路径等）")
+            BatchRun run,
+            @Schema(description = "日志尾部若干行")
+            List<String> tail) {
     }
 
     @Operation(summary = "触发批作业", description = """
@@ -71,13 +73,17 @@ public class BatchController {
     @PostMapping("/{job}")
     public Mono<ResponseEntity<BatchRun>> submit(
             @Parameter(description = "作业名（白名单：init / ingest / transform / maintain / show 等）", example = "ingest")
-            @PathVariable String job,
+            @PathVariable
+            String job,
             @Parameter(description = "幂等键；重复提交同一键返回同一条运行记录")
-            @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey,
+            @RequestHeader(value = "Idempotency-Key", required = false)
+            String idempotencyKey,
             @Parameter(description = "逻辑日 YYYY-MM-DD，默认 UTC 今天")
-            @RequestHeader(value = "X-Logical-Date", required = false) String logicalDate,
+            @RequestHeader(value = "X-Logical-Date", required = false)
+            String logicalDate,
             @Parameter(description = "运行类型 daily（默认）/ backfill")
-            @RequestHeader(value = "X-Run-Kind", required = false) String runKind) {
+            @RequestHeader(value = "X-Run-Kind", required = false)
+            String runKind) {
         // 建日志目录 + 写运行状态都是阻塞动作，扔到 blocking 调度器上
         return Mono.fromCallable(() -> jobService.submit(job, idempotencyKey, logicalDate, runKind))
                 .subscribeOn(blocking)
@@ -94,11 +100,15 @@ public class BatchController {
     })
     @GetMapping("/runs")
     public Mono<ResponseEntity<RunsView>> runs(
-            @Parameter(description = "最多返回多少条，默认 20") @RequestParam(defaultValue = "20") int limit,
+            @Parameter(description = "最多返回多少条，默认 20")
+            @RequestParam(defaultValue = "20")
+            int limit,
             @Parameter(description = "只看该逻辑日的运行，YYYY-MM-DD；不传返回最近的所有运行")
-            @RequestParam(required = false) String date,
+            @RequestParam(required = false)
+            String date,
             @Parameter(description = "上次响应的 ETag；内容未变则返回 304")
-            @RequestHeader(value = "If-None-Match", required = false) String ifNoneMatch) {
+            @RequestHeader(value = "If-None-Match", required = false)
+            String ifNoneMatch) {
         return Mono.fromCallable(() -> jobService.list(limit, date)).subscribeOn(blocking).map(view -> {
             String etag = "\"" + BatchJobService.version(view) + "\"";
             if (isNotModified(ifNoneMatch, etag)) {
@@ -157,7 +167,9 @@ public class BatchController {
     })
     @PostMapping("/runs/{id}/cancel")
     public Mono<ResponseEntity<BatchRun>> cancel(
-            @Parameter(description = "runId") @PathVariable String id) {
+            @Parameter(description = "runId")
+            @PathVariable
+            String id) {
         // 查找状态库 + 调执行器都是阻塞动作
         return Mono.fromCallable(() -> ResponseEntity.ok(dispatcher.cancel(id)))
                 .subscribeOn(blocking);
@@ -169,7 +181,9 @@ public class BatchController {
             """)
     @GetMapping(value = "/runs/events", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     public Flux<ServerSentEvent<RunsView>> runEvents(
-            @Parameter(description = "最多返回多少条，默认 20") @RequestParam(defaultValue = "20") int limit) {
+            @Parameter(description = "最多返回多少条，默认 20")
+            @RequestParam(defaultValue = "20")
+            int limit) {
         return jobService.streamList(limit)
                 .map(view -> ServerSentEvent.builder(view)
                         .event("runs").id(BatchJobService.version(view)).build())
@@ -180,8 +194,12 @@ public class BatchController {
     @Operation(summary = "运行详情", description = "运行状态 + 日志尾部若干行")
     @GetMapping("/runs/{id}")
     public Mono<RunDetailView> detail(
-            @Parameter(description = "runId") @PathVariable String id,
-            @Parameter(description = "日志尾部行数，默认 40") @RequestParam(defaultValue = "40") int tail) {
+            @Parameter(description = "runId")
+            @PathVariable
+            String id,
+            @Parameter(description = "日志尾部行数，默认 40")
+            @RequestParam(defaultValue = "40")
+            int tail) {
         // 日志尾部要读文件，同样别在事件循环上做
         return Mono.fromCallable(() -> new RunDetailView(jobService.get(id), jobService.tail(id, tail)))
                 .subscribeOn(blocking);
@@ -198,9 +216,12 @@ public class BatchController {
     })
     @GetMapping("/readiness/{job}")
     public Mono<ReadinessView> readiness(
-            @Parameter(description = "作业名", example = "ingest") @PathVariable String job,
+            @Parameter(description = "作业名", example = "ingest")
+            @PathVariable
+            String job,
             @Parameter(description = "逻辑日 YYYY-MM-DD", example = "2026-12-08")
-            @RequestParam String date) {
+            @RequestParam
+            String date) {
         return Mono.fromCallable(() -> readinessService.check(job, date))
                 .subscribeOn(blocking);
     }
@@ -211,8 +232,12 @@ public class BatchController {
             """)
     @GetMapping(value = "/runs/{id}/events", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     public Flux<ServerSentEvent<BatchEvent>> events(
-            @Parameter(description = "runId") @PathVariable String id,
-            @Parameter(description = "首帧回放的历史日志行数，默认 80") @RequestParam(defaultValue = "80") int tail) {
+            @Parameter(description = "runId")
+            @PathVariable
+            String id,
+            @Parameter(description = "首帧回放的历史日志行数，默认 80")
+            @RequestParam(defaultValue = "80")
+            int tail) {
         return watcher.watch(id, tail)
                 .map(ev -> ServerSentEvent.builder(ev).event(ev.type()).build());
     }

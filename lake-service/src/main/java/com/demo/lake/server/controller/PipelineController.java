@@ -41,14 +41,22 @@ public class PipelineController {
     @GetMapping("/calendar")
     public Mono<PipelineCalendarView> calendar(
             @Parameter(description = "起始业务日 YYYY-MM-DD；矩阵缺省=to-13，月历缺省=to 所在月 1 日")
-            @RequestParam(required = false) String from,
-            @Parameter(description = "结束业务日 YYYY-MM-DD；缺省=UTC 今天") @RequestParam(required = false) String to,
-            @Parameter(description = "源名；缺省取 lake.batch.ingest-source 目录名") @RequestParam(required = false)
+            @RequestParam(required = false)
+            String from,
+            @Parameter(description = "结束业务日 YYYY-MM-DD；缺省=UTC 今天")
+            @RequestParam(required = false)
+            String to,
+            @Parameter(description = "源名；缺省取 lake.batch.ingest-source 目录名")
+            @RequestParam(required = false)
             String source,
-            @Parameter(description = "KPI 归集口径 BIZ_DATE | ARRIVAL_DATE") @RequestParam(required = false) String axis,
+            @Parameter(description = "KPI 归集口径 BIZ_DATE | ARRIVAL_DATE")
+            @RequestParam(required = false)
+            String axis,
             @Parameter(description = "渲染视图 MATRIX | CALENDAR；省略按角色默认")
-            @RequestParam(required = false) String view,
-            @Parameter(hidden = true) Principal principal) {
+            @RequestParam(required = false)
+            String view,
+            @Parameter(hidden = true)
+            Principal principal) {
         List<String> roles = principal instanceof ApiPrincipal api ? api.roles() : List.of();
         return Mono.fromCallable(() -> calendarService.calendar(from, to, source, axis, view, roles))
                 .subscribeOn(blocking);
@@ -57,8 +65,11 @@ public class PipelineController {
     @Operation(summary = "单日详情", description = "四层完整字段 + runs + DQ + bronzeBatches + nextAction；只给文本不触发作业")
     @GetMapping("/days/{date}")
     public Mono<PipelineDayView> day(
-            @Parameter(description = "业务日 YYYY-MM-DD") @PathVariable String date,
-            @Parameter(description = "源名；缺省取 lake.batch.ingest-source 目录名") @RequestParam(required = false)
+            @Parameter(description = "业务日 YYYY-MM-DD")
+            @PathVariable
+            String date,
+            @Parameter(description = "源名；缺省取 lake.batch.ingest-source 目录名")
+            @RequestParam(required = false)
             String source) {
         return Mono.fromCallable(() -> calendarService.day(date, source)).subscribeOn(blocking);
     }

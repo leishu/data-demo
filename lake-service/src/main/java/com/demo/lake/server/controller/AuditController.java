@@ -43,7 +43,9 @@ public class AuditController {
     @Operation(summary = "最近审计事件", description = "环形缓冲里的近期事件，按时间倒序（最新在前）；只含指纹等元数据，不含 SQL 原文")
     @GetMapping
     public Mono<List<AuditEvent>> recent(
-            @Parameter(description = "最多返回多少条，默认 100") @RequestParam(defaultValue = "100") int limit) {
+            @Parameter(description = "最多返回多少条，默认 100")
+            @RequestParam(defaultValue = "100")
+            int limit) {
         // 环形缓冲在内存里，取快照就够了，不必切到 blocking 线程
         return Mono.fromSupplier(() -> buffer.recent(limit));
     }
@@ -55,9 +57,14 @@ public class AuditController {
     })
     @GetMapping("/sql/{eventId}")
     public Mono<ResponseEntity<Map<String, Object>>> text(
-            @Parameter(description = "审计事件 ID") @PathVariable String eventId,
-            @Parameter(description = "调阅理由，记为审计事件的属性") @RequestParam(defaultValue = "compliance-review") String reason,
-            @Parameter(hidden = true) Principal principal) {
+            @Parameter(description = "审计事件 ID")
+            @PathVariable
+            String eventId,
+            @Parameter(description = "调阅理由，记为审计事件的属性")
+            @RequestParam(defaultValue = "compliance-review")
+            String reason,
+            @Parameter(hidden = true)
+            Principal principal) {
         // 保险箱是 JDBC 读取 + AES 解密，属于阻塞动作，扔到 blocking 调度器上
         return Mono.fromCallable(() -> {
             AuditTextStore.TextRecord record = auditTextStore.find(eventId).orElseThrow(() ->
@@ -88,9 +95,14 @@ public class AuditController {
     })
     @PostMapping("/sql/{eventId}/hold")
     public Mono<Map<String, Object>> hold(
-            @Parameter(description = "审计事件 ID") @PathVariable String eventId,
-            @Parameter(description = "true=置位保全，false=解除") @RequestParam(defaultValue = "true") boolean hold,
-            @Parameter(hidden = true) Principal principal) {
+            @Parameter(description = "审计事件 ID")
+            @PathVariable
+            String eventId,
+            @Parameter(description = "true=置位保全，false=解除")
+            @RequestParam(defaultValue = "true")
+            boolean hold,
+            @Parameter(hidden = true)
+            Principal principal) {
         // 同样是 JDBC 写，别在事件循环上做
         return Mono.fromCallable(() -> {
             boolean ok = auditTextStore.setLegalHold(eventId, hold);

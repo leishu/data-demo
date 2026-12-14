@@ -7,22 +7,38 @@ import io.swagger.v3.oas.annotations.media.Schema;
  * + 湖表健康度（来自 Iceberg 元数据表指标）。
  */
 public record GovernanceAsset(
-        @Schema(description = "表名") String table,
-        @Schema(description = "schema，未建表时为 null") String schema,
-        @Schema(description = "information_schema 里的表类型，未建表时为 null") String type,
-        @Schema(description = "表在 information_schema 中存在") boolean exists,
-        @Schema(description = "在 GovernanceCatalog 中登记") boolean registered,
-        @Schema(description = "责任人，未登记时为 null") String owner,
-        @Schema(description = "业务域，未登记时为 null") String domain,
-        @Schema(description = "ODS / DWD / ADS，未登记时为 null") String layer,
-        @Schema(description = "敏感级别枚举名：PUBLIC / INTERNAL / SENSITIVE / RESTRICTED") String sensitivity,
-        @Schema(description = "敏感级别中文标签") String sensitivityLabel,
-        @Schema(description = "敏感级别数字 1~4，便于前端着色") int sensitivityLevel,
-        @Schema(description = "保留天数") int retentionDays,
-        @Schema(description = "新鲜度 SLA（小时）") int freshnessSlaHours,
-        @Schema(description = "表的用途说明") String description,
-        @Schema(description = "最近一次采集到的湖表指标；没有则为 null 值字段") AssetMetrics metrics,
-        @Schema(description = "按最近快照提交时间算出的新鲜度") Freshness freshness) {
+        @Schema(description = "表名")
+        String table,
+        @Schema(description = "schema，未建表时为 null")
+        String schema,
+        @Schema(description = "information_schema 里的表类型，未建表时为 null")
+        String type,
+        @Schema(description = "表在 information_schema 中存在")
+        boolean exists,
+        @Schema(description = "在 GovernanceCatalog 中登记")
+        boolean registered,
+        @Schema(description = "责任人，未登记时为 null")
+        String owner,
+        @Schema(description = "业务域，未登记时为 null")
+        String domain,
+        @Schema(description = "ODS / DWD / ADS，未登记时为 null")
+        String layer,
+        @Schema(description = "敏感级别枚举名：PUBLIC / INTERNAL / SENSITIVE / RESTRICTED")
+        String sensitivity,
+        @Schema(description = "敏感级别中文标签")
+        String sensitivityLabel,
+        @Schema(description = "敏感级别数字 1~4，便于前端着色")
+        int sensitivityLevel,
+        @Schema(description = "保留天数")
+        int retentionDays,
+        @Schema(description = "新鲜度 SLA（小时）")
+        int freshnessSlaHours,
+        @Schema(description = "表的用途说明")
+        String description,
+        @Schema(description = "最近一次采集到的湖表指标；没有则为 null 值字段")
+        AssetMetrics metrics,
+        @Schema(description = "按最近快照提交时间算出的新鲜度")
+        Freshness freshness) {
 
     /** 文件数/快照数等；字段为 null 表示没采集到（指标未开启或 Trino 未就绪） */
     public record AssetMetrics(Long fileCount, Double avgFileSizeBytes, Long totalSizeBytes,

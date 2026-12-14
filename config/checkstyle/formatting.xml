@@ -4,12 +4,14 @@
     "https://checkstyle.org/dtds/configuration_1_3.dtd">
 
 <!--
-  只做格式校验，当前两条：
+  只做格式校验，当前三条：
   1) 方法/构造函数的参数 >=3 个时，签名必须换行、每行一个参数；
-  2) 一行一条语句，try-with-resources 的多个资源每个独占一行。
+  2) 一行一条语句，try-with-resources 的多个资源每个独占一行；
+  3) 注解独占一行（最严格口径：类/字段/方法/参数/构造函数/枚举常量上的注解，
+     无论有参无参、无论同行几个，都不许和被标注的声明或其他注解挤在同一行）。
   命名校验在 naming.xml，两者独立：格式规则容易和存量代码打架，分开后命名门禁不受影响。
 
-  规则原文与正反例见 docs/CODING_STANDARDS.md「方法签名格式」「一行一条语句」。
+  规则原文与正反例见 docs/CODING_STANDARDS.md「方法签名格式」「一行一条语句」「注解独占一行」。
   第 1 条 Checkstyle 没有原生规则，用正则近似：
   - 能抓：参数 >=3 且挤在一行的方法/构造函数声明（含 throws、final 参数、泛型方法 <T>、
     参数类型带泛型且嵌套不超过两层，如 Map<String, List<Integer>>）；
@@ -33,6 +35,22 @@
   </module>
 
   <module name="TreeWalker">
+    <!-- 注解独占一行：多个注解不许同行，注解不许和声明同行（含无参注解如 @Override） -->
+    <module name="AnnotationLocation">
+      <property name="tokens" value="CLASS_DEF,INTERFACE_DEF,ENUM_DEF,ANNOTATION_DEF,ENUM_CONSTANT_DEF,METHOD_DEF,CTOR_DEF,VARIABLE_DEF,ANNOTATION_FIELD_DEF,RECORD_DEF,COMPACT_CTOR_DEF"/>
+      <property name="allowSamelineMultipleAnnotations" value="false"/>
+      <property name="allowSamelineSingleParameterlessAnnotation" value="false"/>
+      <property name="allowSamelineParameterizedAnnotation" value="false"/>
+    </module>
+    <!--
+      AnnotationLocation 不接受 PARAMETER_DEF，方法参数上的注解同行靠这条正则兜底：
+      一行以 @ 注解开头、注解后同行还有内容（含多个注解挤一行）即违规。
+    -->
+    <module name="RegexpSinglelineJava">
+      <property name="format" value="^\s*@[A-Za-z][\w.]*(\([^)]*\))?\s+\S"/>
+      <property name="message" value="注解必须独占一行，不能和声明或其他注解挤在同一行"/>
+    </module>
+
     <!-- >=3 个参数的方法/构造函数声明必须换行，每行一个参数 -->
     <module name="RegexpSinglelineJava">
       <property name="format" value="^\s*(?!\s*(?:return\s+)?new\s)(?!\s*(?:public|protected|private|static|final|sealed)?\s*record\s)(?:public|protected|private|static|final|synchronized|abstract|native|default|strictfp|\s)*[A-Za-z_$][\w$.&lt;&gt;\[\],?\s]*\s+[A-Za-z_$][\w$]*\s*\((?:[^&lt;&gt;,()]|&lt;(?:[^&lt;&gt;]|&lt;[^&lt;&gt;]*&gt;)*&gt;)*,(?:[^&lt;&gt;,()]|&lt;(?:[^&lt;&gt;]|&lt;[^&lt;&gt;]*&gt;)*&gt;)*,(?:[^&lt;&gt;,()]|&lt;(?:[^&lt;&gt;]|&lt;[^&lt;&gt;]*&gt;)*&gt;)*(?:,(?:[^&lt;&gt;,()]|&lt;(?:[^&lt;&gt;]|&lt;[^&lt;&gt;]*&gt;)*&gt;)*)*\)\s*(?:throws\s+[\w$.,\s]+)?\s*\{"/>

@@ -54,7 +54,8 @@ public class JdbcPipelineLeaseStore implements PipelineLeaseStore {
     private final JdbcTemplate jdbc;
 
     public JdbcPipelineLeaseStore(
-            @Qualifier("stateJdbc") JdbcTemplate jdbc) {
+            @Qualifier("stateJdbc")
+            JdbcTemplate jdbc) {
         this.jdbc = jdbc;
     }
 

@@ -134,8 +134,10 @@ class QueryQuotaService {
     private final AtomicBoolean listenerRunning = new AtomicBoolean();
 
     QueryQuotaService(LakeProperties properties, Scheduler blocking, LakeMetrics metrics,
-                 @Qualifier("stateJdbc") JdbcTemplate jdbc,
-                 @Qualifier("stateTx") TransactionTemplate tx) {
+                 @Qualifier("stateJdbc")
+                 JdbcTemplate jdbc,
+                 @Qualifier("stateTx")
+                 TransactionTemplate tx) {
         this.properties = properties;
         this.blocking = blocking;
         this.metrics = metrics;

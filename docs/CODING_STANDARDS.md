@@ -41,6 +41,34 @@ public void reconcile(
 public void reconcile(String catalog, String table, boolean dryRun) { ... }
 ```
 
+## 2.1 注解独占一行
+
+- **所有注解都必须独占一行**，不与任何其他注解或被标注的声明挤在同一行。采用最严格口径：类/接口/枚举/record/枚举常量/字段/方法/构造函数/方法参数/局部变量/注解定义上的注解，无论有参无参（含 `@Override`、`@PathVariable`、`@RequestParam` 等），都单独占一行。
+- 一行只有一个注解、且注解后面直接换行写声明才算合规；多个注解连写时每个各占一行，参数声明也在注解之后另起一行。
+- 门禁：`config/checkstyle/formatting.xml` 的 `AnnotationLocation`（三个 `allowSameline*` 全为 `false`）覆盖声明级注解；方法参数上的注解由同文件的 `RegexpSinglelineJava` 兜底（`AnnotationLocation` 的可接受 token 不含 `PARAMETER_DEF`）。存量违规已于 2026-12-14 全部清完（`formatting-suppressions.xml` 仍为空），新增代码不许加豁免。
+
+正例：
+
+```java
+public Mono<PipelineDayView> day(
+        @Parameter(description = "业务日 YYYY-MM-DD")
+        @PathVariable
+        String date,
+        @Parameter(description = "源名")
+        @RequestParam(required = false)
+        String source) {
+    ...
+}
+```
+
+反例：
+
+```java
+public Mono<PipelineDayView> day(
+        @Parameter(description = "业务日 YYYY-MM-DD") @PathVariable String date,
+        @Parameter(description = "源名") @RequestParam(required = false) String source) {
+```
+
 ## 3. 一行一条语句
 
 - **一行只写一条语句**：分号后直接换行，不要把两条语句挤在同一行；`for` 三段式例外。

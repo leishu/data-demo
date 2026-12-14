@@ -43,7 +43,9 @@ public class GovernanceController {
             description = "ops.dq_results 最近 N 条，含 observed / threshold / 证据与所属 run_id；表不存在时返回空列表")
     @GetMapping("/dq")
     public Mono<List<DqResultView>> dq(
-            @Parameter(description = "返回条数，默认 50，最大 100") @RequestParam(defaultValue = "50") int limit) {
+            @Parameter(description = "返回条数，默认 50，最大 100")
+            @RequestParam(defaultValue = "50")
+            int limit) {
         return dq.recent(limit);
     }
 
@@ -51,8 +53,12 @@ public class GovernanceController {
             description = "上游/下游与列级声明（来自转换 SQL 注释）+ 该表最近写入的 run_id / snapshot_id")
     @GetMapping("/lineage")
     public Mono<LineageView> lineage(
-            @Parameter(description = "业务表名：bronze_orders / silver_orders / gold_daily_revenue") @RequestParam String table,
-            @Parameter(description = "返回条数，默认 50，最大 100") @RequestParam(defaultValue = "50") int limit) {
+            @Parameter(description = "业务表名：bronze_orders / silver_orders / gold_daily_revenue")
+            @RequestParam
+            String table,
+            @Parameter(description = "返回条数，默认 50，最大 100")
+            @RequestParam(defaultValue = "50")
+            int limit) {
         return lineage.forTable(table, limit);
     }
 
@@ -60,7 +66,9 @@ public class GovernanceController {
             description = "ops.retention_audit 最近 N 条，含 dry_run 标记与命中分区/行数")
     @GetMapping("/retention")
     public Mono<List<RetentionAuditView>> retention(
-            @Parameter(description = "返回条数，默认 50，最大 100") @RequestParam(defaultValue = "50") int limit) {
+            @Parameter(description = "返回条数，默认 50，最大 100")
+            @RequestParam(defaultValue = "50")
+            int limit) {
         return retention.recent(limit);
     }
 }

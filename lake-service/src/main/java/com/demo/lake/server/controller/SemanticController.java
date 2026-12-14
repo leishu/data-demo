@@ -54,17 +54,25 @@ public class SemanticController {
     private final LakeMetrics metrics;
 
     public record FilterItem(
-            @Schema(description = "过滤字段，必须在指标允许的字段白名单内", example = "status") String field,
-            @Schema(description = "过滤操作符（由渲染器白名单校验）", example = "eq") String op,
-            @Schema(description = "过滤值", example = "PAID") String value) {
+            @Schema(description = "过滤字段，必须在指标允许的字段白名单内", example = "status")
+            String field,
+            @Schema(description = "过滤操作符（由渲染器白名单校验）", example = "eq")
+            String op,
+            @Schema(description = "过滤值", example = "PAID")
+            String value) {
     }
 
     public record SemanticRequest(
-            @Schema(description = "指标名，见 GET /api/semantics", example = "gmv") String metric,
-            @Schema(description = "维度列表，必须在指标允许的维度白名单内", example = "[\"dt\"]") List<String> dimensions,
-            @Schema(description = "过滤条件列表") List<FilterItem> filters,
-            @Schema(description = "返回行数上限；不传用 lake.query.max-rows", example = "100") Integer limit,
-            @Schema(description = "仅 render 生效：trino（默认）或 spark；query 固定用 trino", example = "trino") String engine) {
+            @Schema(description = "指标名，见 GET /api/semantics", example = "gmv")
+            String metric,
+            @Schema(description = "维度列表，必须在指标允许的维度白名单内", example = "[\"dt\"]")
+            List<String> dimensions,
+            @Schema(description = "过滤条件列表")
+            List<FilterItem> filters,
+            @Schema(description = "返回行数上限；不传用 lake.query.max-rows", example = "100")
+            Integer limit,
+            @Schema(description = "仅 render 生效：trino（默认）或 spark；query 固定用 trino", example = "trino")
+            String engine) {
     }
 
     @Operation(summary = "指标目录", description = "口径表达式、来源表与允许的维度")
@@ -81,7 +89,9 @@ public class SemanticController {
     })
     @GetMapping("/{metric}")
     public Mono<MetricDefinition> definition(
-            @Parameter(description = "指标名", example = "gmv") @PathVariable String metric) {
+            @Parameter(description = "指标名", example = "gmv")
+            @PathVariable
+            String metric) {
         return Mono.fromSupplier(() -> {
             MetricDefinition found = SemanticCatalog.get(metric);
             if (found == null) {
@@ -105,8 +115,10 @@ public class SemanticController {
     @Operation(summary = "执行语义查询", description = "固定用 Trino 方言；同样走配额与审计，返回结构与 /api/query 相同")
     @PostMapping("/query")
     public Mono<QueryResult> query(@RequestBody SemanticRequest request,
-                                   @Parameter(hidden = true) Principal principal,
-                                   @Parameter(hidden = true) ServerHttpRequest http) {
+                                   @Parameter(hidden = true)
+                                   Principal principal,
+                                   @Parameter(hidden = true)
+                                   ServerHttpRequest http) {
         String sql = sql(request, SemanticSqlRenderer.Dialect.TRINO);
         String actor = ClientIdentity.actor(principal);
         String ip = ClientIdentity.clientIp(http);

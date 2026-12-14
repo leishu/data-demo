@@ -123,7 +123,7 @@ mvn -pl lake-service -am package          # 必须 JDK 21
 
 ### 4.1 命名硬规则（AI 写任何类/变量前先对照）
 
-完整决策树、后缀表、黑名单和正反例见 [docs/NAMING.md](docs/NAMING.md)；格式约定（方法签名换行、一行一语句、复杂参数分行）见 [docs/CODING_STANDARDS.md](docs/CODING_STANDARDS.md)「方法签名格式」「一行一条语句」「方法调用的复杂参数」；机器门禁在 `mvn validate`（Checkstyle：命名 + 格式）和 `bin/test.sh -pl lake-service`（ArchUnit）里。以下 8 条是必须记住的部分：
+完整决策树、后缀表、黑名单和正反例见 [docs/NAMING.md](docs/NAMING.md)；格式约定（方法签名换行、注解独占一行、一行一语句、复杂参数分行）见 [docs/CODING_STANDARDS.md](docs/CODING_STANDARDS.md)「方法签名格式」「注解独占一行」「一行一条语句」「方法调用的复杂参数」；机器门禁在 `mvn validate`（Checkstyle：命名 + 格式）和 `bin/test.sh -pl lake-service`（ArchUnit）里。以下 9 条是必须记住的部分：
 
 1. **新类型必须落到角色后缀表里的一个角色**（`Job/Service/Store/Catalog/Registry/View/Controller/Executor/Dispatcher/Watcher/Cursor/Writer/Metrics` 等）；表里没有 → 先在 PR 里提案，不许发明后缀（尤其禁用 `Manager/Helper/Util/Impl`）。
 2. **字段/参数/局部变量禁用缩写黑名单**：`cfg / props / queries / svc / serv / mgr / repo / tmp / res / req / resp / val / obj / str / num / rv / cp / at`。先照抄同类范本：`LineageService`、`JdbcLogStore`、`QueryController`、`TransformJob`、`JobView`。
@@ -133,6 +133,7 @@ mvn -pl lake-service -am package          # 必须 JDK 21
 6. **Controller 的 DTO 按角色取后缀**：请求体 `*Request`、嵌套条目 `*Item`、响应 `*View`；`@RequestBody` 参数名一律 `request`（不要 `body` / `dto` / `payload`）。
 7. **lake-service 领域包只放 `model / service / store`**：`batch/governance/query/observability` 根包不放类，也不自造第四层；`controller/config/exception/filter/security/support/health` 是跨切面包，不套这套分层。
 8. **方法参数 ≥3 个时签名换行、每行一个参数**（`record` 头不适用）；**一行只写一条语句**，`try-with-resources` 多资源每个独占一行；**方法调用参数含 lambda 时每参数一行**（无门禁，靠 review）。见 [docs/CODING_STANDARDS.md](docs/CODING_STANDARDS.md)「方法签名格式」「一行一条语句」「方法调用的复杂参数」。
+9. **所有注解独占一行**：类/字段/方法/参数/局部变量上的注解，无论有参无参（含 `@Override`、`@PathVariable`），一律不与其他注解或声明同行；有门禁（`AnnotationLocation` + 参数注解正则）。见 [docs/CODING_STANDARDS.md](docs/CODING_STANDARDS.md)「注解独占一行」。
 
 ## 5. 常见踩坑（已记录在 README 但 AI 每人都会重掉）
 
@@ -155,7 +156,7 @@ mvn -pl lake-service -am package          # 必须 JDK 21
 | spark-batch 作业逻辑 | `bin/test.sh -pl spark-batch` + `bin/dev-batch.sh --job <job>` |
 | lake-service 行为 | `bin/test.sh -pl lake-service`（JDK 21）+ `bin/smoke.sh`；要打产物用 `bin/build.sh -pl lake-service -am` |
 | lake-ui 页面 | `npm --prefix lake-ui run build`；本地联调用 `npm --prefix lake-ui run dev`（5173，/api 代理 8088）或 `npm --prefix lake-ui run mock`（无后端时 4173） |
-| 新增/改名类或变量 | `mvn -B -ntp validate`（Checkstyle 命名门禁）+ `bin/test.sh -pl lake-service`（ArchUnit）；规则见 [docs/NAMING.md](docs/NAMING.md) |
+| 新增/改名类或变量 | `mvn -B -ntp validate`（Checkstyle 命名 + 格式门禁，含注解独占一行）+ `bin/test.sh -pl lake-service`（ArchUnit）；规则见 [docs/NAMING.md](docs/NAMING.md) / [docs/CODING_STANDARDS.md](docs/CODING_STANDARDS.md) |
 
 ## 7. 相关文档指针（已存在）
 

@@ -64,7 +64,8 @@ public class QueryController {
     public record QueryRequest(
             @Schema(description = "SQL 文本；只读白名单：select / with / show / describe / explain，必须单条语句",
                     example = "select * from lake.default.orders limit 10") String sql,
-            @Schema(description = "最多返回行数；不传用 lake.query.max-rows", example = "100") Integer maxRows) {
+            @Schema(description = "最多返回行数；不传用 lake.query.max-rows", example = "100")
+            Integer maxRows) {
     }
 
     @Operation(summary = "同步执行 SQL", description = "返回列定义、行、耗时与 truncated 标记。受并发与每分钟配额约束")
@@ -76,8 +77,10 @@ public class QueryController {
     })
     @PostMapping("/query")
     public Mono<QueryResult> query(@RequestBody QueryRequest request,
-                                   @Parameter(hidden = true) Principal principal,
-                                   @Parameter(hidden = true) ServerHttpRequest http) {
+                                   @Parameter(hidden = true)
+                                   Principal principal,
+                                   @Parameter(hidden = true)
+                                   ServerHttpRequest http) {
         // 配额只罩用户发起的查询：内部读运行历史走 QueryService，不占名额
         String actor = ClientIdentity.actor(principal);
         String ip = ClientIdentity.clientIp(http);
@@ -151,9 +154,12 @@ public class QueryController {
             """)
     @PostMapping(value = "/query/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     public Flux<ServerSentEvent<QueryEvent>> queryStream(@RequestBody QueryRequest request,
-                                                         @Parameter(hidden = true) Principal principal,
-                                                         @Parameter(hidden = true) ServerHttpRequest http,
-                                                         @Parameter(hidden = true) ServerWebExchange exchange) {
+                                                         @Parameter(hidden = true)
+                                                         Principal principal,
+                                                         @Parameter(hidden = true)
+                                                         ServerHttpRequest http,
+                                                         @Parameter(hidden = true)
+                                                         ServerWebExchange exchange) {
         String actor = ClientIdentity.actor(principal);
         String ip = ClientIdentity.clientIp(http);
         // 已经发出过事件后响应就提交了，只能降级成 error 事件；
@@ -209,9 +215,14 @@ public class QueryController {
     @Operation(summary = "表采样", description = "按 limit 采样一张表；敏感表按角色走脱敏视图，返回结构与 /api/query 相同")
     @GetMapping("/tables/{table}/sample")
     public Mono<QueryResult> sample(
-            @Parameter(description = "表名", example = "orders") @PathVariable String table,
-            @Parameter(description = "采样行数，默认 10") @RequestParam(defaultValue = "10") int limit,
-            @Parameter(hidden = true) Principal principal) {
+            @Parameter(description = "表名", example = "orders")
+            @PathVariable
+            String table,
+            @Parameter(description = "采样行数，默认 10")
+            @RequestParam(defaultValue = "10")
+            int limit,
+            @Parameter(hidden = true)
+            Principal principal) {
         String actor = ClientIdentity.actor(principal);
         MaskingCatalog.Access access = accessOf(principal);
         return queryService.sampleWithQuota(actor, table, limit, access)
