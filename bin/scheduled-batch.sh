@@ -13,6 +13,7 @@
 #   bin/scheduled-batch.sh --job maintain --date '{{ ds }}' --wait   # Airflow 传入逻辑日期
 #   bin/scheduled-batch.sh --job show --dry-run                      # 只打印将发出的请求，不联网
 #   bin/scheduled-batch.sh --job quality --wait                       # 每小时跑一次也每次真跑
+#   bin/scheduled-batch.sh --job readiness-scan --wait --timeout 900  # 每 6 小时刷落地库存（观测链路）
 #
 # 环境变量：LAKE_BASE_URL / LAKE_SCHED_USER / LAKE_SCHED_PASSWORD / LAKE_SCHED_POLL
 set -euo pipefail
@@ -35,7 +36,7 @@ usage() {
   cat <<'EOF'
 用法: bin/scheduled-batch.sh --job <job> [选项]
 
-  --job <job>          作业名（白名单：init / ingest / transform / maintain / show ...）
+  --job <job>          作业名（白名单：init / ingest / transform / maintain / quality / readiness / readiness-scan / show ...）
   --date <YYYY-MM-DD>  逻辑日期，用于生成幂等键；默认今天（UTC）
   --kind <daily|backfill>  运行类型，默认 daily；backfill 必须带 --date
   --wait               等到终态再退出（默认）

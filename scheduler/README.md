@@ -38,11 +38,12 @@ bin/scheduled-batch.sh --job show --dry-run     # 不联网，只看会生成什
 
 | 语义 | 作业 | 同日多次提交 |
 |---|---|---|
-| 只读 / 审计写入 / 幂等 DDL | `show`、`verify-sql`、`quality`、`readiness`、`init` | 每次都新增一条运行记录 |
+| 只读 / 审计写入 / 幂等 DDL | `show`、`verify-sql`、`quality`、`readiness`、`readiness-scan`、`init` | 每次都新增一条运行记录 |
 | 业务写入 | `ingest`、`transform`、`evolve`、`maintain`、`retention`、`all` | 返回原记录（同一天只跑一次） |
 
 所以给只读巡检配 cron 时，`Idempotency-Key` 不要写成固定的 `lake-<job>-<date>`——
-那样第二次会被当成重放。不传键即可。
+那样第二次会被当成重放。不传键即可。`readiness-scan` 一天跑 4 次，属于这一类：
+`bin/scheduled-batch.sh` 已按服务的 `repeatable` 语义自动不发键，手写 `curl` 时别自己加。
 
 **退出码**（可直接当调度任务状态）：
 
@@ -69,17 +70,18 @@ export LAKE_SCHED_PASSWORD=******
 
 ## Airflow
 
-1. 把 `scheduler/airflow/dag_lakehouse_daily.py`、`dag_lakehouse_backfill.py` 和 `dag_lakehouse_maintain.py`
-   复制到 `$AIRFLOW_HOME/dags/`（或把它挂进 Airflow 的 dags 卷）。
+1. 把 `scheduler/airflow/dag_lakehouse_daily.py`、`dag_lakehouse_backfill.py`、`dag_lakehouse_maintain.py`
+   和 `dag_lakehouse_inventory.py` 复制到 `$AIRFLOW_HOME/dags/`（或把它挂进 Airflow 的 dags 卷）。
 2. 在 worker 上设置 `LAKEHOUSE_HOME`（仓库根目录）以及上面的 `LAKE_*` 变量。
 3. 创建回填专用 pool：`airflow pools set lake_backfill 2 "回填专用池"`（资源闸门；数据层隔离由服务端的 `orders` 管道租约保证，不再依赖 pool 设为 1）。
-4. 三个 DAG：
+4. 四个 DAG：
 
 | DAG | 调度 | 任务链 | 说明 |
 |---|---|---|---|
 | `lakehouse_daily` | 每天 01:00 | `readiness(PythonSensor) → ingest → transform → quality → publish` | Sensor 未就绪时每轮重跑一次 `readiness` 刷新 `ops.data_readiness`，再继续等；`max_active_runs=1` |
 | `lakehouse_backfill` | 手动触发 | `readiness → ingest → transform → quality` | 独立 pool `lake_backfill`；与日常可并行提交，但同一管道由服务端租约串行（写作业的 QUEUED 会等待，不会双写） |
 | `lakehouse_maintain` | 每周日 04:00 | `maintain` | **单独跑**，不和写入作业抢资源 |
+| `lakehouse_inventory` | 每 6 小时（`0 */6 * * *`） | `readiness-scan` | 刷新页面 LANDING 矩阵的库存行（`ops.data_readiness` 的 `check_kind='INVENTORY'`）；**不在日更链上**：不写业务表、不抢管道租约，失败不该挡住 ingest/quality |
 
 `{{ ds }}` 是 Airflow 的数据间隔起始日期（例如 `2026-11-22`），正好作为 `--date`，
 所以同一天的 backfill/重试幂等。
@@ -117,7 +119,9 @@ cd "$LAKEHOUSE_HOME"
 ```
 
 3. 工作流 `lakehouse_daily`：`ingest → transform → quality` 串行；
-   工作流 `lakehouse_maintain`：单独一个 `maintain` 任务，定时错开每日链。
+   工作流 `lakehouse_maintain`：单独一个 `maintain` 任务，定时错开每日链；
+   工作流 `lakehouse_inventory`：单独一个 `readiness-scan` 任务，每 6 小时一次（与 Airflow 的
+   `lakehouse_inventory` 同义；**不要**并进每日链，库存是观测链路）。
 4. 任务超时设成略大于 `--timeout`（默认 1800s），失败重试策略同上。
 
 `run_lake_job.sh` 接收三个参数：`$1=作业名`，`$2=业务日期`，`$3=运行类型(daily/backfill)`；
@@ -131,9 +135,14 @@ cd "$LAKEHOUSE_HOME"
 0 2 * * * cd /opt/lakehouse && bin/scheduled-batch.sh --job transform --wait >> logs/scheduler.log 2>&1
 0 3 * * * cd /opt/lakehouse && bin/scheduled-batch.sh --job quality   --wait >> logs/scheduler.log 2>&1
 0 4 * * 0 cd /opt/lakehouse && bin/scheduled-batch.sh --job maintain  --wait >> logs/scheduler.log 2>&1
+0 */6 * * * cd /opt/lakehouse && bin/scheduled-batch.sh --job readiness-scan --wait --timeout 900 >> logs/scheduler.log 2>&1
 ```
+（文档 §5.2.1 给的是 `--no-wait` 版本：crontab 没有地方放退出码。这里重定向了日志、能看出结果，
+所以用 `--wait`；没有日志落地的环境就换 `--no-wait`，别让 cron 邮件成为唯一线索。）
 
 crontab 没有逻辑日期传参，幂等键按「执行当天」生成；若某天补跑历史数据，显式给 `--date`。
+`readiness-scan` 一天 4 次，派生出来的键会是同一个（`lake-readiness-scan-<today>`），但它属于
+「每次都新增一条运行记录」的巡检类，脚本实际不发键，不会被当成重放（见上面「一天能跑几次」）。
 
 ## 验证
 
@@ -141,6 +150,8 @@ crontab 没有逻辑日期传参，幂等键按「执行当天」生成；若某
 # 1. 不联网，确认幂等键
 bin/scheduled-batch.sh --job ingest --date 2026-11-22 --dry-run
 bin/scheduled-batch.sh --job ingest --date 2026-11-22 --kind backfill --dry-run
+# 1b. 库存扫描是 repeatable：dry-run 仍会打印派生键供核对，但 key_policy 说明实际不发
+bin/scheduled-batch.sh --job readiness-scan --dry-run
 # 2. 对已启动的 lake-service 真触发一次（服务要开批作业：local 模式）
 bin/scheduled-batch.sh --job show --date 2026-11-22 --wait --timeout 120
 # 3. 同一 (job,date,kind) 再跑一次：拿到的 runId 和上次相同，不会重复执行
