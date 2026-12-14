@@ -636,6 +636,28 @@ class PipelineCalendarServiceTest {
     }
 
     @Test
+    void dwdAndAdsCellsCarryTheirOwnWriteBasis() {
+        // 每一层的时间列都要自己带口径：有记账取首次完成，没有才退回 max(updated_at)。
+        // 同一个数字在两种口径下是两个承诺，页面不能只拿到「12-14 10:38」这种裸时刻。
+        FakeQueries withProgress = completeDayQueries();
+        withProgress.respond(8, result(List.of(
+                Arrays.asList(DAY, "DWD", "1700000000000"),
+                Arrays.asList(DAY, "ADS", "1700001000000"))));
+        DayView withFirstDone = service(withProgress, new LakeProperties(), NOW, 0, 0)
+                .calendar(DAY, DAY, "orders", null).days().getFirst();
+        assertEquals(1_700_000_000_000L, withFirstDone.cells().get(2).lastUpdatedMs());
+        assertEquals("FIRST_DONE", withFirstDone.cells().get(2).lastWriteBasis());
+        assertEquals(1_700_001_000_000L, withFirstDone.cells().get(3).lastUpdatedMs());
+        assertEquals("FIRST_DONE", withFirstDone.cells().get(3).lastWriteBasis());
+
+        DayView withoutProgress = service(completeDayQueries(), new LakeProperties(), NOW, 0, 0)
+                .calendar(DAY, DAY, "orders", null).days().getFirst();
+        assertEquals(arrivedMs(DATE) + 4 * 60 * 60 * 1000L, withoutProgress.cells().get(2).lastUpdatedMs());
+        assertEquals("LAST_WRITE", withoutProgress.cells().get(2).lastWriteBasis());
+        assertEquals("LAST_WRITE", withoutProgress.cells().get(3).lastWriteBasis());
+    }
+
+    @Test
     void concurrentSameKeySingleFlightRunsOnlyOneSetOfNineQueries() throws Exception {
         FakeQueries queryFake = emptyQueries();
         queryFake.delayMs = 50;

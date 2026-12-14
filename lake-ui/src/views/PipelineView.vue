@@ -447,11 +447,15 @@ function cellTooltip(row, cell) {
       break
     case 'DWD':
       lines.push(`silver 行数 ${fmtNum(cell.rows)}`)
-      lines.push(`最后写入 ${fmtMinute(cell.lastUpdatedMs)}`)
+      lines.push(
+        `${cell.lastWriteBasis === 'FIRST_DONE' ? '首次完成' : '最近写入'} ${fmtMinute(cell.lastUpdatedMs)}`
+      )
       break
     case 'ADS':
       lines.push(`gold 行数 ${fmtNum(cell.rows)} · 订单 ${fmtNum(cell.orderCnt)} · GMV ${fmtMoney(cell.gmv)}`)
-      lines.push(`最后写入 ${fmtMinute(cell.lastUpdatedMs)}`)
+      lines.push(
+        `${cell.lastWriteBasis === 'FIRST_DONE' ? '首次完成' : '最近写入'} ${fmtMinute(cell.lastUpdatedMs)}`
+      )
       break
     default:
       break
@@ -499,6 +503,29 @@ function cellSummary(cell) {
   }
 }
 
+/** 业务日 / `dt` 是 UTC 日标签，把时刻归到 UTC 日的零点，用来算「D+n」 */
+function utcDayStart(ms) {
+  const date = new Date(Number(ms))
+  return Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate())
+}
+
+/** 天级跨度：`2d 23h`；不看符号，正负由调用方决定措辞 */
+function fmtLag(ms) {
+  const minutes = Math.round(Math.abs(Number(ms)) / 60000)
+  const days = Math.floor(minutes / 1440)
+  const hours = Math.floor((minutes % 1440) / 60)
+  const mins = minutes % 60
+  if (days > 0) return `${days}d ${hours}h`
+  if (hours > 0) return `${hours}h ${mins}m`
+  return `${mins}m`
+}
+
+/**
+ * 时间列：每层只给一个「这一层的这一天是什么时候的事」，并且把口径写出来。
+ *
+ * 四个层的时刻天然不是一件事（到达 / 入湖 / 落库），同列横向比较没有意义；
+ * 但把口径写在数字前面，至少不会把「最近重写」读成「这天跑完」。
+ */
 function cellTime(cell) {
   if (!cell) return '—'
   if (cell.layer === 'LANDING') {
@@ -506,7 +533,34 @@ function cellTime(cell) {
     return `到达 ${fmtMinute(cell.arrivedMs)}${cell.arrivalBasis === 'FILE_MTIME' ? '（参考）' : ''}`
   }
   if (cell.layer === 'ODS') return cell.lastIngestMs ? `入湖 ${fmtMinute(cell.lastIngestMs)}` : '—'
-  return cell.lastUpdatedMs ? `写入 ${fmtMinute(cell.lastUpdatedMs)}` : '—'
+  if (cell.lastUpdatedMs === null || cell.lastUpdatedMs === undefined) return '—'
+  const label = cell.lastWriteBasis === 'FIRST_DONE' ? '首次完成' : '最近写入'
+  return `${label} ${fmtMinute(cell.lastUpdatedMs)}`
+}
+
+/**
+ * 时间列的第二行：把时刻换算到「相对到达」的位置。
+ *
+ * 这是这一列唯一能横向读的东西：`D+6` 说明上游迟到六天才投、`早于到达 2d23h`
+ * 说明这层的这一天来自更早一轮处理（不是本次投递的结果），`到达后 3d19h`
+ * 说明它被后来的重算写过。只写时刻的话，四个数放一起看只会让人以为链路倒挂了。
+ */
+function cellTimeNote(cell) {
+  const day = drawerDay.value
+  if (!cell || !day) return ''
+  const arrivedMs = day.landing?.arrivedMs ?? null
+  if (cell.layer === 'LANDING') {
+    if (arrivedMs == null) return ''
+    const lagDays = Math.round((utcDayStart(arrivedMs) - Date.parse(`${day.date}T00:00:00Z`)) / 86400000)
+    if (lagDays > 0) return `D+${lagDays} 才到`
+    if (lagDays === 0) return '业务日当天到达'
+    return `早于业务日 ${Math.abs(lagDays)}d`
+  }
+  const ms = cell.layer === 'ODS' ? cell.lastIngestMs : cell.lastUpdatedMs
+  if (arrivedMs == null || ms == null) return ''
+  const diff = Number(ms) - Number(arrivedMs)
+  if (diff >= 0) return `到达后 ${fmtLag(diff)}`
+  return `早于到达 ${fmtLag(diff)}（更早一轮处理）`
 }
 
 function runHref(runId) {
@@ -1615,10 +1669,20 @@ watch(
           <el-table-column label="关键数字" min-width="250">
             <template #default="{ row }"><span class="mono">{{ cellSummary(row) }}</span></template>
           </el-table-column>
-          <el-table-column label="时间" width="138">
-            <template #default="{ row }"><span class="faint">{{ cellTime(row) }}</span></template>
+          <el-table-column label="时间（口径 · 相对到达）" width="196">
+            <template #default="{ row }">
+              <div class="mono">{{ cellTime(row) }}</div>
+              <div class="faint note">{{ cellTimeNote(row) }}</div>
+            </template>
           </el-table-column>
         </el-table>
+
+        <div class="faint note time-legend">
+          四层的时刻不是同一件事：LANDING 是落地目录出现的时间，ODS 是 ingest 写进 bronze 的时间，
+          DWD/ADS 是这一天的数据被写进湖里的时间（有首次完成记账才显示「首次完成」，否则是「最近写入」，含后来的重算）。
+          第二行是相对「到达」的位置——「早于到达」说明这层的这一天来自更早一轮处理，不是本次投递的结果，
+          所以四个时刻放在一起看并不会「链路倒挂」。
+        </div>
 
         <div class="section-title">跨层对账</div>
         <div v-if="reconciliationItems().length" class="recon-grid">
@@ -2453,6 +2517,11 @@ watch(
 
 .recon-note {
   margin-top: 6px;
+}
+
+.time-legend {
+  margin-top: 8px;
+  line-height: 1.55;
 }
 
 .latency-line {

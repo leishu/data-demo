@@ -329,7 +329,9 @@ function mockPipelineDay(date, index, scanMs) {
     layer: 'DWD',
     status: noDwd ? (shape === 'missing' ? 'MISSING' : 'NO_DATA') : shape === 'partial' ? 'PARTIAL' : 'OK',
     rows: noDwd ? 0 : 1140 + index,
-    lastUpdatedMs: noDwd ? null : dwdDone
+    lastUpdatedMs: noDwd ? null : dwdDone,
+    // 夹具里首次完成 = 最后写入（同一轮），与 completion 的 basis 保持一致
+    lastWriteBasis: noDwd ? null : 'FIRST_DONE'
   }
 
   const ads = {
@@ -338,7 +340,8 @@ function mockPipelineDay(date, index, scanMs) {
     rows: noAds ? 0 : 42,
     orderCnt: noAds ? 0 : 1132 + index,
     gmv: noAds ? 0 : 128000.5 + index,
-    lastUpdatedMs: noAds ? null : adsDone
+    lastUpdatedMs: noAds ? null : adsDone,
+    lastWriteBasis: noAds ? null : 'FIRST_DONE'
   }
 
   const cells = [landing, ods, dwd, ads]

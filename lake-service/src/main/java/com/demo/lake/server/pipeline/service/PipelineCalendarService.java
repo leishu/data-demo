@@ -531,13 +531,17 @@ public class PipelineCalendarService {
             List<List<String>> dayDq = dqByDate.getOrDefault(date, List.of());
             List<List<String>> dayProgress = progressByDate.getOrDefault(date, List.of());
 
+            // 首次完成记账要先取：DWD/ADS 格的时间列要用它决定「首次完成」还是「最近写入」
+            Long dwdFirstDoneMs = firstDone(dayProgress, "DWD");
+            Long adsFirstDoneMs = firstDone(dayProgress, "ADS");
+
             CellView landingCell = landingCell(landing.available(), landingRow, staleCutoffMs);
             CellView odsCell = odsCell(odsSourceDt.available(), reconcile.available(), odsRow, reconcileRow,
                     landingCell.files() != null && landingCell.files() > 0);
             CellView dwdCell = dwdCell(reconcile.available(), silver.available(), reconcileRow, silverRow,
-                    date, utcToday, reconcileGraceDays);
+                    date, utcToday, reconcileGraceDays, dwdFirstDoneMs);
             CellView adsCell = adsCell(reconcile.available(), silver.available(), gold.available(),
-                    reconcileRow, silverRow, goldRow);
+                    reconcileRow, silverRow, goldRow, adsFirstDoneMs);
             List<CellView> cells = List.of(landingCell, odsCell, dwdCell, adsCell);
             if (future && landing.available() && odsSourceDt.available() && reconcile.available()
                     && silver.available() && gold.available() && landingRow == null && odsRow == null
@@ -554,8 +558,6 @@ public class PipelineCalendarService {
                     : null;
             RunSignalView run = runSignal(dayRuns);
             DqSignalView dqSignal = dqSignal(dayDq);
-            Long dwdFirstDoneMs = firstDone(dayProgress, "DWD");
-            Long adsFirstDoneMs = firstDone(dayProgress, "ADS");
             CompletionView completion = completion(dwdCell, adsCell, dwdFirstDoneMs, adsFirstDoneMs);
             LatencyView latency = latency(landingCell, dwdCell, adsCell, dwdFirstDoneMs, adsFirstDoneMs);
             boolean inventoryFresh = landingCell.checkedAt() != null
@@ -720,7 +722,7 @@ public class PipelineCalendarService {
                 text(row, 6),
                 checkedMs == null ? null : Instant.ofEpochMilli(checkedMs).toString(),
                 stale,
-                null, null, null, null, null, null, null, null, null, null);
+                null, null, null, null, null, null, null, null, null, null, null);
     }
 
     /**
@@ -769,7 +771,7 @@ public class PipelineCalendarService {
                 distinctOrders,
                 lastRunId,
                 lastIngestMs,
-                null, null, null, null);
+                null, null, null, null, null);
     }
 
     private static CellView dwdCell(
@@ -779,7 +781,8 @@ public class PipelineCalendarService {
             List<String> silverRow,
             LocalDate date,
             LocalDate today,
-            int reconcileGraceDays) {
+            int reconcileGraceDays,
+            Long firstDoneMs) {
         if (!reconcileAvailable || !silverAvailable) {
             return CellView.unknown(PipelineLayer.DWD);
         }
@@ -790,7 +793,13 @@ public class PipelineCalendarService {
         boolean lateMissingEscalated = lateMissing > 0
                 && lateMissingEscalated(date, today, reconcileGraceDays);
         PipelineStatus status = PipelineStatus.downstream(rows, bizRows > 0, staleMissing > 0 || lateMissingEscalated);
-        Long lastUpdatedMs = silverRow == null ? null : nullableLong(silverRow, 4);
+        Long lastWriteMs = silverRow == null ? null : nullableLong(silverRow, 4);
+        // 页面上这一列要回答「这天几点跑完」，不是「最后一次有人重写它是几点」：
+        // 有首次完成记账就用记账，没有才退回 max(updated_at) 并标明口径（§4.7）。
+        Long shownMs = firstDoneMs != null ? firstDoneMs : lastWriteMs;
+        String basis = firstDoneMs != null
+                ? CompletionView.FIRST_DONE
+                : (lastWriteMs == null ? null : CompletionView.LAST_WRITE);
         return new CellView(
                 PipelineLayer.DWD,
                 status,
@@ -799,7 +808,8 @@ public class PipelineCalendarService {
                 null, null, null, null, null, null,
                 rows,
                 null, null,
-                lastUpdatedMs);
+                shownMs,
+                basis);
     }
 
     private static CellView adsCell(
@@ -808,7 +818,8 @@ public class PipelineCalendarService {
             boolean goldAvailable,
             List<String> reconcileRow,
             List<String> silverRow,
-            List<String> goldRow) {
+            List<String> goldRow,
+            Long firstDoneMs) {
         if (!reconcileAvailable || !silverAvailable || !goldAvailable) {
             return CellView.unknown(PipelineLayer.ADS);
         }
@@ -818,7 +829,11 @@ public class PipelineCalendarService {
         boolean identity1Residual = reconciliation.goldOrderCntDelta() != 0;
         boolean identity2Residual = reconciliation.goldGmvDelta().abs().compareTo(GMV_TOLERANCE) > 0;
         PipelineStatus status = PipelineStatus.downstream(rows, silverRows > 0, identity1Residual || identity2Residual);
-        Long lastUpdatedMs = goldRow == null ? null : nullableLong(goldRow, 4);
+        Long lastWriteMs = goldRow == null ? null : nullableLong(goldRow, 4);
+        Long shownMs = firstDoneMs != null ? firstDoneMs : lastWriteMs;
+        String basis = firstDoneMs != null
+                ? CompletionView.FIRST_DONE
+                : (lastWriteMs == null ? null : CompletionView.LAST_WRITE);
         BigDecimal gmv = goldRow == null ? BigDecimal.ZERO : decimalValue(goldRow);
         long orderCnt = goldRow == null ? 0 : longValue(goldRow, 2);
         return new CellView(
@@ -830,7 +845,8 @@ public class PipelineCalendarService {
                 rows,
                 orderCnt,
                 gmv,
-                lastUpdatedMs);
+                shownMs,
+                basis);
     }
 
     private static ReconciliationView reconciliation(
