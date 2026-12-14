@@ -488,9 +488,14 @@ function buildPipelineCalendar(params, auth) {
   const total = Math.round((Date.parse(`${roundedTo}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / DAY_MS) + 1
   const scanMs = Date.now() - 10 * 60000
   const days = []
+  const todayMs = Date.parse(`${displayToday()}T00:00:00Z`)
   for (let i = 0; i < total; i += 1) {
     const date = shiftDate(from, i)
-    days.push(mockPipelineDay(date, total - 1 - i, scanMs))
+    // index 只由「这一天距今天几天」决定，不能按窗口位置算：
+    // 单日接口是 from=to=date（total=1），按位置算 index 永远是 0，
+    // 同一个日期在主表是 reingest、点进抽屉却变成 ok，两处状态对不上。
+    const ageDays = Math.round((todayMs - Date.parse(`${date}T00:00:00Z`)) / DAY_MS)
+    days.push(mockPipelineDay(date, ageDays, scanMs))
   }
   const count = (status) => days.filter((day) => day.overall === status).length
   const todayArrived = days.filter((day) => {
@@ -573,32 +578,32 @@ function buildPipelineDay(rawDate, source) {
               lastIngest: new Date(day.cells[1].lastIngestMs + 60000).toISOString()
             }
           ],
-    // 库存扫描是 append-only：mock 用「当前到达」+「昨天的同一批」造出复扫与重投各一条
-    landingScans:
-      day.cells[0].arrivedMs === null
-        ? []
-        : [
-            {
-              checkedMs: new Date(day.cells[0].arrivedMs).getTime() - 3600000,
-              arrivedMs: day.cells[0].arrivedMs,
-              files: day.cells[0].files,
-              bytes: day.cells[0].bytes,
-              ready: true,
-              reason: null,
-              runId: `scan-${date}`,
-              repeat: false
-            },
-            {
-              checkedMs: new Date(day.cells[0].arrivedMs).getTime() + 7200000,
-              arrivedMs: day.cells[0].arrivedMs,
-              files: day.cells[0].files,
-              bytes: day.cells[0].bytes,
-              ready: true,
-              reason: null,
-              runId: `scan-${date}-again`,
-              repeat: true
-            }
-          ],
+    // 库存扫描是 append-only：每次扫描一行，行身份是扫描而不是到达。
+    // 扫描时刻必须晚于到达时刻（先到才可能被扫到）；reingest 形状造出两批不同 arrived_ms，
+    // 与 cells[0].firstTimeMs / rounds 同源，否则抽屉里的「几次 / 几批」会和主表对不上。
+    landingScans: (() => {
+      const arrivedMs = day.cells[0].arrivedMs
+      if (arrivedMs === null || arrivedMs === undefined) return []
+      const firstArrivedMs = day.cells[0].firstTimeMs ?? arrivedMs
+      const scan = (checkedMs, atMs, runId, repeat) => ({
+        checkedMs,
+        arrivedMs: atMs,
+        files: day.cells[0].files,
+        bytes: day.cells[0].bytes,
+        ready: true,
+        reason: null,
+        runId,
+        repeat
+      })
+      const rows = []
+      if (firstArrivedMs !== arrivedMs) {
+        rows.push(scan(firstArrivedMs + 600000, firstArrivedMs, `run-${date}-04-20-3c9b51d7a204`, false))
+      }
+      rows.push(scan(arrivedMs + 600000, arrivedMs, `run-${date}-05-32-6f1c2a0b9d3e`, false))
+      // 同一批文件再扫一次：arrived_ms 没变，是复扫不是又到一批
+      rows.push(scan(arrivedMs + 7200000, arrivedMs, `run-${date}-13-12-8a4d7c11e05f`, true))
+      return rows
+    })(),
     layerWrites: [
       day.cells[2].firstTimeMs
         ? { layer: 'DWD', basis: 'FIRST_DONE', atMs: day.cells[2].firstTimeMs, runId }

@@ -18,7 +18,7 @@ public record PipelineDayView(
         List<PipelineBronzeBatchView> bronzeBatches,
         String nextAction,
         CompletionView completion,
-        /** LANDING 的每一次扫描（append-only，重投的证据） */
+        /** LANDING 的每一次库存扫描（append-only；行身份是扫描，`runId` 属扫描作业，不是到达事件） */
         List<PipelineLandingScanView> landingScans,
         /** DWD/ADS 的写入痕迹：首次完成 + 最近写入，覆盖写不留中间记录 */
         List<PipelineLayerWriteView> layerWrites) {

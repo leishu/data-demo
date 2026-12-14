@@ -976,6 +976,23 @@ function reconciliationItems() {
   ]
 }
 
+/**
+ * 落地扫描的统计口径。这里必须把「扫了几次」和「到了几批」分开说：
+ * 行是扫描动作，不是到达事件；同一批文件被扫 5 次就是 5 行，只有 arrived_ms 变了才是新到一批。
+ * 不同 arrived_ms 的个数只是「至少到了几批」——两次扫描之间发生的重投会被新 mtime 覆盖掉。
+ */
+function landingScanSummary() {
+  // 扫描行只在单日接口里（列表行不带），和下面那张表用同一份数据
+  const scans = detail.value?.landingScans || []
+  if (!scans.length) return ''
+  const repeats = scans.filter((scan) => scan.repeat).length
+  const distinct = new Set(scans.filter((scan) => scan.arrivedMs != null).map((scan) => scan.arrivedMs)).size
+  const parts = [`扫到 ${fmtNum(scans.length)} 次`]
+  if (repeats) parts.push(`其中同一批复扫 ${fmtNum(repeats)} 次`)
+  parts.push(`不同到达时刻 ${fmtNum(distinct)} 个 → 至少 ${fmtNum(distinct)} 批`)
+  return parts.join(' · ')
+}
+
 /** 单层读失败/被取消时排一次补查；已经在排就不叠加，避免连续失败时打成一串请求 */
 function scheduleIncompleteRetry(data) {
   const incomplete = (data?.warnings || []).some(
@@ -1806,7 +1823,8 @@ watch(
         </el-table>
         <div v-else class="faint note">该日没有按日的质量检查；全表口径（logical_date=NULL）不并入任何一天</div>
 
-        <div class="section-title">到达记录（LANDING · 每次扫描一行）</div>
+        <div class="section-title">落地扫描记录（LANDING · 每次库存扫描一行，一行不是「一次到达」）</div>
+        <div v-if="detail.landingScans?.length" class="faint note">{{ landingScanSummary() }}</div>
         <el-table v-if="detail.landingScans?.length" :data="detail.landingScans" size="small" style="width: 100%">
           <el-table-column label="扫描时刻" width="126">
             <template #default="{ row }"><span class="faint mono">{{ fmtMinute(row.checkedMs) }}</span></template>
@@ -1829,7 +1847,7 @@ watch(
               </el-tag>
             </template>
           </el-table-column>
-          <el-table-column label="扫描批次" min-width="190">
+          <el-table-column label="由哪次扫描记下" min-width="190">
             <template #default="{ row }">
               <a class="run-link mono" :href="runHref(row.runId)">{{ row.runId }}</a>
             </template>
@@ -1837,8 +1855,10 @@ watch(
         </el-table>
         <div v-else class="faint note">该日没有库存扫描记录（扫描没覆盖到这一天，不等于上游没投）</div>
         <div v-if="detail.landingScans?.length" class="faint note">
-          这是库存扫描的观测记录：同一批文件被反复扫到时标「同一批复扫」，真重投（文件 mtime 变了）才会多出一行；
-          扫描启用之前的投递不会出现在这里，那部分只能从下面的入湖记录追。
+          这是 readiness-scan 的 append-only 扫描日志：一行的身份是「某次扫描」，最后一列就是写下这行的扫描批次，
+          所以这一列必然是扫描作业的 run_id，与「谁把文件搬过来」无关。同一批文件被反复扫到标「同一批复扫」；
+          两次扫描之间发生的重投会被新 mtime 覆盖、在这里不留痕，扫描启用之前的投递也查不到——
+          「不同到达时刻 N 个」只是下限，不是到达次数的全量。
         </div>
 
         <div class="section-title">入湖记录（ODS · 每次 ingest 一批）</div>

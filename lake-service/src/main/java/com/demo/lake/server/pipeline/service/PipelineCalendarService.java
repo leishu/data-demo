@@ -261,6 +261,11 @@ public class PipelineCalendarService {
      *
      * <p>与 {@code LANDING_SQL} 只取 {@code rn=1} 相反，这张表要的就是全部行——
      * 重投在库存侧的唯一证据就是同一 {@code logical_date} 出现多个不同的 {@code arrived_ms}。</p>
+     *
+     * <p><b>行身份是扫描，不是到达</b>：{@code run_id} 是写下这一行的 readiness-scan 批次，
+     * {@code arrived_ms} 只是那次扫描读到的 {@code _SUCCESS}/parquet mtime。同一批文件被扫 N 次
+     * 就是 N 行；两次扫描之间的重投会被新 mtime 顶掉，表里没有中间态。所以页面上的
+     * 「不同 arrived_ms 个数」是到达次数的<b>下限</b>，任何调用方都不要把它当全量。</p>
      */
     private static final String LANDING_SCANS_SQL = """
             SELECT checked_ms, arrived_ms, file_count, bytes, ready, reason, run_id
