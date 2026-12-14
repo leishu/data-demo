@@ -156,6 +156,22 @@ public final class Migrations {
         return one(SqlResources.MIGRATE_BRONZE_ADD_COLUMNS, vars);
     }
 
+    /**
+     * V11：silver 增加 dt 身份分区（分区演进，纯元数据变更）。
+     *
+     * <p>不是列变更：重复执行会抛 {@code Cannot add redundant partition field}，
+     * 所以调用方必须先读 {@code SHOW CREATE TABLE} 用
+     * {@link TablePartitioning#hasField} 判断（InitJob 的 prepareSilverPartition）。</p>
+     */
+    public static String addSilverDtPartition(PlatformConfig platformConfig) {
+        return one(SqlResources.MIGRATE_SILVER_ADD_DT_PARTITION, vars(platformConfig));
+    }
+
+    /** V12：bronze 增加 source_dt 身份分区（同上，幂等性由调用方的分区 spec 判断保证）。 */
+    public static String addBronzeSourceDtPartition(PlatformConfig platformConfig) {
+        return one(SqlResources.MIGRATE_BRONZE_ADD_SOURCE_DT_PARTITION, vars(platformConfig));
+    }
+
     private static Map<String, String> vars(PlatformConfig platformConfig) {
         Map<String, String> vars = new LinkedHashMap<>(LakeTables.baseVars(platformConfig));
         vars.put("batch_runs_table",

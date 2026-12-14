@@ -60,6 +60,9 @@ public final class SqlResources {
             "sql/migrate/V9b__bronze_backfill_source_dt.sql";
     public static final String MIGRATE_DATA_READINESS_ADD_SCAN_COLUMNS =
             "sql/migrate/V10__ops_readiness_add_scan_columns.sql";
+    public static final String MIGRATE_SILVER_ADD_DT_PARTITION = "sql/migrate/V11__silver_add_dt_partition.sql";
+    public static final String MIGRATE_BRONZE_ADD_SOURCE_DT_PARTITION =
+            "sql/migrate/V12__bronze_add_source_dt_partition.sql";
     public static final String MIGRATE_COL_LOGICAL_DATE = "sql/migrate/_col_logical_date.sql";
     public static final String MIGRATE_COL_DQ_LOGICAL_DATE = "sql/migrate/_col_logical_date_dq.sql";
     public static final String MIGRATE_COL_READINESS_CHECK_KIND = "sql/migrate/_col_check_kind_readiness.sql";
@@ -95,6 +98,7 @@ public final class SqlResources {
             MIGRATE_BRONZE_ADD_RUN_ID, MIGRATE_BRONZE_ADD_COLUMNS,
             MIGRATE_BRONZE_ADD_SOURCE_DT, MIGRATE_BRONZE_BACKFILL_SOURCE_DT,
             MIGRATE_DATA_READINESS_ADD_SCAN_COLUMNS,
+            MIGRATE_SILVER_ADD_DT_PARTITION, MIGRATE_BRONZE_ADD_SOURCE_DT_PARTITION,
             MIGRATE_BATCH_RUNS_ADD_RUN_META, MIGRATE_BATCH_RUNS_ADD_FAILURE_CLASS,
             MIGRATE_BATCH_RUNS_ADD_RUN_SEQ, MIGRATE_DQ_RESULTS_ADD_LOGICAL_DATE,
             MIGRATE_COL_LOGICAL_DATE, MIGRATE_COL_DQ_LOGICAL_DATE,

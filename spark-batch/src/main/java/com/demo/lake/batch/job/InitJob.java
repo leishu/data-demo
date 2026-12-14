@@ -5,15 +5,18 @@ import com.demo.lake.common.cli.Args;
 import com.demo.lake.batch.LakeJob;
 import com.demo.lake.common.catalog.LakeTables;
 import com.demo.lake.common.catalog.Migrations;
+import com.demo.lake.common.catalog.TablePartitioning;
 import com.demo.lake.common.catalog.TableRef;
 import com.demo.lake.common.config.PlatformConfig;
 import com.demo.lake.common.sql.SqlScript;
+import org.apache.spark.sql.Row;
 import org.apache.spark.sql.SparkSession;
 
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.function.BiFunction;
+import java.util.function.Function;
 
 /** 建库建表：ODS / DWD / ADS 三层。幂等，可重复执行 */
 public class InitJob implements LakeJob {
@@ -41,6 +44,9 @@ public class InitJob implements LakeJob {
         prepareBatchRuns(spark, platformConfig);
         prepareDqResults(spark, platformConfig);
         prepareReadiness(spark, platformConfig);
+        // 分区演进同理：老表的分区 spec 不会因为 DDL 改了而跟着变
+        prepareSilverPartition(spark, platformConfig);
+        prepareBronzePartition(spark, platformConfig);
 
         System.out.println("[init] 当前库表：");
         spark.sql(String.format(SHOW_TABLES, platformConfig.catalogName(), platformConfig.database())).show(false);
@@ -142,6 +148,83 @@ public class InitJob implements LakeJob {
             }
         }
         applyColumns(spark, platformConfig, renderMigration, table, missing);
+    }
+
+    /** P2：silver 补 dt 身份分区，让「按业务日」的聚合（管道日历）能裁剪。 */
+    private void prepareSilverPartition(
+            SparkSession spark,
+            PlatformConfig platformConfig) {
+        applyPartitionField(spark, platformConfig,
+                TableRef.of(platformConfig, LakeTables.SILVER_ORDERS), "dt",
+                Migrations::addSilverDtPartition);
+    }
+
+    /** P2：bronze 补 source_dt 身份分区，让按投递日的入湖账能裁剪。 */
+    private void prepareBronzePartition(
+            SparkSession spark,
+            PlatformConfig platformConfig) {
+        applyPartitionField(spark, platformConfig,
+                TableRef.of(platformConfig, LakeTables.BRONZE_ORDERS), "source_dt",
+                Migrations::addBronzeSourceDtPartition);
+    }
+
+    /**
+     * 分区演进：spec 里还没有 {@code field} 时执行 ADD PARTITION FIELD。
+     *
+     * <p>两个前提都在这里：</p>
+     * <ol>
+     *   <li>「有没有这个字段」只能从 {@code SHOW CREATE TABLE} 读——V2 表没有 spec 查询接口，
+     *       而 {@code ADD PARTITION FIELD} 不是幂等的（重复执行抛
+     *       {@code Cannot add redundant partition field}），见 {@link TablePartitioning}。</li>
+     *   <li>并发执行（两个 init 同时跑）仍可能撞上，所以失败后重读一次元数据：
+     *       字段已经在就视为成功，不让一次正常的重复执行把 init 判失败。</li>
+     * </ol>
+     *
+     * <p>新旧 spec 并存：老数据文件保持老 layout，读结果不变，只是它们不参与新字段的裁剪——
+     * 由 maintain 的文件重写逐步收敛，不需要重写整表。</p>
+     */
+    private void applyPartitionField(
+            SparkSession spark,
+            PlatformConfig platformConfig,
+            TableRef table,
+            String field,
+            Function<PlatformConfig, String> migration) {
+        if (!spark.catalog().tableExists(table.fqn())) {
+            return; // 表还没建：上面的 CREATE TABLE 已按最新 DDL 带上分区字段
+        }
+        if (TablePartitioning.hasField(showCreateTable(spark, table), field)) {
+            return;
+        }
+        // 分区字段必须建在一个已存在的列上：Iceberg 的 ADD PARTITION FIELD 找不到源列会直接抛错。
+        // 老仓库的 bronze 可能还没跑过 ingest（source_dt 是 IngestJob 补的列，见 V9/V9b），
+        // 这时跳过而不是让 init 失败——列补上之后的下一次 init 会再演进一次。
+        if (!Arrays.asList(spark.table(table.fqn()).columns()).contains(field)) {
+            System.out.println("[init] " + table.fqn() + " 还没有 " + field
+                    + " 列，跳过分区演进（补列复跑一次 init 即可）");
+            return;
+        }
+        System.out.println("[init] " + table.fqn() + " 缺少 " + field
+                + " 分区字段，ADD PARTITION FIELD（分区演进，仅元数据变更）");
+        try {
+            spark.sql(migration.apply(platformConfig));
+        } catch (RuntimeException e) {
+            spark.catalog().refreshTable(table.fqn());
+            if (TablePartitioning.hasField(showCreateTable(spark, table), field)) {
+                System.out.println("[init] " + table.fqn() + " 已被另一实例补上 " + field + " 分区，跳过");
+                return;
+            }
+            throw e;
+        }
+        spark.catalog().refreshTable(table.fqn());
+    }
+
+    /** {@code SHOW CREATE TABLE} 的多行结果拼成一段文本（分区子句解析只在 TablePartitioning 里做）。 */
+    private static String showCreateTable(SparkSession spark, TableRef table) {
+        StringBuilder ddl = new StringBuilder();
+        for (Row row : spark.sql("SHOW CREATE TABLE " + table.fqn()).collectAsList()) {
+            ddl.append(row.getString(0)).append('\n');
+        }
+        return ddl.toString();
     }
 
     /** 列定义已就绪时执行 ADD COLUMNS；列定义可以来自列名注册表，也可以由调用方按表给出。 */

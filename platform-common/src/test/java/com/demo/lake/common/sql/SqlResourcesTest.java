@@ -4,6 +4,7 @@ import com.demo.lake.common.catalog.IngestSql;
 import com.demo.lake.common.catalog.LakeTables;
 import com.demo.lake.common.catalog.LakeViews;
 import com.demo.lake.common.catalog.Migrations;
+import com.demo.lake.common.catalog.TablePartitioning;
 import com.demo.lake.common.catalog.TableRef;
 import com.demo.lake.common.governance.MaskingCatalog;
 import com.demo.lake.common.catalog.TransformSql;
@@ -270,5 +271,36 @@ class SqlResourcesTest {
     void identifierQuotingEscapesBackticks() {
         assertEquals("`channel`", SqlTemplate.quoteIdentifier("channel"));
         assertEquals("`a``b`", SqlTemplate.quoteIdentifier("a`b"));
+    }
+
+    /**
+     * P2 分区演进：基表 DDL 与 V11/V12 必须成对落地。
+     *
+     * <p>只有 DDL 时老库永不补齐分区（新库看起来正常）；只有迁移时新库第一步就没分区
+     * （老库反而正常）。两种部署各自只坏一边，正是这种「只在第一次部署才炸」的问题。
+     * 另外两条分区字段都不能退化成一条：{@code days(event_time)} 服务事件时间窗口的裁剪
+     * （质量检查、bronze -> silver 的 MERGE），{@code source_dt} / {@code dt} 服务按日期聚合的裁剪
+     * （入湖账、管道日历）。删掉任一条，就有一类查询退化为全表扫描。</p>
+     */
+    @Test
+    void partitionEvolutionDeclaredInDdlAndMigrations() {
+        PlatformConfig platformConfig = platformConfig();
+        List<String> ddl = LakeTables.all(platformConfig);
+        String bronze = ddl.stream().filter(s -> s.contains(LakeTables.BRONZE_ORDERS)).findFirst().orElseThrow();
+        String silver = ddl.stream().filter(s -> s.contains(LakeTables.SILVER_ORDERS)).findFirst().orElseThrow();
+        assertTrue(TablePartitioning.hasField(bronze, "source_dt"), bronze);
+        assertTrue(TablePartitioning.hasField(bronze, "days(event_time)"), bronze);
+        assertTrue(TablePartitioning.hasField(silver, "dt"), silver);
+        assertTrue(TablePartitioning.hasField(silver, "days(event_time)"), silver);
+
+        String silverMigration = Migrations.addSilverDtPartition(platformConfig);
+        assertEquals("ALTER TABLE " + TableRef.of(platformConfig, LakeTables.SILVER_ORDERS).fqn()
+                + " ADD PARTITION FIELD dt", silverMigration);
+        String bronzeMigration = Migrations.addBronzeSourceDtPartition(platformConfig);
+        assertEquals("ALTER TABLE " + TableRef.of(platformConfig, LakeTables.BRONZE_ORDERS).fqn()
+                + " ADD PARTITION FIELD source_dt", bronzeMigration);
+        // 迁移语句不是列变更：ADDPARTITION FIELD 重复执行会抛 redundant partition field，
+        // 所以幂等性由 InitJob 读 SHOW CREATE TABLE 判断，不能说「ADD COLUMNS 那样幂等」
+        assertFalse(silverMigration.contains("ADD COLUMNS"), silverMigration);
     }
 }
