@@ -531,7 +531,8 @@ function cellTime(cell) {
   if (cell.layer === 'LANDING') {
     if (cell.arrivedMs === null || cell.arrivedMs === undefined) return '未见文件'
     // 次数是这一列真正要回答的事：同一天被重投过几批，比"最后一次是什么时候"重要
-    return cell.rounds > 1 ? `到达 ×${cell.rounds} 次` : '到达'
+    // 单位用「批」不用「次」：这里的数按 arrived_ms 去重，同一批被扫多次只算一批
+    return cell.rounds > 1 ? `到达 ×${cell.rounds} 批` : '到达'
   }
   if (cell.layer === 'ODS') {
     if (cell.lastIngestMs === null || cell.lastIngestMs === undefined) return '未入湖'
@@ -977,21 +978,49 @@ function reconciliationItems() {
 }
 
 /**
- * 落地扫描的统计口径。这里必须把「扫了几次」和「到了几批」分开说：
- * 行是扫描动作，不是到达事件；同一批文件被扫 5 次就是 5 行，只有 arrived_ms 变了才是新到一批。
- * 不同 arrived_ms 的个数只是「至少到了几批」——两次扫描之间发生的重投会被新 mtime 覆盖掉。
+ * 抽屉里的「到达批次」：一批 = 落地区里同一个文件 mtime 的那批文件。
+ *
+ * 库存表是一行一次扫描，直接铺出来只会让人数错批数（同一批被扫 5 次就有 5 行）。
+ * 这里按 arrived_ms 聚批：到达时刻是真实的文件时间（`_SUCCESS` 或最新 parquet 的 mtime），
+ * 「被扫到几次」只是观测次数，退成一列说明，不再占行。
+ *
+ * 上限仍然存在：两次扫描之间发生的重投会把旧 mtime 顶掉，这里只能给「至少几批」。
  */
-function landingScanSummary() {
-  // 扫描行只在单日接口里（列表行不带），和下面那张表用同一份数据
+const landingBatches = computed(() => {
   const scans = detail.value?.landingScans || []
-  if (!scans.length) return ''
-  const repeats = scans.filter((scan) => scan.repeat).length
-  const distinct = new Set(scans.filter((scan) => scan.arrivedMs != null).map((scan) => scan.arrivedMs)).size
-  const parts = [`扫到 ${fmtNum(scans.length)} 次`]
-  if (repeats) parts.push(`其中同一批复扫 ${fmtNum(repeats)} 次`)
-  parts.push(`不同到达时刻 ${fmtNum(distinct)} 个 → 至少 ${fmtNum(distinct)} 批`)
-  return parts.join(' · ')
-}
+  const batches = new Map()
+  for (const scan of scans) {
+    if (scan.arrivedMs === null || scan.arrivedMs === undefined) continue
+    const checkedMs = Number(scan.checkedMs ?? 0)
+    const seen = batches.get(scan.arrivedMs)
+    if (!seen) {
+      batches.set(scan.arrivedMs, {
+        arrivedMs: scan.arrivedMs,
+        files: scan.files,
+        bytes: scan.bytes,
+        ready: scan.ready,
+        scans: 1,
+        firstCheckedMs: checkedMs,
+        lastCheckedMs: checkedMs
+      })
+      continue
+    }
+    seen.scans += 1
+    seen.firstCheckedMs = Math.min(seen.firstCheckedMs, checkedMs)
+    seen.lastCheckedMs = Math.max(seen.lastCheckedMs, checkedMs)
+  }
+  return [...batches.values()].sort((a, b) => Number(a.arrivedMs) - Number(b.arrivedMs))
+})
+
+const landingBatchSummary = computed(() => {
+  const batches = landingBatches.value
+  if (!batches.length) return ''
+  const scanCount = (detail.value?.landingScans || []).length
+  const first = batches[0].arrivedMs
+  const last = batches[batches.length - 1].arrivedMs
+  const span = batches.length === 1 ? fmtMinute(first) : `${fmtMinute(first)} → ${fmtMinute(last)}`
+  return `共 ${fmtNum(batches.length)} 批到达 · ${span} · 由 ${fmtNum(scanCount)} 次扫描观测到`
+})
 
 /** 单层读失败/被取消时排一次补查；已经在排就不叠加，避免连续失败时打成一串请求 */
 function scheduleIncompleteRetry(data) {
@@ -1823,17 +1852,11 @@ watch(
         </el-table>
         <div v-else class="faint note">该日没有按日的质量检查；全表口径（logical_date=NULL）不并入任何一天</div>
 
-        <div class="section-title">落地扫描记录（LANDING · 每次库存扫描一行，一行不是「一次到达」）</div>
-        <div v-if="detail.landingScans?.length" class="faint note">{{ landingScanSummary() }}</div>
-        <el-table v-if="detail.landingScans?.length" :data="detail.landingScans" size="small" style="width: 100%">
-          <el-table-column label="扫描时刻" width="126">
-            <template #default="{ row }"><span class="faint mono">{{ fmtMinute(row.checkedMs) }}</span></template>
-          </el-table-column>
-          <el-table-column label="到达时刻" width="150">
-            <template #default="{ row }">
-              <span class="mono">{{ fmtMinute(row.arrivedMs) }}</span>
-              <el-tag v-if="row.repeat" size="small" type="info" effect="plain" class="inline-tag">同一批复扫</el-tag>
-            </template>
+        <div class="section-title">到达批次（LANDING · 一批一行，时刻是落地区文件的真实 mtime）</div>
+        <div v-if="landingBatches.length" class="faint note">{{ landingBatchSummary }}</div>
+        <el-table v-if="landingBatches.length" :data="landingBatches" size="small" style="width: 100%">
+          <el-table-column label="到达时刻（文件 mtime）" width="180">
+            <template #default="{ row }"><span class="mono">{{ fmtMinute(row.arrivedMs) }}</span></template>
           </el-table-column>
           <el-table-column label="文件 / 字节" min-width="150">
             <template #default="{ row }">
@@ -1847,18 +1870,18 @@ watch(
               </el-tag>
             </template>
           </el-table-column>
-          <el-table-column label="由哪次扫描记下" min-width="190">
+          <el-table-column label="被扫到" min-width="210">
             <template #default="{ row }">
-              <a class="run-link mono" :href="runHref(row.runId)">{{ row.runId }}</a>
+              <div class="mono">{{ fmtNum(row.scans) }} 次扫描</div>
+              <div class="faint note mono">首 {{ fmtMinute(row.firstCheckedMs) }} · 近 {{ fmtMinute(row.lastCheckedMs) }}</div>
             </template>
           </el-table-column>
         </el-table>
-        <div v-else class="faint note">该日没有库存扫描记录（扫描没覆盖到这一天，不等于上游没投）</div>
-        <div v-if="detail.landingScans?.length" class="faint note">
-          这是 readiness-scan 的 append-only 扫描日志：一行的身份是「某次扫描」，最后一列就是写下这行的扫描批次，
-          所以这一列必然是扫描作业的 run_id，与「谁把文件搬过来」无关。同一批文件被反复扫到标「同一批复扫」；
-          两次扫描之间发生的重投会被新 mtime 覆盖、在这里不留痕，扫描启用之前的投递也查不到——
-          「不同到达时刻 N 个」只是下限，不是到达次数的全量。
+        <div v-else class="faint note">该日没有落地记录（扫描没覆盖到这一天，不等于上游没投）</div>
+        <div v-if="landingBatches.length" class="faint note">
+          到达时刻直接取自落地区：有 `_SUCCESS` 用它，没有就用最新 parquet 的 mtime，所以它比扫描时刻早、也不会因为被反复扫到而变化。
+          「被扫到 N 次」是库存扫描的观测次数，不是又到了几批；两次扫描之间的重投会被新 mtime 覆盖，
+          因此这张表给的是「至少几批」。扫描启用之前的投递追不到，只能从下面的入湖记录看。
         </div>
 
         <div class="section-title">入湖记录（ODS · 每次 ingest 一批）</div>
