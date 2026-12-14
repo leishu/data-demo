@@ -13,7 +13,10 @@ data/fixtures/orders/
 ```
 
 - `dt`：上游约定的逻辑落地日（UTC 自然日）；入湖按 `event_time` 重新分区，两者故意不绑定。
-- 格式：Parquet + snappy；不写 `_SUCCESS` 等标记文件，不写隐藏分区元数据到文件里。
+- 格式：Parquet + snappy，`dt=` 目录整目录覆盖写（`df.write().mode("overwrite").parquet(...)`）。
+- 写得干净不代表只有数据文件：Spark 提交时会写 `_SUCCESS`，本地文件系统还会生成 `.<part 文件名>.crc` 校验文件。
+  两者都不是数据，入湖只认 `part-*.parquet`；做目录比对 / 统计文件数时要排除它们。
+- 分区值只体现在 `dt=` 目录名上，不写进文件内容（不做隐藏分区列）。
 - 生成：`bin/dev-batch.sh --job fixture-source --conf conf/platform.fixture.properties --days 7 --orders-per-day 2000`。
 - 重投：同一天、同一 `--orders-per-day` 生成结果稳定（业务日期作随机种子），可用于「重投两次 silver 行数一致」验收。
 
