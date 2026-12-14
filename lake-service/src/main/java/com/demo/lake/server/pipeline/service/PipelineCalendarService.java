@@ -28,6 +28,8 @@ import com.demo.lake.server.pipeline.model.PipelineCalendarView.WarningView;
 import com.demo.lake.server.pipeline.model.PipelineDayView;
 import com.demo.lake.server.pipeline.model.PipelineDayView.PipelineBronzeBatchView;
 import com.demo.lake.server.pipeline.model.PipelineDayView.PipelineDqCheckView;
+import com.demo.lake.server.pipeline.model.PipelineDayView.PipelineLandingScanView;
+import com.demo.lake.server.pipeline.model.PipelineDayView.PipelineLayerWriteView;
 import com.demo.lake.server.pipeline.model.PipelineDayView.PipelineRunView;
 import com.demo.lake.server.pipeline.model.PipelineLayer;
 import com.demo.lake.server.pipeline.model.PipelineQueryKind;
@@ -247,10 +249,24 @@ public class PipelineCalendarService {
      * （永远补不回来），或该层那一轮根本没写过；调用方退回「最近写入」并如实标注（§4.7 / §7.2）。
      */
     private static final String PROGRESS_SQL = """
-            SELECT logical_date, layer, first_done_ms
+            SELECT logical_date, layer, first_done_ms, first_run_id
             FROM %s
             WHERE logical_date BETWEEN ? AND ?
             ORDER BY logical_date
+            """;
+
+    /**
+     * 单日的全部库存扫描行。{@code ops.data_readiness} 是 append-only：每次扫描一行，
+     * 所以这里就是「这批数据被看到过几次、每次看到多少文件」的原始记录。
+     *
+     * <p>与 {@code LANDING_SQL} 只取 {@code rn=1} 相反，这张表要的就是全部行——
+     * 重投在库存侧的唯一证据就是同一 {@code logical_date} 出现多个不同的 {@code arrived_ms}。</p>
+     */
+    private static final String LANDING_SCANS_SQL = """
+            SELECT checked_ms, arrived_ms, file_count, bytes, ready, reason, run_id
+            FROM %s
+            WHERE source = ? AND check_kind = 'INVENTORY' AND logical_date = ?
+            ORDER BY checked_ms, run_id
             """;
 
     private static final String BRONZE_BATCHES_SQL = """
@@ -363,6 +379,9 @@ public class PipelineCalendarService {
         List<PipelineBronzeBatchView> batches = bronzeBatches.rows().stream()
                 .map(PipelineCalendarService::toBronzeBatchView)
                 .toList();
+        List<PipelineLandingScanView> landingScans = toLandingScans(queryLandingScans(date, source).rows());
+        List<PipelineLayerWriteView> layerWrites =
+                toLayerWrites(day, queryProgress(date).rows());
         return new PipelineDayView(
                 date,
                 source,
@@ -372,7 +391,9 @@ public class PipelineCalendarService {
                 dq,
                 batches,
                 nextAction(date, day),
-                day.completion());
+                day.completion(),
+                landingScans,
+                layerWrites);
     }
 
     private PipelineCalendarView cached(CacheKey key) {
@@ -1252,6 +1273,83 @@ public class PipelineCalendarService {
                 new ArrayList<>());
     }
 
+    private QueryOutcome queryLandingScans(
+            LocalDate date,
+            String source) {
+        return query(
+                PipelineQueryKind.LANDING,
+                String.format(LANDING_SCANS_SQL, opsTable(LakeTables.DATA_READINESS)),
+                List.of(source, Date.valueOf(date)),
+                new ArrayList<>());
+    }
+
+    private QueryOutcome queryProgress(LocalDate date) {
+        return query(
+                PipelineQueryKind.PROGRESS,
+                String.format(PROGRESS_SQL, opsTable(LakeTables.LAYER_PROGRESS)),
+                List.of(Date.valueOf(date), Date.valueOf(date)),
+                new ArrayList<>());
+    }
+
+    /**
+     * 库存扫描行 → 视图。{@code repeat=true} 表示这一行与前面某行是同一批文件（{@code arrived_ms} 相同），
+     * 只是又扫了一遍——前端据此把「复扫」与「真重投」区分开，否则一天扫十次会被读成到了十批。
+     */
+    private static List<PipelineLandingScanView> toLandingScans(List<List<String>> rows) {
+        List<PipelineLandingScanView> scans = new ArrayList<>(rows.size());
+        java.util.Set<Long> seen = new java.util.HashSet<>();
+        for (List<String> row : rows) {
+            Long arrivedMs = nullableLong(row, 1);
+            boolean repeat = arrivedMs != null && !seen.add(arrivedMs);
+            scans.add(new PipelineLandingScanView(
+                    nullableLong(row, 0),
+                    arrivedMs,
+                    nullableLong(row, 2),
+                    nullableLong(row, 3),
+                    booleanValueAt(row, 4),
+                    text(row, 5),
+                    text(row, 6),
+                    repeat));
+        }
+        return scans;
+    }
+
+    /**
+     * DWD/ADS 的写入痕迹：只可能有两类——首次完成记账与 {@code max(updated_at)}。
+     * 覆盖写不留中间记录，这里如实只列这两条，不拿作业运行记录冒充「这一天的处理次数」。
+     */
+    private static List<PipelineLayerWriteView> toLayerWrites(
+            DayView day,
+            List<List<String>> progressRows) {
+        java.util.Map<String, String> firstRunIds = new java.util.HashMap<>();
+        for (List<String> row : progressRows) {
+            String layer = text(row, 1);
+            if (layer != null) {
+                firstRunIds.putIfAbsent(layer, text(row, 3));
+            }
+        }
+        List<PipelineLayerWriteView> writes = new ArrayList<>();
+        for (CellView cell : day.cells()) {
+            if (cell.layer() != PipelineLayer.DWD && cell.layer() != PipelineLayer.ADS) {
+                continue;
+            }
+            Long first = cell.firstTimeMs();
+            Long last = cell.lastTimeMs();
+            if (first != null) {
+                writes.add(new PipelineLayerWriteView(
+                        cell.layer().name(), CompletionView.FIRST_DONE, first, firstRunIds.get(cell.layer().name())));
+            }
+            if (last != null && (first == null || !last.equals(first))) {
+                writes.add(new PipelineLayerWriteView(
+                        cell.layer().name(), CompletionView.LAST_WRITE, last, null));
+            }
+        }
+        writes.sort(java.util.Comparator
+                .comparing(PipelineLayerWriteView::atMs)
+                .thenComparing(PipelineLayerWriteView::layer));
+        return writes;
+    }
+
     private static PipelineRunView toRunView(List<String> row) {
         return new PipelineRunView(
                 text(row, 1),
@@ -1543,7 +1641,18 @@ public class PipelineCalendarService {
     }
 
     private static boolean booleanValue(List<String> row) {
-        String value = text(row, 1);
+        Boolean value = booleanValueAt(row, 1);
+        return Boolean.TRUE.equals(value);
+    }
+
+    /** 三态布尔：null = 这一列没读到（不把「没读到」当成 false）。 */
+    private static Boolean booleanValueAt(
+            List<String> row,
+            int index) {
+        String value = text(row, index);
+        if (value == null || value.isBlank()) {
+            return null;
+        }
         return "true".equalsIgnoreCase(value) || "1".equals(value);
     }
 

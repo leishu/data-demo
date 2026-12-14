@@ -558,6 +558,19 @@ class PipelineCalendarServiceTest {
                 "duplicate", String.valueOf(firstIngestMs + 1000)))));
         queryFake.respond(11, result(List.of(Arrays.asList("run-1", "1200",
                 String.valueOf(firstIngestMs), String.valueOf(firstIngestMs + 500)))));
+        // 第 12 条：库存扫描全部行（同一批被扫两次 → 第二条 repeat）
+        queryFake.respond(12, result(List.of(
+                Arrays.asList(String.valueOf(firstIngestMs - 3_600_000L),
+                        String.valueOf(firstIngestMs - 3 * 24 * 60 * 60 * 1000L),
+                        "96", "73400320", "true", null, "scan-1"),
+                Arrays.asList(String.valueOf(firstIngestMs - 1_800_000L),
+                        String.valueOf(firstIngestMs - 3 * 24 * 60 * 60 * 1000L),
+                        "96", "73400320", "true", null, "scan-2"),
+                Arrays.asList(String.valueOf(firstIngestMs - 600_000L),
+                        String.valueOf(firstIngestMs), "96", "73400320", "true", null, "scan-3"))));
+        // 第 13 条：首次完成记账（带 run_id）
+        queryFake.respond(13, result(List.of(Arrays.asList(DAY, "DWD", String.valueOf(firstIngestMs + 3000),
+                "run-1"))));
         PipelineCalendarService service = service(queryFake, new LakeProperties(), NOW, 0, 0);
 
         PipelineDayView view = service.day(DAY, "orders");
@@ -586,8 +599,42 @@ class PipelineCalendarServiceTest {
         assertEquals(1200L, batch.rows());
         assertEquals(Instant.ofEpochMilli(firstIngestMs).toString(), batch.firstIngest());
         assertEquals(Instant.ofEpochMilli(firstIngestMs + 500).toString(), batch.lastIngest());
+
+        // 到达记录：三次扫描、两批不同文件 → 第三次是真重投，前两次是同一批复扫
+        assertEquals(3, view.landingScans().size());
+        assertFalse(view.landingScans().get(0).repeat());
+        assertTrue(view.landingScans().get(1).repeat(), "arrived_ms 相同的第二次扫描是复扫，不是又到一批");
+        assertFalse(view.landingScans().get(2).repeat(), "arrived_ms 变了才是真重投");
+        assertEquals("scan-3", view.landingScans().get(2).runId());
+
+        // 写入记录：这一天没有首次完成记账，DWD / ADS 各只有 max(updated_at) 一条，且不能编一个 run
+        assertEquals(2, view.layerWrites().size());
+        PipelineDayView.PipelineLayerWriteView dwdWrite = view.layerWrites().getFirst();
+        assertEquals("DWD", dwdWrite.layer());
+        assertEquals("LAST_WRITE", dwdWrite.basis());
+        assertNull(dwdWrite.runId(), "覆盖写不记 run，不能拿最近写入编一个");
+        assertEquals(arrivedMs(DATE) + 4 * 60 * 60 * 1000L, dwdWrite.atMs());
+        assertEquals("ADS", view.layerWrites().get(1).layer());
         assertNotNull(view.nextAction());
         assertFalse(view.nextAction().contains("POST /api/batch"), view.nextAction());
+    }
+
+    @Test
+    void singleDayListsFirstDoneWithItsRunId() {
+        FakeQueries queryFake = completeDayQueries();
+        long doneMs = arrivedMs(DATE) + 4 * 60 * 60 * 1000;
+        // 与 silver 的 max(updated_at) 同一时刻：首次与最近重合，不应重复列两条
+        queryFake.respond(8, result(List.of(Arrays.asList(DAY, "DWD", String.valueOf(doneMs), "run-dwd-first"))));
+        queryFake.respond(13, result(List.of(Arrays.asList(DAY, "DWD", String.valueOf(doneMs), "run-dwd-first"))));
+
+        PipelineDayView view = service(queryFake, new LakeProperties(), NOW, 0, 0).day(DAY, "orders");
+
+        assertEquals(2, view.layerWrites().size(), "DWD 一条首次完成，ADS 一条最近写入");
+        PipelineDayView.PipelineLayerWriteView write = view.layerWrites().getFirst();
+        assertEquals("DWD", write.layer());
+        assertEquals("FIRST_DONE", write.basis());
+        assertEquals(doneMs, write.atMs());
+        assertEquals("run-dwd-first", write.runId(), "首次完成要能点回那次运行");
     }
 
     @Test

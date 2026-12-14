@@ -17,7 +17,11 @@ public record PipelineDayView(
         List<PipelineDqCheckView> dq,
         List<PipelineBronzeBatchView> bronzeBatches,
         String nextAction,
-        CompletionView completion) {
+        CompletionView completion,
+        /** LANDING 的每一次扫描（append-only，重投的证据） */
+        List<PipelineLandingScanView> landingScans,
+        /** DWD/ADS 的写入痕迹：首次完成 + 最近写入，覆盖写不留中间记录 */
+        List<PipelineLayerWriteView> layerWrites) {
 
     /** 单日运行明细；durationMs 只在这里出现，不能按 logical_date 冒充某层完成耗时。 */
     public record PipelineRunView(
@@ -49,5 +53,34 @@ public record PipelineDayView(
             long rows,
             String firstIngest,
             String lastIngest) {
+    }
+
+    /**
+     * 一次库存扫描观测。
+     *
+     * @param repeat 与前面某行是同一批文件（{@code arrived_ms} 相同），只是又扫了一遍；
+     *               真重投是 {@code repeat=false} 且 {@code arrivedMs} 变了
+     */
+    public record PipelineLandingScanView(
+            Long checkedMs,
+            Long arrivedMs,
+            Long files,
+            Long bytes,
+            Boolean ready,
+            String reason,
+            String runId,
+            boolean repeat) {
+    }
+
+    /**
+     * 一层的写入痕迹。
+     *
+     * @param basis {@code FIRST_DONE}（有记账）/ {@code LAST_WRITE}（{@code max(updated_at)}）
+     */
+    public record PipelineLayerWriteView(
+            String layer,
+            String basis,
+            Long atMs,
+            String runId) {
     }
 }

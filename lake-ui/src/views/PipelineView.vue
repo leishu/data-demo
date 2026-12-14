@@ -1806,7 +1806,42 @@ watch(
         </el-table>
         <div v-else class="faint note">该日没有按日的质量检查；全表口径（logical_date=NULL）不并入任何一天</div>
 
-        <div class="section-title">入湖批次（按 run_id）</div>
+        <div class="section-title">到达记录（LANDING · 每次扫描一行）</div>
+        <el-table v-if="detail.landingScans?.length" :data="detail.landingScans" size="small" style="width: 100%">
+          <el-table-column label="扫描时刻" width="126">
+            <template #default="{ row }"><span class="faint mono">{{ fmtMinute(row.checkedMs) }}</span></template>
+          </el-table-column>
+          <el-table-column label="到达时刻" width="150">
+            <template #default="{ row }">
+              <span class="mono">{{ fmtMinute(row.arrivedMs) }}</span>
+              <el-tag v-if="row.repeat" size="small" type="info" effect="plain" class="inline-tag">同一批复扫</el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column label="文件 / 字节" min-width="150">
+            <template #default="{ row }">
+              <span class="mono">{{ fmtNum(row.files) }} 文件 · {{ fmtBytes(row.bytes) }}</span>
+            </template>
+          </el-table-column>
+          <el-table-column label="就绪" width="76">
+            <template #default="{ row }">
+              <el-tag size="small" :type="row.ready ? 'success' : 'info'" effect="light">
+                {{ row.ready ? '是' : '否' }}
+              </el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column label="扫描批次" min-width="190">
+            <template #default="{ row }">
+              <a class="run-link mono" :href="runHref(row.runId)">{{ row.runId }}</a>
+            </template>
+          </el-table-column>
+        </el-table>
+        <div v-else class="faint note">该日没有库存扫描记录（扫描没覆盖到这一天，不等于上游没投）</div>
+        <div v-if="detail.landingScans?.length" class="faint note">
+          这是库存扫描的观测记录：同一批文件被反复扫到时标「同一批复扫」，真重投（文件 mtime 变了）才会多出一行；
+          扫描启用之前的投递不会出现在这里，那部分只能从下面的入湖记录追。
+        </div>
+
+        <div class="section-title">入湖记录（ODS · 每次 ingest 一批）</div>
         <el-table v-if="detail.bronzeBatches?.length" :data="detail.bronzeBatches" size="small" style="width: 100%">
           <el-table-column label="运行" min-width="200">
             <template #default="{ row }">
@@ -1824,6 +1859,34 @@ watch(
           </el-table-column>
         </el-table>
         <div v-else class="faint note">该日没有 bronze 行（或者还没跑过 ingest）</div>
+
+        <div class="section-title">写入记录（DWD / ADS）</div>
+        <el-table v-if="detail.layerWrites?.length" :data="detail.layerWrites" size="small" style="width: 100%">
+          <el-table-column label="层" width="70">
+            <template #default="{ row }"><span class="mono">{{ row.layer }}</span></template>
+          </el-table-column>
+          <el-table-column label="口径" width="100">
+            <template #default="{ row }">
+              <el-tag size="small" effect="plain" :type="row.basis === 'FIRST_DONE' ? 'success' : 'info'">
+                {{ row.basis === 'FIRST_DONE' ? '首次完成' : '最近写入' }}
+              </el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column label="时刻" width="126">
+            <template #default="{ row }"><span class="mono">{{ fmtMinute(row.atMs) }}</span></template>
+          </el-table-column>
+          <el-table-column label="运行" min-width="210">
+            <template #default="{ row }">
+              <a v-if="row.runId" class="run-link mono" :href="runHref(row.runId)">{{ row.runId }}</a>
+              <span v-else class="faint">覆盖写不记 run，只剩 max(updated_at)</span>
+            </template>
+          </el-table-column>
+        </el-table>
+        <div v-else class="faint note">该日 DWD/ADS 没有写入痕迹</div>
+        <div class="faint note">
+          覆盖写只留最后一次痕迹：这张表最多两条（首次完成、最近写入），列不出中间每一次处理——
+          那不是页面省了，而是湖表里没有这段历史。
+        </div>
 
         <div class="section-title">下一步</div>
         <div class="next-action">

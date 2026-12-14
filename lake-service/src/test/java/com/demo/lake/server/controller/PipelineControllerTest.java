@@ -99,7 +99,9 @@ class PipelineControllerTest {
                 List.of(),
                 List.of(),
                 "无需操作",
-                PipelineCalendarView.CompletionView.unknown());
+                PipelineCalendarView.CompletionView.unknown(),
+                List.of(),
+                List.of());
     }
 
     /** 不连任何外部资源；只捕获 Controller 传入参数。 */

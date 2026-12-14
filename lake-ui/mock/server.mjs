@@ -573,6 +573,58 @@ function buildPipelineDay(rawDate, source) {
               lastIngest: new Date(day.cells[1].lastIngestMs + 60000).toISOString()
             }
           ],
+    // 库存扫描是 append-only：mock 用「当前到达」+「昨天的同一批」造出复扫与重投各一条
+    landingScans:
+      day.cells[0].arrivedMs === null
+        ? []
+        : [
+            {
+              checkedMs: new Date(day.cells[0].arrivedMs).getTime() - 3600000,
+              arrivedMs: day.cells[0].arrivedMs,
+              files: day.cells[0].files,
+              bytes: day.cells[0].bytes,
+              ready: true,
+              reason: null,
+              runId: `scan-${date}`,
+              repeat: false
+            },
+            {
+              checkedMs: new Date(day.cells[0].arrivedMs).getTime() + 7200000,
+              arrivedMs: day.cells[0].arrivedMs,
+              files: day.cells[0].files,
+              bytes: day.cells[0].bytes,
+              ready: true,
+              reason: null,
+              runId: `scan-${date}-again`,
+              repeat: true
+            }
+          ],
+    layerWrites: [
+      day.cells[2].firstTimeMs
+        ? { layer: 'DWD', basis: 'FIRST_DONE', atMs: day.cells[2].firstTimeMs, runId }
+        : null,
+      day.cells[3].firstTimeMs
+        ? { layer: 'ADS', basis: 'FIRST_DONE', atMs: day.cells[3].firstTimeMs, runId }
+        : null,
+      day.cells[2].lastTimeMs
+        ? { layer: 'DWD', basis: 'LAST_WRITE', atMs: day.cells[2].lastTimeMs, runId: null }
+        : null,
+      day.cells[3].lastTimeMs
+        ? { layer: 'ADS', basis: 'LAST_WRITE', atMs: day.cells[3].lastTimeMs, runId: null }
+        : null
+    ]
+      .filter(Boolean)
+      .filter(
+        (write, index, all) =>
+          !all.some(
+            (other) =>
+              other.layer === write.layer &&
+              other.basis === 'FIRST_DONE' &&
+              write.basis === 'LAST_WRITE' &&
+              other.atMs === write.atMs
+          )
+      )
+      .sort((a, b) => a.atMs - b.atMs),
     nextAction:
       day.overall === 'OK' && !day.overdue
         ? day.reconcile

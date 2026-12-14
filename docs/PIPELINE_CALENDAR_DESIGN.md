@@ -764,9 +764,18 @@ V9b 回填了历史 `source_dt`、手工补过数——任何一条发生在汇�
 - `dq[]`：该日的检查明细（`check/severity/observed/threshold/passed/detail/runId`）；
 - `bronzeBatches[]`：按 `run_id` 分组的入湖明细（`runId/rows/firstIngest/lastIngest`），
   回答"重投了几次、每次多少"；
+- `landingScans[]`：该日的全部库存扫描行（`checkedMs/arrivedMs/files/bytes/ready/reason/runId/repeat`）。
+  `data_readiness` 是 append-only，所以这就是"到达过几次"的原始证据；`repeat=true` 表示与前面某行
+  是同一批文件（`arrived_ms` 相同）只是又扫了一遍，前景把「复扫」与「真重投」分开；
+- `layerWrites[]`：DWD/ADS 的写入痕迹（`layer/basis/atMs/runId`），最多两条——首次完成（带 `runId`）
+  与 `last_write`。覆盖写只留最后一次痕迹，这里列不出中间每一次处理，接口不拿作业运行记录冒充；
 - `nextAction`：一句话 + 可复制的命令文本（如 `bin/dev-batch.sh --job ingest --backfill --logical-date 2026-12-01`）。
   只给文本，**不在页面触发作业**。触发是 `BATCH` 角色 + 队列/租约的既有路径，页面再走一遍等于
   造第二个调度入口（§11 非目标：不做"从页面修复数据"）；P2 评估过一次，结论是不加。
+
+单日接口一共 5 条自有查询（runs / dq / bronzeBatches / landingScans / layerProgress）+ 复用的 9 条
+日历查询；它不进缓存，每次现查（§6.4）。`landingScans` 与 `layerWrites` 都是「明细越全越好」的
+只读查询，不参与状态判定。
 
 **没有 `files[]`。** 逐文件清单要服务直连落地区才能给出，那正是 §3 原则 2 要守住的边界；
 库存只存聚合（`files` / `bytes` / `arrived_ms` / `arrival_basis`），抽屉里显示这四个数 + 一条
@@ -1021,9 +1030,22 @@ FROM %s WHERE logical_date BETWEEN ? AND ? ORDER BY checked_ms;
   前端不再靠 `completion.layer` 猜另一层是哪种来源；`cells[].lastUpdatedMs` 仍是「口径对应的时刻」——
   有记账就是首次完成时刻，没有才是 `max(updated_at)`；`firstTimeMs` / `lastTimeMs` 把两者拆开给。
 
-「可展开看分区级明细」→ 单源单分区下展开的是**该日 run + DQ 明细 + 入湖批次**，
+「可展开看分区级明细」→ 单源单分区下展开的是**该日 run + DQ 明细 + 三张层明细子表**，
 不是分区列表，也不是文件清单（文件清单要服务直连落地区，见 §6.2）。`files` / `bytes` / 到达依据
 这四个数就够定位"上游投少了"还是"我们没处理"。
+
+三张子表按层给「每一次」：
+
+| 子表 | 一行代表 | 来源 | 能给全吗 |
+|---|---|---|---|
+| 到达记录 | 一次库存扫描观测 | `ops.data_readiness` 该日全部 INVENTORY 行 | 能。append-only，扫描启用后的每一次都在 |
+| 入湖记录 | 一次 ingest（一个 `run_id`） | `bronze_orders` 按 `source_dt` 分组 | 能。bronze 是 INSERT 追加，重投不覆盖 |
+| 写入记录 | 一次写入痕迹 | `layer_progress` + `max(updated_at)` | **不能。** 覆盖写只留最后一次，最多两条 |
+
+「写入记录」最多两条不是省事：`silver`/`gold` 的分区被重写时旧行被替换，中间那几次写入在湖表里
+本来就不存在（Iceberg 快照也会被 `expire_snapshots` 清掉）。所以这一栏只列首次完成与最近写入，
+并注明"列不出中间每一次处理——湖表里没有这段历史"。要真正记录每一次处理，得在 transform 里
+按 `(dt, layer, run_id)` 追加日志，那是另一张表的事（§4.7 的扩展方向），本轮不做。
 
 ### 7.3 配色（dark 主题）
 
@@ -1390,6 +1412,7 @@ P1 第一条依赖本设计的口径：水位线本身就是"上游最新一天"
 | 17 | 没有对账口径时的显示 | **`DayView.reconcile` 给 `null`**：查询失败或该日无事件归属时页面说「没有对账数据」，结论句同步分叉；缺层时两个恒等式显示 `—`（§4.4） | 给全 0 对象：`0` 残差读起来像「已经对平」；且抽屉说「没有对账数据」而结论说「对账无残差」，同一天两句话自相矛盾 |
 | 18 | 抽屉时间列怎么写 | **每格两行「口径 + 相对到达」，`cells[].lastWriteBasis` 逐层给口径**（§7.2） | 只写裸时刻：四层混着到达 / 入湖 / 落库，横向读必然得出「DWD 早于到达」的倒挂结论，读者只能怀疑程序算错了 |
 | 19 | 时间列怎么表达「投了多次、处理多次」 | **每格三行：次数 · 首末 · 相对到达**（§7.2）。LANDING 按 `arrived_ms` 去重计数、ODS 按 `run_id` 计数；DWD/ADS 的覆盖写数不出次数，`rounds` 给 `null` | 只写一个时刻（无论取首次还是最近）：12-04 的 bronze 入了 4 批、最早与最晚差三天多，一列一个时刻会把它读成「只来过一次」。给 DWD/ADS 编一个「1 次」：覆盖写只留最后一次痕迹，那个 1 是假的 |
+| 20 | 明细子表给到什么粒度 | **到达记录给全部扫描行、入湖记录给全部 run；写入记录只给首次完成与最近写入两条，并写明为什么**（§7.2） | 用 `ops.batch_runs` 的 transform 运行凑「处理次数」：`command` 不带窗口（`--job transform`），一次运行覆盖多天，按 `logical_date` 归到某一天是错的。给 DWD/ADS 造出 N 条假事件比只有两条更误导 |
 
 决定 11 的边界要记清：演进**只影响此后写入的文件**，历史文件的旧 spec 不会被读侧惩罚（Iceberg 按
 manifest 的 spec 解析），但也不会因为 `ADD PARTITION FIELD` 就变快——真正收敛要等 `rewrite_data_files`。
