@@ -446,7 +446,7 @@ flowchart TD
 | **重复单 ~3%** | PAID 单再造一条 event_time+2h、status=REFUNDED 的记录 |
 
 **阶段二：落地文件 → bronze_orders**
-- 从哪儿来：按 `--days`（默认 7）窗口列出 `dt=` 目录下的 Parquet，`mergeSchema=true` 读取；`--backfill --logical-date ... --backfill-key ...` 走单日回填。窗口是临时读取范围，不是数据就绪水位线。〔FACT｜IngestJob.java〕
+- 从哪儿来：日常窗口从 bronze 的 `max(source_dt)` 水位线之后增量列出 `dt=` 目录（无水位线时回退最近 7 天，`--days N` 可显式覆盖），`mergeSchema=true` 读取；`--backfill --logical-date ... --backfill-key ...` 走单日回填。水位线只是读窗口起点，不是数据就绪判定。〔FACT｜IngestJob.java〕
 - 失败语义：落地根目录不存在、窗口内没有任何 Parquet、schema 与契约不兼容 → 直接失败，不生成空数据假装成功；窗口内个别 `dt=` 分区缺失会跳过并打日志。〔FACT｜IngestJob.java〕
 - schema 契约：缺列 / 改类型拒绝；上游新增列走 V4 迁移自动 `ADD COLUMNS`（纯元数据）并在当次写入；已存在的额外列被改类型则拒绝；加列撞上并发提交时重读 schema 重试一次。入湖生成列（`ingest_time` / `source_file` / `run_id`）不接受上游同名列。〔FACT｜IngestSchemaGuard.java〕〔FACT｜sql/migrate/V4__bronze_add_columns.sql〕
 - 怎么流转：`INSERT INTO bronze (显式列清单) SELECT 原字段 + current_timestamp() AS ingest_time + input_file_name() AS source_file + <runId> AS run_id FROM raw_orders`——**纯追加，不做更新**；列清单必须显式，不能用 `*` 或位置匹配。〔FACT｜sql/ingest/bronze_orders_insert.sql〕
@@ -501,7 +501,7 @@ flowchart LR
 ### 4.4a 数据质量流（quality）
 
 - 从哪儿来：`common/quality/QualityChecks` 登记的 7 项检查（bronze 重复率（WARN 观测）、silver 唯一性 / 非空 / 金额范围、gold 退款率 0~1 / 净收入一致性 / 行数波动），SQL 外置在 `sql/quality/01..07_*.sql`。bronze 重复率把「纯追加重投会叠多少重复行」按整表累计落进 `ops.dq_results`，阈值是等真实投递规律确认的占位值。〔FACT｜SqlResources.java〕
-- 怎么流转：`QualityJob.run()` 逐项 `spark.sql()` 得到 observed / threshold / detail，`observed > threshold` 即失败；`snapshot_id` 按来源表 `committed_at` 最新快照取，让结果能定位数据版本；`--inject-faults` 用于演示注入脏数据。ERROR 失败会抛异常让作业落 FAILED，WARN 只记录。〔FACT｜QualityJob.java〕
+- 怎么流转：`QualityJob.run()` 逐项 `spark.sql()` 得到 observed / threshold / detail，`observed > threshold` 即失败；`snapshot_id` 按来源表 `committed_at` 最新快照取，让结果能定位数据版本；`--inject-faults` 用于演示注入脏数据。日常模式对 `--days` 窗口内每个有 silver 数据的日子各写一组检查（`logical_date=D`），无数据日跳过、不写假 PASS；`gold_row_count`（相邻天比值）只跑一次全表口径（`logical_date=NULL`）；`--logical-date` 回填仍只检查该日。ERROR 失败会抛异常让作业落 FAILED，WARN 只记录。〔FACT｜QualityJob.java〕
 - 到哪儿去：`ops.dq_results` 一行一检查（run_id 与 `ops.batch_runs` 对齐）；`GET /api/governance/dq` 展示证据并可点 run_id 跳作业日志；`GovernanceMetrics.collectQuality()` 读同一份结果打 gauge 并触发告警。〔FACT｜sql/ddl/50_ops_dq_results.sql〕〔FACT｜GovernanceMetrics.java#gauge〕
 
 > `all` 链路把 quality 放在 maintain/show 之前，作为链路验收：脏数据在这里阻断，不让它悄悄流到巡检结果里。〔FACT｜BatchApp.java〕
@@ -527,7 +527,7 @@ flowchart LR
 ### 4.6a 保留治理流（retention）
 
 - 从哪儿来：`GovernanceCatalog.ASSETS` 中每个资产的 `retentionDays`（90/365/730）与分区列映射。
-- 怎么流转：`RetentionJob` 构造 `partition < date_sub(current_date(), days)`，**默认 dry-run** 只统计待删分区与行数；显式 `--execute` 才 `DELETE`；`--retention-days` 可覆盖单资产默认值。每张表前后各写一条 `retention.start` / `retention.done` 审计事件，stdout 同时打结构化 `AUDIT event=...` 行；审计写失败让作业 FAILED。〔FACT｜RetentionJob.java〕
+- 怎么流转：`RetentionJob` 构造 `partition < date_sub(current_date(), days)`，**默认 dry-run** 只统计待删分区与行数；显式 `--execute` 才 `DELETE`；`--retention-days` 可覆盖单资产默认值。业务表之后，同一作业按 `checked_ms < now - 30d` 清理 `ops.data_readiness` 的 `INVENTORY` 行（GATE 行不动；`platform.pipeline.readiness-retention-days` 可改），避免库存表退化成日志。每张表前后各写一条 `retention.start` / `retention.done` 审计事件，stdout 同时打结构化 `AUDIT event=...` 行；审计写失败让作业 FAILED。〔FACT｜RetentionJob.java〕
 - 到哪儿去：`ops.retention_audit`（含 dry_run / partitions / row_count / detail）；`GET /api/governance/retention` 展示审计卡片。〔FACT｜sql/ddl/70_ops_retention_audit.sql〕
 
 ### 4.7 即席查询流（SQL，JSON 接口）——读侧主干
@@ -1140,6 +1140,7 @@ WebFlux 请求线程即 Netty 事件循环；所有阻塞 IO（Hikari 取连接�
 
 ### 8.2 历史演进记录
 
+- **到达与处理监控 P1（2026-12-12 ~ 12-13）**：日常 `ingest` 的读取窗口改由 bronze 的 `max(source_dt)` 水位线定义（`--days` 仅作显式覆盖，无水位线回退 7 天，追平今天则成功跳过）；`nextAction` 的回填命令补 `--backfill-key`。日常 `quality` 改为对 `--days` 窗口内有数据的日子逐日写 `ops.dq_results`（`logical_date=D`），`gold_row_count` 保持全表口径。`retention` 作业按 `checked_ms` 清理 `ops.data_readiness` 的 `INVENTORY` 行（默认留 30 天，GATE 行不动）。同步 §2.1/§2.2、§4.2、§4.4a、§4.6a、`docs/PIPELINE_CALENDAR_DESIGN.md` §10。
 - **入湖契约落地（2026-12-09）**：`ingest` 改为只读外部落地目录，造数拆到 CLI 专用 `fixture-source`；新增 `IngestSourceGuard` / `IngestSchemaGuard`，缺列/改类型拒绝、上游新列 V4 自动 `ADD COLUMNS`（并发冲突重读 schema 重试一次）；`--backfill --logical-date --backfill-key` 提供 `backfill-<key>` 幂等回填，并在删除前校验同一 key 未跨逻辑日复用；`--days` 明确为临时读取窗口而非数据就绪水位线；`quality` 新增 bronze 重复率（WARN 观测）作为 G01.5「重复量可观测」的验收信号；页面触发 `ingest` / `all` 自动补 `--ingest-source`，避免每张卡片手填落地区。同步 §1.2/§1.4/§2.2/§2.3、§3.1/§3.2/§3.5、§4.3/§4.4a、§4.12、§7.4、§8.1。
 - **响应式链路与批作业一致性收口（2026-12-02 ~ 12-04，commit `84a3340` / `85bf34c` / `8723c61` / `498bc0c` / `53eeee2` / `82efedc`）**：统一方法签名格式门禁；批作业取消先落 ABORTED 再停资源，终态与名额归还同事务，新增 `queued_ms` / `recoverable` 与对账覆盖；K8s 停机先落终态、终态前等日志 EOF；查询结果加字符预算，客户端断开补 `cancelled` 审计，SSE 首事件前返回真实状态码；配额 LISTEN 改阻塞通知并补偿丢失唤醒。同步 §2.4、§3.4/§3.5/§3.8、§4.7/§4.9/§4.10/§4.11/§4.12/§4.13、§5.2/§5.3、ADR-6/7/10/18–20、§7.1–7.5。
 - **SSE / ETag 与控制台安全（2026-11-30 ~ 12-01，commit `1af746a` / `f0c97ce` / `ebfbc59` / `438d3de`）**：批作业列表改共享轮询 SSE，详情与列表加 ETag；全局安全响应头与 `entry.js` 落地页脚本；Controller 返回值统一 `Mono`/`Flux`。同步 §4.10/§4.12/§7.1。

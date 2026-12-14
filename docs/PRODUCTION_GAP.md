@@ -22,7 +22,7 @@
 | 服务 | WebFlux、SSE 流式查询与作业跟踪、无状态 + Postgres 运行态、子进程 / K8s 两种执行器、429 / 503 语义 |
 | 治理 | 资产目录、7 项质量检查、声明式 + 运行级血缘、保留 dry-run 与审计、敏感列分级 |
 | 安全 | Basic Auth 五个账号 / 五种角色、脱敏视图 + 列掩码兜底、`external` 网关注入身份模式、LDAP / Ranger 模板、审计事件 + 可选加密原文保险箱 |
-| 观测 | **表级**：Micrometer / Prometheus、SLO 告警规则、Grafana 面板、Iceberg 表指标采集。**日级**（哪天到没到、处理到哪层）尚无，见 G01.7 |
+| 观测 | **表级**：Micrometer / Prometheus、SLO 告警规则、Grafana 面板、Iceberg 表指标采集。**日级**（哪天到没到、处理到哪层）由 G01.7 的 `readiness-scan` + `/api/pipeline` 提供 |
 | 工程 | CI（单测 + 集成 + E2E）、CodeQL、Dependabot / dependency-review、冒烟脚本、调度器接入示例、并发写测试 |
 
 **结论**：作为一个「脚手架 + 教学样例」，覆盖度很高。真正的差距不在功能数量，而在真实数据、真实规模、真实组织流程三件事上。
@@ -45,7 +45,7 @@
 
 > 实施方案（已落地）见 [G01_DESIGN.md](G01_DESIGN.md)：落地区边界、schema 契约、回填隔离、重复量观测与 PR 拆分。
 > 本文只保留「缺什么、验收信号是什么」，怎么落以设计稿为准；源表登记见 [INGEST_CONTRACT.md](INGEST_CONTRACT.md)。
-> 到达与分层进度的可见性（G01.7）设计见 [PIPELINE_CALENDAR_DESIGN.md](PIPELINE_CALENDAR_DESIGN.md)（已定稿，未实现）。
+> 到达与分层进度的可见性（G01.7）设计见 [PIPELINE_CALENDAR_DESIGN.md](PIPELINE_CALENDAR_DESIGN.md)（已定稿，P0/P1 已落地）。
 
 **现状（代码锚点，本文写作时的旧实现）**：旧版 `spark-batch/.../job/IngestJob.java` 自己生成 `data/raw/orders/dt=YYYY-MM-DD/` 的 Parquet（`overwrite` 写整目录），再只读本次生成的目录追加进 bronze。旧注释明确写了两层语义：「raw 目录是覆盖，bronze 是 INSERT INTO 纯追加；ODS 自身只追加、不保证幂等」，去重交给 DWD 的 MERGE；故意注入 3% 重复 + 10% 迟到，固定窗口 `--days 7`。**当前已改造**为只读外部落地目录，造数迁到显式 `FixtureSourceJob`（见 [INGEST_CONTRACT.md](INGEST_CONTRACT.md)）。
 
@@ -59,7 +59,7 @@
 | G01.4 | 水位线与迟到阈值 | 用 watermark / 「数据已齐」判定替代固定的 `--days 7`；迟到超阈值的记录单独告警 | 能回答「某逻辑日什么时候算齐」（查询入口见 G01.7）；人为迟到的记录落正确分区或明确进异常区 | G01.2 | 3–5 |
 | G01.5 | 重复投递与恢复语义 | 明确 bronze 是否允许重复（demo 允许，靠 MERGE 收敛）；定义连接器故障后的追平与重放路径 | 同一批数据重投两次，silver 结果一致；bronze 重复量可观测 | G01.2 | 3–5 |
 | G01.6 | 回填（backfill）独立路径 | 单独参数/作业处理历史回填，与日常增量的 `run_id` 语义隔离，复用 `Idempotency-Key` 思路 | 回填某历史天后不改动当日口径；重复执行回填不叠数据 | G02.4 | 2–3 |
-| G01.7 | 到达与分层进度的可见性 | 「哪些业务日到了、到了多少、处理到哪一层」必须可查：`ops.data_readiness` 加 `check_kind` / `bytes` / `arrived_ms`，由 `readiness --scan-all` 物化落地区库存；`GET /api/pipeline/calendar` 按业务日聚合 LANDING/ODS/DWD/ADS 四层 + 运行/质量/对账。服务侧仍只读 Trino，不引入直连落地目录的第二条链路 | 删掉落地区某一天，该天在 LANDING 与下游三层显示「无数据」而不是全绿；同一夹具重投两次，行数翻倍但格子颜色不变（标 `batches=2`）；没跑扫描时显示「未扫描」而不是「无数据」；不补这项则「上游没到」与「作业没跑」只能靠翻日志区分 | G01.2, G01.4 | 4–6 |
+| G01.7 | 到达与分层进度的可见性 | 「哪些业务日到了、到了多少、处理到哪一层」必须可查：`ops.data_readiness` 加 `check_kind` / `bytes` / `arrived_ms`，由 `readiness-scan` 作业物化落地区库存；`GET /api/pipeline/calendar` 按业务日聚合 LANDING/ODS/DWD/ADS 四层 + 运行/质量/对账。服务侧仍只读 Trino，不引入直连落地目录的第二条链路 | 删掉落地区某一天，该天在 LANDING 与下游三层显示「无数据」而不是全绿；同一夹具重投两次，行数翻倍但格子颜色不变（标 `batches=2`）；没跑扫描时显示「未扫描」而不是「无数据」；不补这项则「上游没到」与「作业没跑」只能靠翻日志区分 | G01.2, G01.4 | 4–6 |
 
 **可直接复用的 demo 能力**：隐藏分区（`days(event_time)`）让迟到数据自动归位、BRONZE 的 `run_id` 溯源、DWD 的 MERGE 去重逻辑。**不要重造这三件事。**
 

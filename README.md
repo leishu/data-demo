@@ -49,6 +49,7 @@ lakehouse-demo/
 │       │   ├── catalog/TransformSql.java   MERGE / 汇总 SQL 装载
 │       │   ├── catalog/Migrations.java     存量表结构迁移 SQL 装载
 │       │   ├── catalog/TableRef.java       catalog.db.table
+│       │   ├── catalog/TablePartitioning.java 读 SHOW CREATE TABLE 的 PARTITIONED BY（分区演进幂等判定）
 │       │   ├── sql/SqlScript.java          读脚本、按分号切分
 │       │   ├── sql/SqlTemplate.java        ${var} 占位符渲染（DDL/转换/迁移共用）
 │       │   ├── sql/SqlResources.java       外置 SQL 模板注册表
@@ -57,8 +58,8 @@ lakehouse-demo/
 │       └── resources/sql/
 │           ├── ddl/                        建库/建表 + 表属性片段
 │           ├── transform/                  bronze→silver / silver→gold
-│           └── migrate/                    V1/V2 结构迁移 + 列定义片段
-├── spark-batch/              批处理：init / ingest / transform / evolve / maintain / show / verify-sql / quality / retention
+│           └── migrate/                    V1–V12 结构迁移（含 V11/V12 分区演进）+ 列定义片段
+├── spark-batch/              批处理：init / ingest / transform / evolve / maintain / show / verify-sql / quality / retention / readiness / readiness-scan
 ├── lake-adhoc/               即席查询：官方 trino-jdbc 薄封装 + SqlParams 预处理 + 表格输出
 ├── lake-service/             Spring Boot 4 服务层：查询/作业 REST + SSE 流 + 控制台页面
 │   ├── src/main/java/.../support/  StateDbDdl（DDL 装载）+ StateDbTables（表名常量）
@@ -178,6 +179,8 @@ open http://localhost:8088/swagger-ui.html # 接口文档（OpenAPI 3 / Swagger 
 | `GET /api/governance/retention?limit=50` | 保留作业执行前后的审计事件（`ops.retention_audit`），含 dry_run / 命中分区与行数 |
 | `GET /api/tables/{t}/sample?limit=10` | 采样一张表 |
 | `GET /api/config` | QUERY 只回显目录名、查询上限与作业卡片标题；Trino / warehouse / HMS、连接池与命令模板仅 BATCH/OPS 可见；`batch.jobs` 带标题/描述/分组/是否仅命令行 |
+| `GET /api/pipeline/calendar` | 到达与处理日历：LANDING/ODS/DWD/ADS × 业务日 + KPI + 对账 + RUN/DQ 信号；`from/to` 默认近 14 个业务日，`axis=BIZ_DATE\|ARRIVAL_DATE`，`view=MATRIX\|CALENDAR`（省略按角色：BATCH/OPS 矩阵、只读角色月历；月历缺省整月），跨度上限 92 天 |
+| `GET /api/pipeline/days/{date}` | 单日详情：四层完整字段 + runs + DQ + bronze 批次 + 可复制的 `nextAction`（只给文本，不触发作业） |
 | `POST /api/batch/{job}` | 触发批作业，202 + runId；job 走白名单；带 `Idempotency-Key` 头可去重 |
 | `GET /api/batch/runs[/{id}]` | 运行记录与日志尾部；列表 = 状态库 `lake_batch.batch_runs` ∪ `ops.batch_runs` 历史（按 id 合并，库内记录优先），历史读不到时降级返回 `history.status` |
 | `GET /api/batch/runs/{id}/events` | 作业跟踪 SSE：`status` / `log` / `ping` / `end` |
@@ -207,12 +210,15 @@ open http://localhost:8088/swagger-ui.html # 接口文档（OpenAPI 3 / Swagger 
   服务把目录与 `information_schema`、Iceberg 快照指标合并成 `/api/governance/assets`，表浏览页直接渲染徽标。
 - **有数据质量作业**。`quality` 跑 bronze 重复率（观测）/ 唯一性 / 非空 / 金额范围 / 退款率 0~1 / 净收入一致性 / 行数波动七项检查，
   SQL 在 `sql/quality/`，结果写 `ops.dq_results`（observed / threshold / 证据 / run_id / snapshot_id）；
+  日常按 `--days` 窗口给每个有 silver 数据的日子写一组检查（`logical_date=D`），无数据日跳过，
+  `gold_row_count`（相邻天比值）保持全表口径（`NULL`）；
   ERROR 项失败即作业 FAILED，WARN 只记录。`bin/dev-batch.sh --job quality --inject-faults` 可注入重复单与负金额，
   治理页 `#/governance` 能看到失败证据并点 run_id 跳回作业日志。
 - **有版本级血缘与保留治理**。每个写数据的作业结束把 `run_id → table → snapshot_id` 写进 `ops.lineage_runs`（建表/维护不记），
   不改业务表结构；表级/列级血缘声明就写在 `sql/transform/*.sql` 头部的 `@lineage` 注释里，
   `LineageCatalogTest` 防止改了 SQL 忘改声明。`bin/dev-batch.sh --job retention` 默认 dry-run 列出待删分区，
-  加 `--execute` 才真删；前后都写 `ops.retention_audit`，治理页可查。
+  加 `--execute` 才真删；前后都写 `ops.retention_audit`，治理页可查。库存表 `ops.data_readiness` 也在这条作业里
+  按 `checked_ms` 只留最近 30 天（只删 `INVENTORY`，GATE 行不动；`platform.pipeline.readiness-retention-days` 可改）。
 - **API 需要鉴权**（demo 级）。`/api/**` 走 HTTP Basic：`viewer/viewer` 只读查询，
   `operator/operator` 额外能触发作业、看 actuator 指标和 `/api/config` 的内部拓扑；
   actuator 写操作（如改日志级别）另需 `admin/admin` 的 `OPS` 角色；页面、`/actuator/health`、`/actuator/info` 公开。
@@ -290,7 +296,7 @@ open http://localhost:8088/swagger-ui.html # 接口文档（OpenAPI 3 / Swagger 
 | 表浏览 `#/tables` | 三层表清单 + 采样预览（20/50/200 行，表头带字段中文名）；表项带分层/敏感级别/新鲜度徽标，选中后显示负责人、业务域、保留期、SLA 和最近更新时间；一键「在查询台打开」 |
 | 批作业 `#/jobs` | 按白名单触发作业、运行记录自动刷新、点开看退出码/耗时/日志尾部（RUNNING 时用 SSE 实时跟）；运行中可确认后取消作业 |
 | 指标语义 `#/semantics` | 选指标/维度/过滤，预览 Trino / Spark 两种方言 SQL，或直接执行语义查询 |
-| 到达与处理 `#/pipeline` | 按业务日看上游到达与四层（LANDING/ODS/DWD/ADS）处理：顶部状态条 + 四张 KPI（今日到达、覆盖业务日、有缺口、应到未到）、共享时间轴（柱状图可切业务日/到达日，阶段行固定按业务日）、RUN/DQ 旁证行与右侧区间面板；明细表点击行打开单日抽屉（四层数字、跨层对账、延迟、运行、质量、入湖批次、下一步命令）。60s 轮询、切后台暂停，URL 记录 `from/to/axis/status/date` |
+| 到达与处理 `#/pipeline` | 按业务日看上游到达与四层（LANDING/ODS/DWD/ADS）处理：顶部状态条 + 四张 KPI（今日到达、覆盖业务日、有缺口、应到未到）、**矩阵/月历两种视图**（矩阵=共享时间轴 + 柱状图可切业务日/到达日、阶段行固定按业务日；月历=整月七列网格，格内只给状态色与两个量）、RUN/DQ 旁证行与右侧区间面板；明细表点击行打开单日抽屉（四层数字、跨层对账、延迟、运行、质量、入湖批次、下一步命令）。视图缺省按角色（BATCH/OPS 矩阵、只读角色月历），切换同时换窗口（矩阵近 14 天 / 月历整月）。60s 轮询、切后台暂停，URL 记录 `from/to/axis/view/status/date` |
 | 审计 `#/audit` | 最近审计事件（动作/身份/字段/SQL 指纹）；按事件 ID 调阅脱敏 SQL 原文、置位/解除法律保全。列表 QUERY 或 AUDITOR 角色都能看（viewer / analyst / operator / auditor 四个账号，`admin` 不行），原文与保全需 AUDITOR 角色 |
 | 数据治理 `#/governance` | 质量检查失败项、表级资产档案、表/列血缘（可反查写入 run 与快照）、保留审计事件；点 run_id 跳到对应作业日志 |
 | 配置 `#/config` | 目录名 / 查询上限 / 作业卡片对所有角色可见；仓库 / Trino 连接 / 作业命令模板仅 BATCH / OPS 回显，可展开原始 JSON |
@@ -442,7 +448,8 @@ bin/stack.sh down        # 停服务与 infra，保留数据卷
   和「Lakehouse · lake-service SLI/SLO」面板（详见 [`docs/OBSERVABILITY.md`](docs/OBSERVABILITY.md)）。
 - **外部调度（`scheduler/`）**：`bin/scheduled-batch.sh` 调用服务并等终态——业务写入作业按
   `(job, 逻辑日期)` 幂等，只读/审计作业按服务端下发的语义不带键（每次都真跑），
-  退出码直接当调度任务状态；Airflow DAG 把 `ingest → transform` 每日串跑、`maintain` 单独定时，
+  退出码直接当调度任务状态；Airflow DAG 把 `ingest → transform` 每日串跑、`maintain` 单独定时、
+  `readiness-scan` 独立每 6 小时刷一次落地库存（`dag_lakehouse_inventory.py`，观测链路，不挡日更），
   DolphinScheduler 与 crontab 也有对应入口（详见 [`scheduler/README.md`](scheduler/README.md)）。
 - **权限（`docs/SECURITY.md`）**：服务支持 `lake.security.mode=external`，只信任网关注入的身份头 +
   共享密钥（无密钥 fail closed）；另附 Trino LDAP + 表级授权规则与 HMS Ranger 插件模板。
@@ -463,15 +470,17 @@ bin/stack.sh down        # 停服务与 infra，保留数据卷
 | job | 做什么 | 关键点 |
 |---|---|---|
 | `init` | 建库 + 三层表 + `ops.batch_runs` | 幂等；表属性含 `format-version=2`、CoW 写模式；运行历史表放独立 `ops` namespace，不进业务表清单 |
-| `ingest` | 只读外部落地目录 → 写入 ODS | 按 `--days` 窗口列 `dt=` 目录下的 parquet，不造数、不创建落地区；目录缺失/窗口内无文件/schema 与契约不兼容即失败；上游新增列自动 `ADD COLUMNS` 后当次写入，改类型/缺列拒绝；每行带 `run_id` 可回溯批次 |
+| `ingest` | 只读外部落地目录 → 写入 ODS | 日常窗口从 bronze 的 `max(source_dt)` 水位线之后增量列 `dt=` 目录（无水位线回退 7 天，`--days` 可显式覆盖；追平今天则成功跳过），不造数、不创建落地区；目录缺失/窗口内无文件/schema 与契约不兼容即失败；上游新增列自动 `ADD COLUMNS` 后当次写入，改类型/缺列拒绝；每行带 `run_id` 可回溯批次 |
 | `fixture-source` | 生成显式契约夹具（CLI 专用） | 测试替身，不是生产数据；需 `--allow-fixture` + 路径含 `fixtures/`，不进服务白名单；含 3% 重复单 + 10% 迟到，用于验重投收敛与按事件时间入分区 |
 | `transform` | ODS→DWD `MERGE`，DWD→ADS `INSERT OVERWRITE` | 只扫近 N 天分区；只更新变化的行 |
 | `evolve` | 加 `channel` 列并回填 | 纯元数据变更 + CoW 重写，用来演示 schema 演进 |
 | `maintain` | `rewrite_data_files` / `rewrite_manifests` / `expire_snapshots` | 建议按天调度 |
 | `show` | 快照、历史、分区布局、数据抽样 | 只读巡检 |
 | `verify-sql` | 用 Spark 执行 ad-hoc 脚本 | 跳过 `@trino-only` 语句，其余做最小方言适配 |
-| `quality` | 跑七项数据质量检查 | 结果写 `ops.dq_results`；ERROR 失败即作业 FAILED，`--inject-faults` 可注入脏数据 |
-| `retention` | 按保留期列/删旧分区 | 默认 dry-run，`--execute` 才真删；前后写 `ops.retention_audit` |
+| `quality` | 跑七项数据质量检查 | 日常按 `--days` 窗口逐日覆盖有数据的日子（`logical_date=D`），无数据日跳过；`gold_row_count` 保持全表口径（`NULL`）；ERROR 失败即作业 FAILED，`--inject-faults` 可注入脏数据 |
+| `retention` | 按保留期列/删旧分区 + 库存表清理 | 默认 dry-run，`--execute` 才真删；业务表按 `retentionDays`，`ops.data_readiness` 按 `checked_ms` 留 30 天（只删 `INVENTORY`）；前后写 `ops.retention_audit` |
+| `readiness` | 单日调度闸门 | 只查 `--logical-date` 那一天，做分区/文件数/schema 抽样，写 `check_kind='GATE'` 行；结果供 `/api/batch/readiness/{job}` 查询 |
+| `readiness-scan` | 落地区库存扫描 | 扫 `--days`（默认 92）窗口内每天的 `dt=` 目录，每天写一行 `check_kind='INVENTORY'` 的库存（文件数/字节/到达时刻）；目录不存在也写行，不进 `--job all` |
 
 每个 job 跑完（无论成功失败）都会往 `ops.batch_runs` 落一行终态：`run_id / job / status / 耗时 / 日志路径`。
 `run_id` 由 lake-service 生成并通过 `BATCH_RUN_ID` 环境变量注入，所以服务重启后从表里读回的记录
@@ -516,6 +525,10 @@ CoW 的代价是写放大，换来的是「Spark 写、Trino 读」零兼容问�
 **2. ODS/DWD 用 `days(event_time)` 隐藏分区，不用入湖日期。**
 上游落地文件按 `dt=YYYY-MM-DD` 分目录，但写入时 Iceberg 按 `event_time` 自己路由——
 迟到数据会进正确的历史分区，不需要重跑整个目录。
+在此之上各表再挂一个"身份分区"（bronze `source_dt`、silver `dt`），让「按投递日查入湖量」
+「按月按业务日汇总」这类查询也能裁剪：`dt`/`source_dt` 与 `days(event_time)` 是一对一关系，
+分区数不增长，只是给同一个文件多一条可裁剪的路径。**不要删掉 `days(event_time)`**——
+按 `event_time` 的窗口查询（silver 的质量检查）全靠它。
 
 **3. 去重用 `MERGE` + `row_number()`，不做全量覆盖。**
 `WHEN MATCHED AND s.event_time > t.event_time` 保证只更新真正变了的行；

@@ -20,6 +20,7 @@ lakehouse-demo/
 │       ├── catalog/TransformSql.java      MERGE / 汇总 SQL 装载
 │       ├── catalog/Migrations.java        存量表结构迁移 SQL 装载
 │       ├── catalog/TableRef.java          catalog.db.table
+│       ├── catalog/TablePartitioning.java 解析 SHOW CREATE TABLE 的 PARTITIONED BY（ADD PARTITION FIELD 非幂等，只能读 DDL 判）
 │       ├── sql/SqlScript.java             读脚本、按分号切分
 │       ├── sql/SqlTemplate.java           ${var} 渲染（DDL/转换/迁移共用）
 │       ├── sql/SqlResources.java          外置 SQL 模板注册表
@@ -30,18 +31,19 @@ lakehouse-demo/
 │       ├── ddl/                           建库/建表 + 表属性片段（_ 前缀为片段）
 │       ├── transform/                     bronze→silver / silver→gold
 │       ├── ingest/                        入湖 INSERT 模板（显式列清单）+ 入湖账（按 source_dt 汇总）
-│       ├── migrate/                       V1–V9 迁移 + 列定义片段
+│       ├── migrate/                       V1–V12 迁移（V11/V12 为 bronze `source_dt` / silver `dt` 分区演进）+ 列定义片段
 │       ├── quality/                       七项数据质量检查 SQL
 │       └── view/                          Trino 脱敏视图模板
-├── spark-batch/              批处理：init / ingest / transform / evolve / maintain / show / verify-sql / quality / retention（+ CLI 专用 fixture-source）
+├── spark-batch/              批处理：init / ingest / transform / evolve / maintain / show / verify-sql / quality / retention / readiness / readiness-scan（+ CLI 专用 fixture-source）
 │   └── src/main/java/com/demo/lake/batch/
 │       ├── BatchApp.java                  作业入口
 │       ├── SparkSessionFactory.java       SparkSession 组装
 │       ├── RunRecordWriter.java           写终态到 ops.batch_runs
 │       ├── IngestSourceGuard.java          入湖来源模式（external / fixture）与落地路径校验
 │       ├── IngestSchemaGuard.java          入湖前 schema 契约：缺列/改类型拒绝，上游新列自动 ADD COLUMNS
-│       └── job/{InitJob, IngestJob, FixtureSourceJob, TransformJob, EvolveJob, MaintainJob, ShowJob, VerifySqlJob, QualityJob, RetentionJob}.java
-│                                          IngestJob 只读外部落地目录；FixtureSourceJob 是显式测试替身，不进服务白名单
+│       └── job/{InitJob, IngestJob, FixtureSourceJob, TransformJob, EvolveJob, MaintainJob, ShowJob, VerifySqlJob, QualityJob, RetentionJob, ReadinessJob, ReadinessScanJob}.java
+│                                          IngestJob 只读外部落地目录（日常按 source_dt 水位线增量）；FixtureSourceJob 是显式测试替身，不进服务白名单；
+│                                          ReadinessJob 是单日调度闸门（GATE 行），ReadinessScanJob 扫窗口库存（INVENTORY 行），共用 ReadinessWriter 写 12 列
 ├── lake-adhoc/               即席查询：官方 trino-jdbc 薄封装 + ${var} 预处理 + 表格输出
 ├── lake-service/             Spring Boot 4 服务（查询/作业 REST + SSE + 控制台）
 │   └── src/main/java/com/demo/lake/server/
@@ -51,7 +53,7 @@ lakehouse-demo/
 │       ├── batch/store/                   运行态/日志的 JDBC 存储（JdbcRunStateStore / JdbcLogStore）
 │       ├── governance/{model,service}     资产目录 / 质量 / 血缘 / 保留审计
 │       ├── observability/{model,store,service}  审计 / 指标（同 governance 分层；service 里还有 LakeViewDdl 脱敏视图后台建/补建）
-│       ├── pipeline/{model,service}     数据到达与处理监控（PipelineCalendarService / PipelineStatus）
+│       ├── pipeline/{model,service}     数据到达与处理监控（PipelineCalendarService / PipelineStatus / PipelineView 视图与角色默认）
 │       ├── support/{StateDbDdl, StateDbTables, DbLocks, ClientIdentity}  状态库 DDL / 表名 / 跨实例锁 / 调用方身份
 │       ├── security/ApiAuthWebFilter.java  HTTP Basic 与路径 → 角色映射
 │       ├── filter/{RequestIdFilter, WebAccessLogFilter, SecurityHeadersFilter}  traceId + 访问日志 + CSP

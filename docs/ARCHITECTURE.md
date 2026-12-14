@@ -26,6 +26,7 @@ Iceberg 是存储/表格式层（format-version=2）；catalog：本地为 hadoo
 - 服务路径：`lake-service`（REST / SSE + 语义层 + 配额 + 审计）。
 - 数据到达与处理监控：`lake-service` 的 `PipelineCalendarService` 派生日期 × 层矩阵；
   `GET /api/pipeline/calendar` + `GET /api/pipeline/days/{date}`（P0-3），控制台 `#/pipeline` 只读消费（P0-4），不落第四份进度表；
+  `view=MATRIX|CALENDAR` 是同一份 `days[]` 的两种排版（P2），省略时由 `PipelineView.defaultFor` 按角色取默认（运维类矩阵、只读类月历），视图同时决定缺省窗口；月历网格 `calendar.weeks` 是纯重排，不额外查库；
   上游库存由 `spark-batch` 的 `readiness-scan` 物化进 `ops.data_readiness`（`check_kind='INVENTORY'`）。
 
 ## 2. 时间模型（权威口径）
@@ -34,6 +35,7 @@ Iceberg 是存储/表格式层（format-version=2）；catalog：本地为 hadoo
 - **运行/元数据时间的权威表示是 epoch 毫秒**（`bigint`），编进 schema，不靠会话时区解释：`ops.batch_runs` 的 `started_ms/finished_ms`、`ops.dq_results.checked_ms`、`ops.lineage_runs.recorded_ms` 都是绝对时刻，由 JVM 侧（`Instant.toEpochMilli()` / `System.currentTimeMillis()`）写入（`unix_millis` 只出现在 V1b 迁移里，用来把旧的 `started_at/finished_at` 墙钟回填成 epoch）。
 - 业务表的 `event_time` 仍是 `TIMESTAMP`，靠上一条的 UTC 会话时区保证解释唯一。
 - ODS/DWD 用 `days(event_time)` **隐藏分区**（不入湖日期）：迟到数据自动落到正确的历史分区；落地目录的 `dt=` 与 Iceberg 分区故意不绑定，`ingest` 只按事件时间路由。
+- 第二分区字段是**身份分区**，不是第二个时间轴：`bronze_orders` 加 `source_dt`（按投递日查入湖量、KPI 的 `arrived*` 聚合），`silver_orders` 加 `dt`（月历按月汇总、gold 重建按日过滤）。两者与 `days(event_time)` 一对一，分区数不增长；旧文件保留旧 spec，靠 `maintain` 的 `rewrite_data_files` 逐步收敛（`InitJob.prepare*Partition` 负责幂等演进，判定靠 `TablePartitioning` 解析 `SHOW CREATE TABLE`）。
 - 要回答「上游某天入湖了没有」，看 `bronze_orders.source_dt`（入湖时从 `source_file` 路径解析出的 `dt=` 目录名），**不看分区**：两者允许不一致——迟到数据分区落在历史业务日，`source_dt` 仍是投递日。没有这一列时，只能靠翻 `source_file` 字符串或 stdout 日志反推。
 
 ## 3. 关键设计决策（为什么这样选）
@@ -185,6 +187,9 @@ observed / threshold / detail ──写──> ops.dq_results（run_id + snapsho
   Java 侧不需要为每种检查写一套比较逻辑；`detail` 存重复订单号/异常行示例作为证据。
 - 检查项与级别只在 `QualityChecks` 登记，SQL 全外置到 `sql/quality/`；DDL 在 `sql/ddl/50_ops_dq_results.sql`，
   由 `LakeTables` 装载、`SqlResources` 登记，单测遍历保证没有漏模板。
+- 日常模式给 `--days` 窗口内每个有 silver 数据的日子各写一组检查（`logical_date=D`，silver/bronze 按
+  `event_time ∈ [D, D+1)`、gold 按 `dt=D`）；没有数据的日子跳过、不写假 PASS。`gold_row_count` 是相邻天
+  比值，只跑一次全表口径（`logical_date=NULL`）。`--logical-date` 回填仍只检查该日。
 - `--inject-faults` 只往 silver 写脏数据（不重跑 transform），所以能稳定命中唯一性与金额范围两项 ERROR；
   集成测试用真实 Spark 验证「干净数据全 PASS → 注入后失败并留下证据」这条闭环。
 - 结果表读不到（没跑 init / Trino 不可用）时接口返回空列表，治理页照常打开。
@@ -201,6 +206,7 @@ sql/transform/*.sql 头部 @lineage 注释 ──LineageParser──> LineageCat
 
 retention 作业（默认 dry-run）
     ├─ 按 GovernanceCatalog.ASSETS 的 AssetDefinition.retentionDays 找旧分区 → 列出分区与行数
+    ├─ ops.data_readiness 按 checked_ms 留最近 30 天（只删 INVENTORY，GATE 行不动）
     ├─ AUDIT retention.start / retention.done（stdout + ops.retention_audit）
     └─ 仅 --execute 时 DELETE，不 ALTER 业务表
 ```
@@ -213,6 +219,7 @@ retention 作业（默认 dry-run）
   只有 `ingest` / `transform` / `evolve` 登记了写入表——`init` 只建表、`maintain` 只重写文件/清快照，都不改数据语义，
   不产生运行层血缘。记账是旁路，失败只提示不改变作业退出码。
 - 保留期是资产目录的一个字段（`AssetDefinition.retentionDays`），不在 retention 作业里重复维护；`--retention-days` 只作为演示/回归覆盖。
+- `ops.data_readiness` 是时间序列，按 `checked_ms` 而不是 `logical_date` 清理：一次扫描写整个窗口，按业务日删会把最新一批仍需要的日期删掉。只删 `check_kind='INVENTORY'`，GATE 行是调度闸门信号、不能被库存 retention 误删。
 - dry-run 是默认，且同样写前后审计事件——审计的是「评估过什么」，不只是「删过什么」。
 
 ## 11. 敏感列分级与治理告警

@@ -8,7 +8,7 @@
 | **DWD** | 稳定基础分析层，去重后的事实表；对应表 `silver_orders` |
 | **ADS** | 面向分析的汇总表，一般一个度量一张表；对应表 `gold_daily_revenue`（按 天×商户×品类 聚合的 GMV / 退款 / 净收入） |
 | **bronze_orders** | ODS 层表：带 `run_id`（来源批次）与 `source_dt`（上游落地日）；`INSERT` 纯追加，同一批重投会叠重复行（由 silver 的 MERGE 收敛）；3% 重复 + 10% 迟到是夹具属性，不是表的保证 |
-| **source_dt** | `bronze_orders.source_dt`：这一行来自上游哪个 `dt=YYYY-MM-DD` 目录，入湖时从 `source_file` 路径解析生成（`TRY_CAST`，解析不出即为 NULL）。它与 Iceberg 分区是两个口径：分区 `days(event_time)` 回答「业务上属于哪天」，`source_dt` 回答「哪天的投递里进来的」；迟到数据会让两者不一致。`source_dt IS NULL` = 迁移前的历史行，不并进任何一天 |
+| **source_dt** | `bronze_orders.source_dt`：这一行来自上游哪个 `dt=YYYY-MM-DD` 目录，入湖时从 `source_file` 路径解析生成（`TRY_CAST`，解析不出即为 NULL）。它既是列、也是第二个分区字段：列回答「哪天的投递里进来的」，分区让"按投递日汇总入湖量"能裁到当天；`days(event_time)` 则回答「业务上属于哪天」，迟到数据会让两者不一致。`source_dt IS NULL` = 迁移前的历史行，不并进任何一天 |
 | **入湖账** | 按 `source_dt` 汇总 bronze 的唯一口径（`IngestSql.bronzeSourceDtAccounting`）：`row_cnt` / `batch_cnt` / `distinct_orders` / `last_ingest` / `last_run_id`。`batch_cnt > 1` 即同一天重投过，此时行数不能直接当业务量读；CLI 收尾与链路视图共用这一份定义，不各自再拼 `count(*)` |
 | **silver_orders** | DWD 层表：`MERGE bronze→silver` 去重，一行一个订单；`WHEN MATCHED AND s.event_time > t.event_time` 只更新变化行 |
 | **gold_daily_revenue** | ADS 层表：`INSERT OVERWRITE` 生成（按 天/商户/品类），口径由语义层维护 |
@@ -25,6 +25,8 @@
 | **CoW（copy-on-write）** | 默认写入模式（`platform.write-mode=copy-on-write`）；Trino 读 MoR 表跨引擎静默出错风险下，CoW 是更安全默认 |
 | **epoch 毫秒** | 时间的权威表示；`spark.sql.session.timeZone=UTC` 钉死，不依赖会话时区 |
 | **隐藏分区（days(event_time)）** | ODS/DWD 分区按事件时间路由，上游 `dt=` 目录只影响读取范围 |
+| **身份分区（source_dt / dt）** | 挂在 `days(event_time)` 之外的第二个分区字段：`bronze_orders.source_dt`（投递日，查"某天投进来的量"、KPI 按到达聚合）、`silver_orders.dt`（业务日，月历按月汇总、gold 重建按日过滤）。与 `days(event_time)` 一对一，分区数不增长；`ADD PARTITION FIELD` 只改元数据、不动历史文件（历史 spec 由 `maintain` 的 `rewrite_data_files` 逐步收敛） |
+| **视图（MATRIX / CALENDAR）** | `GET /api/pipeline/calendar` 的渲染方式：矩阵（近 14 天逐日逐层）与月历（整月网格）。月历是同一份 `days[]` 的重排、不额外查库；省略时服务端按角色取默认（`BATCH`/`OPS` → 矩阵，`QUERY`/`ANALYST`/`AUDITOR` → 月历） |
 | **语义层** | 指标口径单一源 `platform-common` 的 `SemanticCatalog`；调用方选指标 + 白名单维度，服务端生成 SQL（双方言） |
 | **SSE / 流式推送** | 查询结果、作业跟踪长连接推送（`meta` → `rows` → `done`），不轮询 |
 | **状态库** | Postgres（默认）承担运行状态、配额、审计原文保险箱；`BatchHistoryService` 兜底湖表归档 |
@@ -40,7 +42,7 @@
 | **注入故障** | `--inject-faults`：quality 作业演示开关，往 silver 写两条重复订单号 + 一条负金额，稳定产出失败证据 |
 | **血缘声明** | 写在 `sql/transform/*.sql` 头部注释里的 `@lineage table/column`，由 `LineageParser` 解析，`LineageCatalogTest` 防漂移 |
 | **写入级血缘** | `ops.lineage_runs`：每次作业写表后记 `run_id → table → snapshot_id`；靠快照映射拿版本级血缘，不动业务表结构 |
-| **保留治理** | `retention` 作业按 `GovernanceCatalog.retentionDays` 删旧分区，默认 dry-run；`--execute` 才真删，`--retention-days` 可覆盖天数 |
+| **保留治理** | `retention` 作业按 `GovernanceCatalog.retentionDays` 删旧分区，默认 dry-run；`--execute` 才真删，`--retention-days` 可覆盖天数；同一作业按 `checked_ms` 清理 `ops.data_readiness` 的 `INVENTORY` 行（默认 30 天，`platform.pipeline.readiness-retention-days` 可改） |
 | **保留审计** | `ops.retention_audit`：保留作业每表执行前后各一条 `retention.start/done`，dry-run 同样留痕 |
 
 > 词条会迭代：新增设计决策的同时补充术语。

@@ -15,7 +15,8 @@ G01 的落点不是「换成更真实的假数据」，而是把边界钉死：
 - 契约列缺失或改类型在写数据之前拒绝；上游新增列自动 `ADD COLUMNS`，当次写入；
 - 回填使用独立命名空间 `backfill-<key>`，同一把 key 重跑先删后写，不叠数；
 - bronze 重复量进 `ops.dq_results` 观测，但不阻断——bronze 的幂等仍交给 silver 的 MERGE；
-- `--days` 只是读取窗口，不是水位线；G01.4 未确认前不冒充「数据已齐」。
+- `--days` 是显式读取窗口（覆盖水位线）；日常 `ingest` 从 bronze 的 `max(source_dt)` 水位线之后增量读。
+  这只是「已经入湖到哪一天」的读窗口起点，不是「数据已齐」判定——G01.4 的到齐/迟到仍挂起。
 
 ### 1.1 职责边界（实现时不要越界）
 
@@ -37,7 +38,7 @@ G01 的落点不是「换成更真实的假数据」，而是把边界钉死：
 | G01.1 接入模式登记 | `INGEST_CONTRACT.md` §2 的源表登记表 | 真实字段、delete 策略、一致性语义待上游评审 |
 | G01.2 落地区解耦 | `IngestJob` 只读外部目录；缺目录/无文件/非目录明确失败；造数拆到 `FixtureSourceJob` | 真实上游目录的验收（需要数据） |
 | G01.3 schema 契约 | `IngestSchemaGuard` + V4 自动加列 + 并发冲突重试 + 显式列清单 INSERT | 额外列不再提供时目前是「不写、读成 NULL」，不是硬拒绝；需上游契约确认 |
-| G01.4 水位线 | `--days` 明确为临时读取窗口 | 就绪判定、迟到阈值、异常区全部挂起 |
+| G01.4 水位线 | 日常 `ingest` 用 `max(source_dt)` 定义读窗口起点（P1，2026-12-12） | 到齐判定、迟到阈值、异常区全部挂起 |
 | G01.5 重复投递 | `bronze_duplicate_rate`（WARN）落 `ops.dq_results` | 真实重投/追平路径、阈值确认 |
 | G01.6 回填隔离 | `--backfill --logical-date --backfill-key`，同 key 不跨逻辑日 | `DELETE` + `INSERT` 非同一事务；服务/调度入口依赖 G02.4 |
 
@@ -290,9 +291,11 @@ detail = total=..., distinct=..., duplicate_rows=...
 
 ### 3.5 G01.4 水位线与迟到阈值（挂起）
 
-`--days` 是**临时读取窗口**，不是「数据已齐」判定：
+日常 `ingest` 的**读取窗口**已改为从 bronze 的 `max(source_dt)` 水位线之后增量读（`--days` 保留为显式覆盖，
+无水位线时回退 7 天；见 [PIPELINE_CALENDAR_DESIGN.md](PIPELINE_CALENDAR_DESIGN.md) P1）。但这个水位线只是
+「**已经入湖到哪一天**」的窗口起点，不是「数据已齐」判定：
 
-- 窗口按 UTC 今天往前取 n 天，缺一天只跳过；
+- 水位线来自已提交的 bronze 行，回填 / 重投会改变它，不能当迟到阈值；
 - 窗口内只要有一个 parquet 就继续，无法回答「某逻辑日到齐没有」；
 - 迟到数据已经由 Iceberg 的 `days(event_time)` 隐藏分区自动归位，**不要**改成按落地日期分区。
 
@@ -303,7 +306,7 @@ detail = total=..., distinct=..., duplicate_rows=...
 在此之前：
 
 - 不为「到齐/迟到」新增默认阈值；
-- 不把 `--days` 写进 README 当水位线；
+- 不把 `max(source_dt)` 当「数据已齐」或迟到阈值；
 - 就绪信号与依赖门按 [G02_DESIGN.md](G02_DESIGN.md) §3.2 设计（尚未落地）。
 
 ## 4. 变更清单汇总
