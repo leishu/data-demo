@@ -32,6 +32,7 @@ import reactor.core.publisher.Mono;
 import reactor.core.scheduler.Scheduler;
 
 import java.time.Duration;
+import java.time.LocalDate;
 import java.util.List;
 
 /** 批作业编排接口 */
@@ -59,7 +60,7 @@ public class BatchController {
             @Schema(description = "幂等键；重复提交同一键返回同一条运行记录")
             String idempotencyKey,
             @Schema(description = "逻辑日 YYYY-MM-DD，默认 UTC 今天")
-            String logicalDate,
+            LocalDate logicalDate,
             @Schema(description = "运行类型 daily（默认）/ backfill")
             String runKind) {
     }
@@ -69,7 +70,7 @@ public class BatchController {
             @Schema(description = "最多返回多少条，默认 20")
             Integer limit,
             @Schema(description = "只看该逻辑日的运行，YYYY-MM-DD；不传返回最近的所有运行")
-            String date) {
+            LocalDate date) {
     }
 
     /** runs 请求体缺省值：limit 默认 20，date 可为 null。 */
@@ -239,7 +240,7 @@ public class BatchController {
             String job,
             @Parameter(description = "逻辑日 YYYY-MM-DD", example = "2026-12-08")
             @RequestParam
-            String date) {
+            LocalDate date) {
         return Mono.fromCallable(() -> readinessService.check(job, date))
                 .subscribeOn(blocking);
     }

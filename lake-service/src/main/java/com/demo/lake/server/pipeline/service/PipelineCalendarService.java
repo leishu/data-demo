@@ -68,7 +68,6 @@ import java.util.regex.Pattern;
 public class PipelineCalendarService {
 
     private static final Pattern IDENTIFIER = Pattern.compile("[A-Za-z_][A-Za-z0-9_]*");
-    private static final Pattern ISO_DATE = Pattern.compile("\\d{4}-\\d{2}-\\d{2}");
     private static final BigDecimal GMV_TOLERANCE = BigDecimal.valueOf(0.01);
     private static final String NOT_CHECKED = "NOT_CHECKED";
     /** 缓存条目上限：区间/源都是用户可选的，不设上限就是一条只增不减的内存 */
@@ -328,8 +327,8 @@ public class PipelineCalendarService {
 
     /** 查询区间；from/to/source/axis 均可省略，默认近 14 个业务日、矩阵视图。 */
     public PipelineCalendarView calendar(
-            String fromRaw,
-            String toRaw,
+            LocalDate fromRaw,
+            LocalDate toRaw,
             String sourceRaw,
             String axisRaw) {
         return calendar(fromRaw, toRaw, sourceRaw, axisRaw, null, List.of());
@@ -346,8 +345,8 @@ public class PipelineCalendarService {
      * 日期控件里却写着昨天的日期，是最容易被当成「时区还没改」的那种错。</p>
      */
     public PipelineCalendarView calendar(
-            String fromRaw,
-            String toRaw,
+            LocalDate fromRaw,
+            LocalDate toRaw,
             String sourceRaw,
             String axisRaw,
             String viewRaw,
@@ -360,10 +359,10 @@ public class PipelineCalendarService {
             from = today.withDayOfMonth(1);
             to = today.withDayOfMonth(today.lengthOfMonth());
         } else {
-            to = toRaw == null ? today : parseDate(toRaw, "to");
+            to = toRaw == null ? today : toRaw;
             from = fromRaw == null
                     ? (view == PipelineView.CALENDAR ? to.withDayOfMonth(1) : to.minusDays(13))
-                    : parseDate(fromRaw, "from");
+                    : fromRaw;
         }
         validateRange(from, to);
         String source = source(sourceRaw);
@@ -374,11 +373,11 @@ public class PipelineCalendarService {
 
     /** 单日详情；返回四层、RUN/DQ、bronze 批次和一条可复制的后续命令。 */
     public PipelineDayView day(
-            String dateRaw,
+            LocalDate dateRaw,
             String sourceRaw) {
-        LocalDate date = parseDate(dateRaw == null ? "" : dateRaw.trim(), "date");
+        LocalDate date = dateRaw;
         String source = source(sourceRaw);
-        PipelineCalendarView calendar = calendar(date.toString(), date.toString(), source,
+        PipelineCalendarView calendar = calendar(date, date, source,
                 PipelineAxis.BIZ_DATE.name(), PipelineView.MATRIX.name(), List.of());
         DayView day = calendar.days().getFirst();
         List<PipelineRunView> runs = queryRuns(date).rows().stream()
@@ -1489,18 +1488,6 @@ public class PipelineCalendarService {
             return explicit == null ? PipelineView.defaultFor(roles) : explicit;
         } catch (IllegalArgumentException e) {
             throw badRequest("view 只能取 MATRIX 或 CALENDAR: " + viewRaw);
-        }
-    }
-
-    private static LocalDate parseDate(String raw, String field) {
-        String value = raw == null ? "" : raw.trim();
-        if (!ISO_DATE.matcher(value).matches()) {
-            throw badRequest(field + " 必须是 YYYY-MM-DD: " + raw);
-        }
-        try {
-            return LocalDate.parse(value);
-        } catch (DateTimeParseException e) {
-            throw badRequest(field + " 不是合法日期: " + raw);
         }
     }
 

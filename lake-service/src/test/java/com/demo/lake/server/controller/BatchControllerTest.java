@@ -11,6 +11,7 @@ import org.springframework.http.ResponseEntity;
 import reactor.core.scheduler.Schedulers;
 
 import java.time.Instant;
+import java.time.LocalDate;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -50,7 +51,7 @@ class BatchControllerTest {
         BatchJobService service = new BatchJobService(null, null, null, null, null, null, null, null, null, null,
                 Schedulers.immediate()) {
             @Override
-            public RunsView list(int limit, String logicalDate) {
+            public RunsView list(int limit, LocalDate logicalDate) {
                 return VIEW;
             }
         };
@@ -70,19 +71,19 @@ class BatchControllerTest {
 
     @Test
     void 运行列表把逻辑日透传给服务层() {
-        AtomicReference<String> askedDate = new AtomicReference<>("未调用");
+        AtomicReference<LocalDate> askedDate = new AtomicReference<>();
         BatchJobService service = new BatchJobService(null, null, null, null, null, null, null, null, null, null,
                 Schedulers.immediate()) {
             @Override
-            public RunsView list(int limit, String logicalDate) {
+            public RunsView list(int limit, LocalDate logicalDate) {
                 askedDate.set(logicalDate);
                 return VIEW;
             }
         };
         BatchController controller = new BatchController(service, null, null, null, Schedulers.immediate());
 
-        controller.runs(new BatchController.RunsRequest(20, "2026-12-08"), null).block();
-        assertEquals("2026-12-08", askedDate.get(), "date 查询参数必须交给服务层过滤，不能被控制器吞掉");
+        controller.runs(new BatchController.RunsRequest(20, LocalDate.parse("2026-12-08")), null).block();
+        assertEquals(LocalDate.parse("2026-12-08"), askedDate.get(), "date 查询参数必须交给服务层过滤，不能被控制器吞掉");
     }
 
     @Test

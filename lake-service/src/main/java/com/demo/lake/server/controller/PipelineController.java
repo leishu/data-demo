@@ -20,6 +20,7 @@ import reactor.core.publisher.Mono;
 import reactor.core.scheduler.Scheduler;
 
 import java.security.Principal;
+import java.time.LocalDate;
 import java.util.List;
 
 /** 数据到达与处理监控（P0-3 只读接口；不触发作业）。 */
@@ -35,9 +36,9 @@ public class PipelineController {
     /** 日历查询的请求体：5 个业务参数收拢到一处；Principal 是容器注入，不进 body。 */
     public record CalendarRequest(
             @Schema(description = "起始业务日 YYYY-MM-DD；矩阵缺省=to-13，月历缺省=to 所在月 1 日")
-            String from,
+            LocalDate from,
             @Schema(description = "结束业务日 YYYY-MM-DD；缺省=UTC 今天")
-            String to,
+            LocalDate to,
             @Schema(description = "源名；缺省取 lake.batch.ingest-source 目录名")
             String source,
             @Schema(description = "KPI 归集口径 BIZ_DATE | ARRIVAL_DATE")
@@ -75,7 +76,7 @@ public class PipelineController {
     public Mono<PipelineDayView> day(
             @Parameter(description = "业务日 YYYY-MM-DD")
             @PathVariable
-            String date,
+            LocalDate date,
             @Parameter(description = "源名；缺省取 lake.batch.ingest-source 目录名")
             @RequestParam(required = false)
             String source) {

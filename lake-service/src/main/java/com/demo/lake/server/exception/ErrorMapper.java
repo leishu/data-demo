@@ -45,6 +45,14 @@ public final class ErrorMapper {
     }
 
     public static Mapped map(Throwable error) {
+        // 领域异常（自带错误码）优先：Jackson/WebFlux 常把绑定阶段的 ApiException 包进
+        // ServerWebInputException，若按 cause 链从外到内匹配会先命中框架的通用 400，
+        // 丢掉 BATCH_KEY_INVALID 这种业务码。先单独扫一遍领域异常，再走框架兜底。
+        for (Throwable cause = error; cause != null; cause = cause.getCause() == cause ? null : cause.getCause()) {
+            if (cause instanceof CodedException coded) {
+                return mapped(coded.code(), cause.getMessage(), coded.details(), null);
+            }
+        }
         for (Throwable cause = error; cause != null; cause = cause.getCause() == cause ? null : cause.getCause()) {
             Mapped mapped = direct(cause);
             if (mapped != null) {

@@ -104,6 +104,36 @@ public Mono<PipelineCalendarView> calendar(
         Principal principal) {
 ```
 
+## 2.3 日期参数用 LocalDate，不用 String
+
+- **所有 HTTP 日期参数（JSON body 字段、`@RequestParam`、`@PathVariable`）一律用 `java.time.LocalDate`**，不用 String 表示 `YYYY-MM-DD`。service 层方法签名同样收 `LocalDate`，内部 SQL 绑定直接用 `java.sql.Date.valueOf(date)`，不要再各自 `LocalDate.parse`。
+- **缺省语义**：`null` / 空白表示「调用方省略」，由 service 派生缺省值（如 UTC 今天 / `to-13`）；不要用空串占位。格式校验前移到请求绑定层，service 只处理合法日期。
+- **错误契约统一走 `ApiDates`**：Jackson 3 反序列化器与 WebFlux 的 `String → LocalDate` 转换器都调用 `support/ApiDates`，非法日期抛 `ApiException(BATCH_KEY_INVALID)`（`date 必须是 YYYY-MM-DD: ...`）。`ErrorMapper` 沿 cause 链优先取领域异常，保证被框架包装后仍返回业务码而非通用 400。
+- 前端仍传 ISO 字符串（`YYYY-MM-DD`），JSON body 与路径/查询参数都无需改动；lake-ui、mock、脚本、Airflow DAG 保持原样。
+- 锁定契约的测试：`support/ApiDatesTest`（空白/合法/非法/注入串 + Jackson 反序列化器）；service 层不再重复测日期格式。
+
+正例：
+
+```java
+public record RunsRequest(
+        @Schema(description = "最多返回多少条，默认 20")
+        Integer limit,
+        @Schema(description = "只看该逻辑日的运行，YYYY-MM-DD")
+        LocalDate date) {
+}
+
+public RunsView list(int limit, LocalDate logicalDate) { ... }
+```
+
+反例：
+
+```java
+// 别再用 String 收日期，然后在每个 service 里重复 parse + 抛错误
+public RunsView list(int limit, String logicalDate) {
+    LocalDate filter = parseFilterDate(logicalDate); // ← 已不允许
+}
+```
+
 ## 3. 一行一条语句
 
 - **一行只写一条语句**：分号后直接换行，不要把两条语句挤在同一行；`for` 三段式例外。

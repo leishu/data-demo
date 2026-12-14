@@ -14,7 +14,6 @@ import org.springframework.stereotype.Service;
 
 import java.time.Instant;
 import java.time.LocalDate;
-import java.time.format.DateTimeParseException;
 import java.util.List;
 import java.util.Map;
 import java.util.regex.Pattern;
@@ -51,14 +50,8 @@ public class ReadinessService {
      */
     public ReadinessView check(
             String job,
-            String logicalDate) {
-        LocalDate date;
-        try {
-            date = LocalDate.parse(logicalDate == null ? "" : logicalDate.trim());
-        } catch (DateTimeParseException e) {
-            throw new ApiException(ErrorCode.BATCH_KEY_INVALID,
-                    "date 必须是 YYYY-MM-DD: " + logicalDate, Map.of());
-        }
+            LocalDate logicalDate) {
+        LocalDate date = logicalDate;
         String source = sourceFor(job);
         int ttlMinutes = properties.getBatch().getReadinessTtlMinutes();
         String table = table();

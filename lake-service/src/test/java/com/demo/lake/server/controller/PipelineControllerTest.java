@@ -31,12 +31,13 @@ class PipelineControllerTest {
 
         PipelineCalendarView returned = controller.calendar(
                 new PipelineController.CalendarRequest(
-                        "2026-12-01", "2026-12-11", "orders", "ARRIVAL_DATE", "CALENDAR"),
+                        LocalDate.parse("2026-12-01"), LocalDate.parse("2026-12-11"),
+                        "orders", "ARRIVAL_DATE", "CALENDAR"),
                 null).block();
 
         assertSame(view, returned);
-        assertEquals("2026-12-01", service.from);
-        assertEquals("2026-12-11", service.to);
+        assertEquals(LocalDate.parse("2026-12-01"), service.from);
+        assertEquals(LocalDate.parse("2026-12-11"), service.to);
         assertEquals("orders", service.source);
         assertEquals("ARRIVAL_DATE", service.axis);
         assertEquals("CALENDAR", service.view);
@@ -68,10 +69,10 @@ class PipelineControllerTest {
         FakeCalendarService service = new FakeCalendarService(null, view);
         PipelineController controller = new PipelineController(service, Schedulers.immediate());
 
-        PipelineDayView returned = controller.day("2026-12-01", "orders").block();
+        PipelineDayView returned = controller.day(LocalDate.parse("2026-12-01"), "orders").block();
 
         assertSame(view, returned);
-        assertEquals("2026-12-01", service.date);
+        assertEquals(LocalDate.parse("2026-12-01"), service.date);
         assertEquals("orders", service.source);
     }
 
@@ -111,13 +112,13 @@ class PipelineControllerTest {
     private static final class FakeCalendarService extends PipelineCalendarService {
         private final PipelineCalendarView calendarView;
         private final PipelineDayView dayView;
-        private String from;
-        private String to;
+        private LocalDate from;
+        private LocalDate to;
         private String source;
         private String axis;
         private String view;
         private List<String> roles = List.of();
-        private String date;
+        private LocalDate date;
 
         FakeCalendarService(PipelineCalendarView calendarView, PipelineDayView dayView) {
             super(null, null, null, null);
@@ -127,8 +128,8 @@ class PipelineControllerTest {
 
         @Override
         public PipelineCalendarView calendar(
-                String fromRaw,
-                String toRaw,
+                LocalDate fromRaw,
+                LocalDate toRaw,
                 String sourceRaw,
                 String axisRaw,
                 String viewRaw,
@@ -143,7 +144,7 @@ class PipelineControllerTest {
         }
 
         @Override
-        public PipelineDayView day(String dateRaw, String sourceRaw) {
+        public PipelineDayView day(LocalDate dateRaw, String sourceRaw) {
             this.date = dateRaw;
             this.source = sourceRaw;
             return dayView;

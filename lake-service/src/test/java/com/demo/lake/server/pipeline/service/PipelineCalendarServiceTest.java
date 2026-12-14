@@ -48,7 +48,7 @@ class PipelineCalendarServiceTest {
         FakeQueries queryFake = completeDayQueries();
         PipelineCalendarService service = service(queryFake, new LakeProperties(), NOW, 1, 2);
 
-        PipelineCalendarView view = service.calendar(DAY, DAY, "orders", "BIZ_DATE");
+        PipelineCalendarView view = service.calendar(DATE, DATE, "orders", "BIZ_DATE");
 
         assertEquals(9, queryFake.queryCount);
         assertEquals(1, view.days().size());
@@ -103,7 +103,7 @@ class PipelineCalendarServiceTest {
         queryFake.respond(0, result(List.of(Arrays.asList(DAY, "false", null, "0", "0", null, null, "1", "scan"))));
         PipelineCalendarService service = service(queryFake, new LakeProperties(), NOW, 0, 0);
 
-        DayView scannedEmpty = service.calendar(DAY, DAY, "orders", null).days().getFirst();
+        DayView scannedEmpty = service.calendar(DATE, DATE, "orders", null).days().getFirst();
         assertEquals(PipelineStatus.NO_DATA, scannedEmpty.cells().getFirst().status());
         assertEquals(PipelineStatus.NO_DATA, scannedEmpty.cells().get(1).status());
         assertEquals(PipelineStatus.NO_DATA, scannedEmpty.cells().get(2).status());
@@ -111,7 +111,7 @@ class PipelineCalendarServiceTest {
 
         FakeQueries unscannedQueries = emptyQueries();
         DayView unscanned = service(unscannedQueries, new LakeProperties(), NOW, 0, 0)
-                .calendar(DAY, DAY, "orders", null).days().getFirst();
+                .calendar(DATE, DATE, "orders", null).days().getFirst();
         assertEquals(PipelineStatus.UNKNOWN, unscanned.cells().getFirst().status());
         assertEquals(PipelineStatus.NO_DATA, unscanned.cells().get(1).status());
         // 「未扫描」不能拿 0 冒充：一行都没有时 files/bytes/ready 必须是 null，
@@ -128,7 +128,7 @@ class PipelineCalendarServiceTest {
         queryFake.failedQueries = Set.of(5); // query 6 ADS
         PipelineCalendarService service = service(queryFake, new LakeProperties(), NOW, 0, 0);
 
-        PipelineCalendarView view = service.calendar(DAY, DAY, "orders", null);
+        PipelineCalendarView view = service.calendar(DATE, DATE, "orders", null);
         DayView day = view.days().getFirst();
         assertEquals(PipelineStatus.UNKNOWN, day.cells().get(3).status());
         assertNotEquals(PipelineStatus.UNKNOWN, day.cells().getFirst().status());
@@ -142,7 +142,7 @@ class PipelineCalendarServiceTest {
         FakeQueries allFailed = emptyQueries();
         allFailed.failedQueries = Set.of(0, 2, 3, 4, 5); // LANDING ODS DWD ADS
         ApiException exception = assertThrows(ApiException.class,
-                () -> service(allFailed, new LakeProperties(), NOW, 0, 0).calendar(DAY, DAY, null, null));
+                () -> service(allFailed, new LakeProperties(), NOW, 0, 0).calendar(DATE, DATE, null, null));
         assertEquals(ErrorCode.QUERY_ENGINE_UNAVAILABLE, exception.code());
     }
 
@@ -151,7 +151,7 @@ class PipelineCalendarServiceTest {
         FakeQueries queryFake = completeDayQueries();
         queryFake.failedQueries = Set.of(6, 7); // RUN DQ
         PipelineCalendarView view = service(queryFake, new LakeProperties(), NOW, 0, 0)
-                .calendar(DAY, DAY, "orders", null);
+                .calendar(DATE, DATE, "orders", null);
         DayView day = view.days().getFirst();
         assertTrue(day.cells().stream().allMatch(cell -> cell.status() == PipelineStatus.OK));
         assertEquals(0, day.run().count());
@@ -166,7 +166,7 @@ class PipelineCalendarServiceTest {
         queryFake.respond(4, result(List.of(Arrays.asList(DAY, "1170", "8", "128000.00", "1"))));
         queryFake.respond(5, result(List.of(Arrays.asList(DAY, "42", "1162", "128000.02", "1"))));
         DayView day = service(queryFake, new LakeProperties(), NOW, 0, 0)
-                .calendar(DAY, DAY, "orders", null).days().getFirst();
+                .calendar(DATE, DATE, "orders", null).days().getFirst();
         assertEquals(0, day.reconcile().goldOrderCntDelta());
         assertEquals(0, day.reconcile().goldGmvDelta().compareTo(new BigDecimal("0.02")));
         assertEquals(PipelineStatus.PARTIAL, day.cells().get(3).status());
@@ -186,7 +186,7 @@ class PipelineCalendarServiceTest {
         FakeQueries queryFake = emptyQueries();
         queryFake.respond(7, result(rows));
         return service(queryFake, new LakeProperties(), NOW, 0, 0)
-                .calendar(DAY, DAY, "orders", null).days().getFirst().dq().status();
+                .calendar(DATE, DATE, "orders", null).days().getFirst().dq().status();
     }
 
     @Test
@@ -198,7 +198,7 @@ class PipelineCalendarServiceTest {
         queryFake.respond(5, result(List.of(Arrays.asList(DAY, "1", "1", "1.00", "1"))));
         PipelineCalendarService service = service(queryFake, new LakeProperties(), NOW, 0, 0);
 
-        DayView day = service.calendar(DAY, DAY, "orders", null).days().getFirst();
+        DayView day = service.calendar(DATE, DATE, "orders", null).days().getFirst();
         assertEquals(0, day.reconcile().dupEvents(), "有事件但最新在次日不是 dupEvents");
         assertEquals(1, day.reconcile().movedOut());
         assertEquals(1, day.reconcile().lateMissing());
@@ -215,7 +215,7 @@ class PipelineCalendarServiceTest {
         FakeQueries queryFake = emptyQueries();
         queryFake.respond(3, result(List.of(Arrays.asList(DAY, "1", "1", "0", "0", "0", "0"))));
         DayView day = service(queryFake, new LakeProperties(), NOW, 0, 0)
-                .calendar(DAY, DAY, "orders", null).days().getFirst();
+                .calendar(DATE, DATE, "orders", null).days().getFirst();
         assertEquals(0, day.reconcile().dupEvents());
         assertEquals(1, day.reconcile().movedOut());
     }
@@ -226,7 +226,7 @@ class PipelineCalendarServiceTest {
         LocalDate future = LocalDate.ofInstant(NOW, ZoneOffset.UTC).plusDays(2);
         FakeQueries queryFake = emptyQueries();
         DayView day = service(queryFake, new LakeProperties(), NOW, 0, 0)
-                .calendar(future.toString(), future.toString(), "orders", null).days().getFirst();
+                .calendar(future, future, "orders", null).days().getFirst();
         assertTrue(day.future());
         assertFalse(day.overdue());
         assertFalse(day.expected());
@@ -239,7 +239,7 @@ class PipelineCalendarServiceTest {
         queryFake.respond(0, result(List.of(Arrays.asList(DAY, "false", "not ready", "1", "100", "1", "FILE_MTIME",
                 "1", "scan"))));
         DayView day = service(queryFake, new LakeProperties(), NOW, 0, 0)
-                .calendar(DAY, DAY, "orders", null).days().getFirst();
+                .calendar(DATE, DATE, "orders", null).days().getFirst();
         assertEquals(PipelineStatus.PARTIAL, day.cells().getFirst().status());
         assertEquals(PipelineStatus.MISSING, day.cells().get(1).status(),
                 "ODS 看落地有文件，不看 ready=false");
@@ -253,7 +253,7 @@ class PipelineCalendarServiceTest {
                 Arrays.asList("yesterday", "100", "4", "1"))));
         PipelineCalendarService service = service(queryFake, new LakeProperties(), NOW, 0, 0);
 
-        PipelineCalendarView history = service.calendar("2025-01-01", "2025-01-14", "orders", "ARRIVAL_DATE");
+        PipelineCalendarView history = service.calendar(LocalDate.parse("2025-01-01"), LocalDate.parse("2025-01-14"), "orders", "ARRIVAL_DATE");
 
         assertEquals(14, history.days().size());
         assertEquals(14, history.kpi().range().bizDates());
@@ -279,7 +279,7 @@ class PipelineCalendarServiceTest {
         PipelineCalendarService service = service(queryFake, new LakeProperties(), NOW, 0, 0);
 
         PipelineCalendarView view = service.calendar(
-                DAY, nextDate.toString(), "orders", "ARRIVAL_DATE");
+                DATE, nextDate, "orders", "ARRIVAL_DATE");
 
         assertEquals(2, view.days().size(), "days[] 始终按业务日返回");
         assertEquals(List.of(DATE, nextDate), view.days().stream().map(DayView::date).toList());
@@ -339,7 +339,7 @@ class PipelineCalendarServiceTest {
                 String.valueOf(arrivedMs), "SUCCESS_MARKER", "1", "scan"))));
 
         PipelineCalendarView view = service(queryFake, new LakeProperties(), NOW, 0, 0)
-                .calendar(bizDate.toString(), bizDate.toString(), "orders", "ARRIVAL_DATE");
+                .calendar(bizDate, bizDate, "orders", "ARRIVAL_DATE");
 
         assertEquals(LocalDate.of(2026, 12, 12), view.kpi().arrivalDays().getFirst().date());
         assertEquals(bizDate, view.days().getFirst().date(), "days[] 仍按业务日，不跟着展示时区改");
@@ -421,9 +421,9 @@ class PipelineCalendarServiceTest {
     void cacheKeyIncludesViewSoTheTwoLayoutsDoNotShareAnEntry() {
         FakeQueries queryFake = emptyQueries();
         PipelineCalendarService service = service(queryFake, new LakeProperties(), NOW, 0, 0);
-        service.calendar(DAY, DAY, "orders", null, "MATRIX", List.of());
-        service.calendar(DAY, DAY, "orders", null, "CALENDAR", List.of());
-        service.calendar(DAY, DAY, "orders", null, "CALENDAR", List.of());
+        service.calendar(DATE, DATE, "orders", null, "MATRIX", List.of());
+        service.calendar(DATE, DATE, "orders", null, "CALENDAR", List.of());
+        service.calendar(DATE, DATE, "orders", null, "CALENDAR", List.of());
         assertEquals(18, queryFake.queryCount, "第二个视图要真查一次，第三次命中缓存");
     }
 
@@ -431,10 +431,10 @@ class PipelineCalendarServiceTest {
     void invalidViewIsBadRequest() {
         PipelineCalendarService service = service(emptyQueries(), new LakeProperties(), NOW, 0, 0);
         assertEquals(ErrorCode.CLIENT_BAD_REQUEST, assertThrows(ApiException.class,
-                () -> service.calendar(DAY, DAY, "orders", null, "MONTH", List.of())).code());
+                () -> service.calendar(DATE, DATE, "orders", null, "MONTH", List.of())).code());
         // 大小写与首尾空白按容错处理：calendar / " CALENDAR " 都是月历，不是非法值
         assertEquals(PipelineView.CALENDAR,
-                service.calendar(DAY, DAY, "orders", null, " calendar ", List.of()).view());
+                service.calendar(DATE, DATE, "orders", null, " calendar ", List.of()).view());
     }
 
     @Test
@@ -453,7 +453,7 @@ class PipelineCalendarServiceTest {
         LakeProperties properties = new LakeProperties();
         properties.getPipeline().setArrivalDeadlineHour(6);
         PipelineCalendarService service = service(queryFake, properties, deadline, 0, 0);
-        DayView overdue = service.calendar(DAY, DAY, "orders", null).days().getFirst();
+        DayView overdue = service.calendar(DATE, DATE, "orders", null).days().getFirst();
         assertTrue(overdue.overdue());
         assertEquals(PipelineStatus.NO_DATA, overdue.cells().getFirst().status());
 
@@ -461,7 +461,7 @@ class PipelineCalendarServiceTest {
         staleQueries.respond(0, result(List.of(Arrays.asList(DAY, "false", null, "0", "0", null, null,
                 String.valueOf(deadline.toEpochMilli() - 7 * 60 * 60 * 1000), "scan"))));
         DayView stale = service(staleQueries, properties, deadline, 0, 0)
-                .calendar(DAY, DAY, "orders", null).days().getFirst();
+                .calendar(DATE, DATE, "orders", null).days().getFirst();
         assertFalse(stale.overdue(), "库存过期时不判 overdue");
     }
 
@@ -479,10 +479,10 @@ class PipelineCalendarServiceTest {
         properties.getPipeline().setCacheSeconds(120);
         PipelineCalendarService service = service(queryFake, properties, NOW, 0, 0);
 
-        service.calendar(DAY, DAY, "orders", "BIZ_DATE");
-        service.calendar(DAY, DAY, "orders", "BIZ_DATE");
+        service.calendar(DATE, DATE, "orders", "BIZ_DATE");
+        service.calendar(DATE, DATE, "orders", "BIZ_DATE");
         assertEquals(9, queryFake.queryCount);
-        service.calendar(DAY, DAY, "orders", "ARRIVAL_DATE");
+        service.calendar(DATE, DATE, "orders", "ARRIVAL_DATE");
         assertEquals(18, queryFake.queryCount);
     }
 
@@ -496,13 +496,13 @@ class PipelineCalendarServiceTest {
         properties.getPipeline().setCacheSeconds(120);
         PipelineCalendarService service = service(queryFake, properties, NOW, 0, 0);
 
-        PipelineCalendarView broken = service.calendar(DAY, DAY, "orders", "BIZ_DATE");
+        PipelineCalendarView broken = service.calendar(DATE, DATE, "orders", "BIZ_DATE");
         assertEquals("QUERY_FAILED", broken.warnings().getFirst().code());
         assertNull(broken.days().getFirst().cells().get(1).batches(), "读不到必须是未知，不能是 0 批");
         assertEquals(9, queryFake.queryCount);
 
         queryFake.failedQueries = Set.of();
-        PipelineCalendarView healed = service.calendar(DAY, DAY, "orders", "BIZ_DATE");
+        PipelineCalendarView healed = service.calendar(DATE, DATE, "orders", "BIZ_DATE");
         assertTrue(healed.warnings().isEmpty(), "重试用例本身没失败：这次不该再带 QUERY_FAILED");
         assertEquals(18, queryFake.queryCount, "失败的结果不进缓存：下一次请求必须真查");
     }
@@ -515,7 +515,7 @@ class PipelineCalendarServiceTest {
         queryFake.failedQueries = Set.of(3); // query 4 = DWD 对账
         PipelineCalendarService service = service(queryFake, new LakeProperties(), NOW, 0, 0);
 
-        CellView ods = service.calendar(DAY, DAY, "orders", null).days().getFirst().cells().get(1);
+        CellView ods = service.calendar(DATE, DATE, "orders", null).days().getFirst().cells().get(1);
 
         assertEquals(1L, ods.batches(), "批次来自入湖账，不受对账失败影响");
         assertEquals(1200L, ods.ingestRows());
@@ -533,7 +533,7 @@ class PipelineCalendarServiceTest {
         freshQueries.respond(0, result(List.of(Arrays.asList(DAY, "true", null, "96", "1024",
                 String.valueOf(arrivedMs(DATE)), "SUCCESS_MARKER", String.valueOf(fourHoursAgo), "scan"))));
         PipelineCalendarView fresh = service(freshQueries, new LakeProperties(), NOW, 0, 0)
-                .calendar(DAY, DAY, "orders", null);
+                .calendar(DATE, DATE, "orders", null);
         assertEquals(Boolean.FALSE, fresh.days().getFirst().cells().getFirst().stale());
         assertFalse(fresh.kpi().scan().stale());
 
@@ -543,7 +543,7 @@ class PipelineCalendarServiceTest {
         staleQueries.respond(0, result(List.of(Arrays.asList(DAY, "true", null, "96", "1024",
                 String.valueOf(arrivedMs(DATE)), "SUCCESS_MARKER", String.valueOf(sevenHoursAgo), "scan"))));
         PipelineCalendarView stale = service(staleQueries, new LakeProperties(), NOW, 0, 0)
-                .calendar(DAY, DAY, "orders", null);
+                .calendar(DATE, DATE, "orders", null);
         assertEquals(Boolean.TRUE, stale.days().getFirst().cells().getFirst().stale());
         assertTrue(stale.kpi().scan().stale());
     }
@@ -573,7 +573,7 @@ class PipelineCalendarServiceTest {
                 "run-1"))));
         PipelineCalendarService service = service(queryFake, new LakeProperties(), NOW, 0, 0);
 
-        PipelineDayView view = service.day(DAY, "orders");
+        PipelineDayView view = service.day(DATE, "orders");
 
         assertEquals(DATE, view.date());
         assertEquals("orders", view.source());
@@ -627,7 +627,7 @@ class PipelineCalendarServiceTest {
         queryFake.respond(8, result(List.of(Arrays.asList(DAY, "DWD", String.valueOf(doneMs), "run-dwd-first"))));
         queryFake.respond(13, result(List.of(Arrays.asList(DAY, "DWD", String.valueOf(doneMs), "run-dwd-first"))));
 
-        PipelineDayView view = service(queryFake, new LakeProperties(), NOW, 0, 0).day(DAY, "orders");
+        PipelineDayView view = service(queryFake, new LakeProperties(), NOW, 0, 0).day(DATE, "orders");
 
         assertEquals(2, view.layerWrites().size(), "DWD 一条首次完成，ADS 一条最近写入");
         PipelineDayView.PipelineLayerWriteView write = view.layerWrites().getFirst();
@@ -643,7 +643,7 @@ class PipelineCalendarServiceTest {
         // 给回填命令等于让运维按猜测动手，只应让他先分清「读不到」和「真缺」
         FakeQueries queryFake = completeDayQueries();
         queryFake.failedQueries = Set.of(5);
-        PipelineDayView view = service(queryFake, new LakeProperties(), NOW, 0, 0).day(DAY, "orders");
+        PipelineDayView view = service(queryFake, new LakeProperties(), NOW, 0, 0).day(DATE, "orders");
         assertFalse(view.nextAction().contains("bin/dev-batch.sh"), view.nextAction());
         assertTrue(view.nextAction().contains("读不到"), view.nextAction());
     }
@@ -652,7 +652,7 @@ class PipelineCalendarServiceTest {
     void nextActionProvidesCopyableBackfillCommandForDataGap() {
         FakeQueries queryFake = completeDayQueries();
         queryFake.respond(3, result(List.of(Arrays.asList(DAY, "1", "1", "1", "0", "0", "1"))));
-        PipelineDayView view = service(queryFake, new LakeProperties(), NOW, 0, 0).day(DAY, "orders");
+        PipelineDayView view = service(queryFake, new LakeProperties(), NOW, 0, 0).day(DATE, "orders");
         assertTrue(view.nextAction().contains("bin/dev-batch.sh --job"), view.nextAction());
         assertTrue(view.nextAction().contains("--backfill --logical-date " + DAY), view.nextAction());
         // 不带 --backfill-key 的命令在 CLI 上会被 RunIds.resolveBackfill 直接拒绝，复制即失败。
@@ -667,7 +667,7 @@ class PipelineCalendarServiceTest {
         FakeQueries noRows = completeDayQueries();
         noRows.respond(3, result(List.of()));
         DayView dayWithoutRows = service(noRows, new LakeProperties(), NOW, 0, 0)
-                .calendar(DAY, DAY, "orders", null).days().getFirst();
+                .calendar(DATE, DATE, "orders", null).days().getFirst();
         assertNull(dayWithoutRows.reconcile(), "该日对账窗口内无事件 → 不给对账数字");
         assertEquals(PipelineStatus.OK, dayWithoutRows.cells().getLast().status(),
                 "gold 有行时 ADS 仍按行数判，不因为对账缺口径就降级");
@@ -675,7 +675,7 @@ class PipelineCalendarServiceTest {
         FakeQueries failed = completeDayQueries();
         failed.failedQueries = Set.of(3);
         DayView dayWithFailedQuery = service(failed, new LakeProperties(), NOW, 0, 0)
-                .calendar(DAY, DAY, "orders", null).days().getFirst();
+                .calendar(DATE, DATE, "orders", null).days().getFirst();
         assertNull(dayWithFailedQuery.reconcile(), "对账查询失败 → 读不到不等于对平");
     }
 
@@ -684,7 +684,7 @@ class PipelineCalendarServiceTest {
         // 抽屉里写「这一天没有对账数据」时，这句结论不能同时说「对账无残差」
         FakeQueries queryFake = completeDayQueries();
         queryFake.respond(3, result(List.of()));
-        PipelineDayView view = service(queryFake, new LakeProperties(), NOW, 0, 0).day(DAY, "orders");
+        PipelineDayView view = service(queryFake, new LakeProperties(), NOW, 0, 0).day(DATE, "orders");
         assertFalse(view.nextAction().contains("对账无残差"), view.nextAction());
         assertTrue(view.nextAction().contains("没有可用的跨层对账"), view.nextAction());
     }
@@ -698,14 +698,14 @@ class PipelineCalendarServiceTest {
                 Arrays.asList(DAY, "DWD", "1700000000000"),
                 Arrays.asList(DAY, "ADS", "1700001000000"))));
         DayView withFirstDone = service(withProgress, new LakeProperties(), NOW, 0, 0)
-                .calendar(DAY, DAY, "orders", null).days().getFirst();
+                .calendar(DATE, DATE, "orders", null).days().getFirst();
         assertEquals(1_700_000_000_000L, withFirstDone.cells().get(2).lastUpdatedMs());
         assertEquals("FIRST_DONE", withFirstDone.cells().get(2).lastWriteBasis());
         assertEquals(1_700_001_000_000L, withFirstDone.cells().get(3).lastUpdatedMs());
         assertEquals("FIRST_DONE", withFirstDone.cells().get(3).lastWriteBasis());
 
         DayView withoutProgress = service(completeDayQueries(), new LakeProperties(), NOW, 0, 0)
-                .calendar(DAY, DAY, "orders", null).days().getFirst();
+                .calendar(DATE, DATE, "orders", null).days().getFirst();
         assertEquals(arrivedMs(DATE) + 4 * 60 * 60 * 1000L, withoutProgress.cells().get(2).lastUpdatedMs());
         assertEquals("LAST_WRITE", withoutProgress.cells().get(2).lastWriteBasis());
         assertEquals("LAST_WRITE", withoutProgress.cells().get(3).lastWriteBasis());
@@ -722,7 +722,7 @@ class PipelineCalendarServiceTest {
             List<java.util.concurrent.CompletableFuture<PipelineCalendarView>> calls = new ArrayList<>();
             for (int i = 0; i < callers; i++) {
                 calls.add(java.util.concurrent.CompletableFuture.supplyAsync(
-                        () -> service.calendar(DAY, DAY, "orders", "BIZ_DATE"), executor));
+                        () -> service.calendar(DATE, DATE, "orders", "BIZ_DATE"), executor));
             }
             for (java.util.concurrent.CompletableFuture<PipelineCalendarView> call : calls) {
                 call.get();
@@ -734,21 +734,21 @@ class PipelineCalendarServiceTest {
     }
 
     @Test
-    void invalidRangeFormatAndSpanAreRejectedWithoutTruncation() {
+    void invalidRangeAndViewAndSpanAreRejectedWithoutTruncation() {
         PipelineCalendarService service = service(emptyQueries(), new LakeProperties(), NOW, 0, 0);
-        assertThrows(ApiException.class, () -> service.calendar("2026-12-11", "2026-12-10", null, null));
-        assertThrows(ApiException.class, () -> service.calendar("2026-02-30", "2026-12-10", null, null));
-        assertThrows(ApiException.class, () -> service.calendar("2026-12-10", "not-a-date", null, null));
-        assertThrows(ApiException.class, () -> service.calendar("2026-12-10", "2026-12-10", null, "BAD"));
+        assertThrows(ApiException.class, () -> service.calendar(LocalDate.parse("2026-12-11"), LocalDate.parse("2026-12-10"), null, null));
+        // 日期格式校验已前移到请求绑定层（ApiDates）：service 只收 LocalDate，
+        // "2026-02-30" / "not-a-date" 这类字符串到不了这里，由 ApiDatesTest 覆盖。
+        assertThrows(ApiException.class, () -> service.calendar(LocalDate.parse("2026-12-10"), LocalDate.parse("2026-12-10"), null, "BAD"));
         ApiException tooLong = assertThrows(ApiException.class,
-                () -> service.calendar("2026-01-01", "2026-12-11", null, null));
+                () -> service.calendar(LocalDate.parse("2026-01-01"), LocalDate.parse("2026-12-11"), null, null));
         assertEquals(ErrorCode.CLIENT_BAD_REQUEST, tooLong.code());
     }
 
     @Test
     void queryParametersBindDatesAndReconciliationScansOneExtraDay() {
         FakeQueries queryFake = emptyQueries();
-        service(queryFake, new LakeProperties(), NOW, 0, 0).calendar(DAY, DAY, "orders", null);
+        service(queryFake, new LakeProperties(), NOW, 0, 0).calendar(DATE, DATE, "orders", null);
         Object[] reconcileParams = queryFake.params.get(3);
         assertEquals("orders", queryFake.params.getFirst()[0]);
         assertEquals(java.sql.Date.valueOf(DATE), queryFake.params.getFirst()[1]);
@@ -783,7 +783,7 @@ class PipelineCalendarServiceTest {
                 Arrays.asList(DAY, "ADS", String.valueOf(adsFirstDone)))));
 
         DayView day = service(queryFake, new LakeProperties(), NOW, 0, 0)
-                .calendar(DAY, DAY, "orders", null).days().getFirst();
+                .calendar(DATE, DATE, "orders", null).days().getFirst();
 
         assertEquals("ADS", day.completion().layer());
         assertEquals(PipelineCalendarView.CompletionView.FIRST_DONE, day.completion().basis());
@@ -799,7 +799,7 @@ class PipelineCalendarServiceTest {
         long adsLastWrite = arrivedMs + 4 * 60 * 60 * 1000L + 15 * 60 * 1000L;
 
         DayView day = service(completeDayQueries(), new LakeProperties(), NOW, 0, 0)
-                .calendar(DAY, DAY, "orders", null).days().getFirst();
+                .calendar(DATE, DATE, "orders", null).days().getFirst();
 
         assertEquals(PipelineCalendarView.CompletionView.LAST_WRITE, day.completion().basis());
         assertEquals("ADS", day.completion().layer());

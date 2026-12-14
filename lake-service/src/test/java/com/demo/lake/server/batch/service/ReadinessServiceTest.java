@@ -3,18 +3,18 @@ package com.demo.lake.server.batch.service;
 import com.demo.lake.common.config.PlatformConfig;
 import com.demo.lake.server.batch.model.ReadinessView;
 import com.demo.lake.server.config.LakeProperties;
-import com.demo.lake.server.exception.ApiException;
 import com.demo.lake.server.query.model.QueryResult;
 import com.demo.lake.server.query.service.QueryService;
 import org.junit.jupiter.api.Test;
 
 import java.sql.Date;
+import java.time.LocalDate;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** 就绪查询必须走 ? 绑定，并且按 source 过滤，不能靠日期字符串拼 SQL。 */
@@ -25,7 +25,7 @@ class ReadinessServiceTest {
         AtomicReference<Object[]> captured = new AtomicReference<>();
         ReadinessService service = service(captured, props -> props.getBatch().setIngestSource("/data/orders"));
 
-        ReadinessView view = service.check("ingest", "2026-12-01");
+        ReadinessView view = service.check("ingest", LocalDate.parse("2026-12-01"));
 
         assertFalse(view.ready());
         assertEquals("orders", view.source());
@@ -35,10 +35,11 @@ class ReadinessServiceTest {
     }
 
     @Test
-    void 非法日期直接拒绝() {
+    void 日期是LocalDate入参不再有字符串注入面() {
+        // check 只接受 LocalDate，"2026-12-01' OR true --" 这类字符串无法进入 service；
+        // 非法字符串的拒绝由请求绑定层 ApiDates 负责，见 ApiDatesTest。
         ReadinessService service = service(new AtomicReference<>(), props -> { });
-        assertThrows(ApiException.class,
-                () -> service.check("ingest", "2026-12-01' OR true --"));
+        assertDoesNotThrow(() -> service.check("ingest", LocalDate.parse("2026-12-01")));
     }
 
     @Test
@@ -49,7 +50,7 @@ class ReadinessServiceTest {
             props.getBatch().getReadinessSources().put("transform", "orders_archive");
         });
 
-        ReadinessView view = service.check("transform", "2026-12-01");
+        ReadinessView view = service.check("transform", LocalDate.parse("2026-12-01"));
 
         assertEquals("orders_archive", view.source());
         assertEquals("orders_archive", captured.get()[0]);
@@ -62,7 +63,7 @@ class ReadinessServiceTest {
         AtomicReference<String> capturedSql = new AtomicReference<>();
         ReadinessService service = service(new AtomicReference<>(), capturedSql, props -> { });
 
-        service.check("ingest", "2026-12-01");
+        service.check("ingest", LocalDate.parse("2026-12-01"));
 
         String sql = capturedSql.get();
         assertTrue(sql.contains("check_kind = 'GATE'"), sql);

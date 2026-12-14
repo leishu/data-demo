@@ -400,14 +400,14 @@ class BatchJobServiceTest {
     @Test
     void 同一逻辑日的失败重提复用runId重新排队() {
         BatchJobService service = newService(props("/bin/echo {job}"));
-        BatchRun first = service.submit(LakeJobs.INGEST, null, "2026-12-08", "daily");
+        BatchRun first = service.submit(LakeJobs.INGEST, null, LocalDate.parse("2026-12-08"), "daily");
         assertEquals(RunKind.DAILY, first.runKind());
         assertEquals(LocalDate.parse("2026-12-08"), first.logicalDate());
 
         // 模拟一次 RETRYABLE 失败：退出码 3
         store.finish(first.finished(BatchRunStatus.FAILED, 3, "瞬时故障", 100));
 
-        BatchRun retried = service.submit(LakeJobs.INGEST, null, "2026-12-08", "daily");
+        BatchRun retried = service.submit(LakeJobs.INGEST, null, LocalDate.parse("2026-12-08"), "daily");
         assertEquals(first.id(), retried.id(), "同一逻辑日不能新增第二条运行记录");
         assertEquals(BatchRunStatus.QUEUED, retried.status(), "重提必须让它真的再跑一次");
         assertEquals(1, store.recent(10).size());
@@ -439,9 +439,9 @@ class BatchJobServiceTest {
         BatchJobService service = new BatchJobService(properties, history, store, logs, identity,
                 liveRuns, auditService(), auditTextStore(), metrics(), null, Schedulers.immediate());
 
-        BatchRun first = service.submit(LakeJobs.INGEST, null, "2026-12-08", "daily");
+        BatchRun first = service.submit(LakeJobs.INGEST, null, LocalDate.parse("2026-12-08"), "daily");
         store.finish(first.finished(BatchRunStatus.FAILED, 3, "瞬时故障", 100));
-        service.submit(LakeJobs.INGEST, null, "2026-12-08", "daily");
+        service.submit(LakeJobs.INGEST, null, LocalDate.parse("2026-12-08"), "daily");
         BatchRun running = store.claimNext("test");
         assertTrue(running != null && running.status() == BatchRunStatus.RUNNING);
 
@@ -455,8 +455,8 @@ class BatchJobServiceTest {
     @Test
     void 只读作业同一逻辑日可以跑多次且各自留痕() {
         BatchJobService service = newService(props("/bin/echo {job}"));
-        BatchRun first = service.submit(LakeJobs.SHOW, null, "2026-12-08", "daily");
-        BatchRun second = service.submit(LakeJobs.SHOW, null, "2026-12-08", "daily");
+        BatchRun first = service.submit(LakeJobs.SHOW, null, LocalDate.parse("2026-12-08"), "daily");
+        BatchRun second = service.submit(LakeJobs.SHOW, null, LocalDate.parse("2026-12-08"), "daily");
 
         assertNotEquals(first.id(), second.id(), "只读巡检第二次提交必须真的再跑一次");
         assertEquals(BatchRunStatus.QUEUED, second.status());
@@ -470,8 +470,8 @@ class BatchJobServiceTest {
     @Test
     void 业务写入作业同一逻辑日仍然只跑一次() {
         BatchJobService service = newService(props("/bin/echo {job}"));
-        BatchRun first = service.submit(LakeJobs.INGEST, null, "2026-12-08", "daily");
-        BatchRun again = service.submit(LakeJobs.INGEST, null, "2026-12-08", "daily");
+        BatchRun first = service.submit(LakeJobs.INGEST, null, LocalDate.parse("2026-12-08"), "daily");
+        BatchRun again = service.submit(LakeJobs.INGEST, null, LocalDate.parse("2026-12-08"), "daily");
 
         assertEquals(first.id(), again.id(), "写业务表的作业仍然是一天一条");
         assertEquals(1, store.recent(10).size());
@@ -493,7 +493,7 @@ class BatchJobServiceTest {
                 failedAt, failedAt, 500L, null, "重跑失败", failedAt, date, RunKind.DAILY, null, 2),
                 identity.id());
 
-        BatchRun submitted = service.submit(LakeJobs.TRANSFORM, null, "2026-12-08", "daily");
+        BatchRun submitted = service.submit(LakeJobs.TRANSFORM, null, LocalDate.parse("2026-12-08"), "daily");
         assertEquals(BatchRunStatus.QUEUED, submitted.status(),
                 "依赖门看的是「这个日子成功过没有」，不能因为最新一次失败就把下游卡死");
     }
@@ -503,7 +503,7 @@ class BatchJobServiceTest {
     void 不传幂等键时按job与逻辑日和运行类型派生() {
         BatchJobService service = newService(props("/bin/echo {job}"));
         // 控制台不传 Idempotency-Key：键必须落成派生形式，下游依赖门才查得到这条前置
-        BatchRun run = service.submit(LakeJobs.INGEST, null, "2026-12-08", "daily");
+        BatchRun run = service.submit(LakeJobs.INGEST, null, LocalDate.parse("2026-12-08"), "daily");
 
         assertEquals(run.id(),
                 store.findByIdempotencyKey("lake-ingest-2026-12-08").map(BatchRun::id).orElse(null),
@@ -517,8 +517,8 @@ class BatchJobServiceTest {
     @Test
     void 回填与日常是两条独立的逻辑运行() {
         BatchJobService service = newService(props("/bin/echo {job}"));
-        BatchRun daily = service.submit(LakeJobs.INGEST, null, "2026-12-08", "daily");
-        BatchRun backfill = service.submit(LakeJobs.INGEST, null, "2026-12-08", "backfill");
+        BatchRun daily = service.submit(LakeJobs.INGEST, null, LocalDate.parse("2026-12-08"), "daily");
+        BatchRun backfill = service.submit(LakeJobs.INGEST, null, LocalDate.parse("2026-12-08"), "backfill");
         assertNotEquals(daily.id(), backfill.id());
         assertEquals(RunKind.BACKFILL, backfill.runKind());
         assertEquals(2, store.recent(10).size());
@@ -539,7 +539,7 @@ class BatchJobServiceTest {
         BatchJobService service = newService(properties);
 
         ApiException blocked = assertThrows(ApiException.class,
-                () -> service.submit(LakeJobs.TRANSFORM, null, "2026-12-08", "daily"));
+                () -> service.submit(LakeJobs.TRANSFORM, null, LocalDate.parse("2026-12-08"), "daily"));
         assertEquals(ErrorCode.BATCH_NOT_READY, blocked.code());
 
         // 前置就位（同一逻辑日的 ingest 成功）后放行
@@ -550,7 +550,7 @@ class BatchJobServiceTest {
         store.insert(upstream, identity.id());
         store.recordIdempotency(ingestKey, upstream.id());
 
-        BatchRun submitted = service.submit(LakeJobs.TRANSFORM, null, "2026-12-08", "daily");
+        BatchRun submitted = service.submit(LakeJobs.TRANSFORM, null, LocalDate.parse("2026-12-08"), "daily");
         assertEquals(BatchRunStatus.QUEUED, submitted.status());
     }
 
@@ -570,7 +570,7 @@ class BatchJobServiceTest {
                         RunKind.DAILY.idempotencyKey(LakeJobs.INGEST, "2026-12-08")).isEmpty(),
                 "前提：派生幂等键不存在，依赖检查必须回落到 (job, 逻辑日, 运行类型)");
 
-        BatchRun submitted = service.submit(LakeJobs.TRANSFORM, null, "2026-12-08", "daily");
+        BatchRun submitted = service.submit(LakeJobs.TRANSFORM, null, LocalDate.parse("2026-12-08"), "daily");
         assertEquals(BatchRunStatus.QUEUED, submitted.status(),
                 "上游已 SUCCEEDED，不能因为幂等键对不上就判前置未完成");
     }
@@ -588,11 +588,11 @@ class BatchJobServiceTest {
         store.insert(upstream, identity.id());
         store.recordIdempotency(upstreamKey, upstream.id());
 
-        BatchRun first = service.submit(LakeJobs.TRANSFORM, null, "2026-12-08", "daily");
+        BatchRun first = service.submit(LakeJobs.TRANSFORM, null, LocalDate.parse("2026-12-08"), "daily");
         // 前置后来失败了：重放仍应返回原记录，而不是变成 409
         store.finish(upstream.finished(BatchRunStatus.FAILED, 1, "上游被重跑", 10));
 
-        BatchRun replay = service.submit(LakeJobs.TRANSFORM, null, "2026-12-08", "daily");
+        BatchRun replay = service.submit(LakeJobs.TRANSFORM, null, LocalDate.parse("2026-12-08"), "daily");
         assertEquals(first.id(), replay.id(), "同一逻辑运行的重放不能因为前置变化变成 409");
     }
 
@@ -603,14 +603,12 @@ class BatchJobServiceTest {
         store.insert(runOn("run-1209", "2026-12-09"), identity.id());
 
         assertEquals(2, service.list(20).runs().size());
-        List<BatchRun> filtered = service.list(20, "2026-12-08").runs();
+        List<BatchRun> filtered = service.list(20, LocalDate.parse("2026-12-08")).runs();
         assertEquals(1, filtered.size());
         assertEquals("run-1208", filtered.getFirst().id());
         assertEquals(2, service.list(20, null).runs().size(), "不传 date 时不过滤");
-        assertEquals(2, service.list(20, " ").runs().size(), "空白 date 视同不过滤");
-
-        ApiException badDate = assertThrows(ApiException.class, () -> service.list(20, "2026/12/08"));
-        assertEquals(ErrorCode.BATCH_KEY_INVALID, badDate.code());
+        // 日期格式校验已前移到请求绑定层（ApiDates）：service 只收 LocalDate，
+        // 空白/非法字符串的拒绝语义由 ApiDatesTest 覆盖，这里不再重复。
     }
 
     private static BatchRun runOn(String id, String logicalDate) {

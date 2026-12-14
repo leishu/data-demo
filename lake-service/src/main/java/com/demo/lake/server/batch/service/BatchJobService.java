@@ -39,7 +39,6 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
-import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HexFormat;
@@ -280,7 +279,7 @@ public class BatchJobService {
     public BatchRun submit(
             String job,
             String idempotencyKey,
-            String logicalDateHeader,
+            LocalDate logicalDateRaw,
             String runKindHeader) {
         LakeProperties.Batch conf = properties.getBatch();
         if (!conf.isEnabled()) {
@@ -291,12 +290,12 @@ public class BatchJobService {
                     "不支持的作业: " + job + "，可选: " + conf.getAllowedJobs(),
                     Map.of("job", String.valueOf(job), "allowedJobs", conf.getAllowedJobs()));
         }
-        // 解析逻辑日：缺省 UTC 今天；backfill 必须显式带日期
-        LocalDate logicalDate = resolveLogicalDate(logicalDateHeader);
+        // 逻辑日：缺省 UTC 今天（格式校验已在请求绑定阶段完成）；backfill 必须显式带日期
+        LocalDate logicalDate = logicalDateRaw == null ? LocalDate.now(ZoneOffset.UTC) : logicalDateRaw;
         RunKind runKind = RunKind.from(runKindHeader);
-        if (runKind == RunKind.BACKFILL && (logicalDateHeader == null || logicalDateHeader.isBlank())) {
+        if (runKind == RunKind.BACKFILL && logicalDateRaw == null) {
             throw new ApiException(ErrorCode.BATCH_KEY_INVALID,
-                    "backfill 必须带 X-Logical-Date 头", Map.of());
+                    "backfill 必须带 logicalDate", Map.of());
         }
         RunSemantics semantics = LakeJobs.semanticsOf(job);
         // 派生键只给「不能重跑」的作业：可重复执行的作业派生同一个键，第二次提交会被自己挡回去
@@ -447,25 +446,12 @@ public class BatchJobService {
         }
         // 2. 就绪依赖
         if (conf.getReadinessJobs().contains(job)) {
-            com.demo.lake.server.batch.model.ReadinessView view = readinessService.check(job, dateStr);
+            com.demo.lake.server.batch.model.ReadinessView view = readinessService.check(job, logicalDate);
             if (!view.ready()) {
                 throw new ApiException(ErrorCode.BATCH_NOT_READY,
                         "数据未就绪: " + String.join("; ", view.reasons()),
                         Map.of("job", job, "date", dateStr, "reasons", view.reasons()));
             }
-        }
-    }
-
-    /** 解析逻辑日：缺省 UTC 今天；格式非法时抛 BATCH_KEY_INVALID。 */
-    private static LocalDate resolveLogicalDate(String header) {
-        if (header == null || header.isBlank()) {
-            return LocalDate.now(ZoneOffset.UTC);
-        }
-        try {
-            return LocalDate.parse(header.trim());
-        } catch (DateTimeParseException e) {
-            throw new ApiException(ErrorCode.BATCH_KEY_INVALID,
-                    "X-Logical-Date 格式非法，要 YYYY-MM-DD: " + header, Map.of());
         }
     }
 
@@ -579,9 +565,9 @@ public class BatchJobService {
      */
     public RunsView list(
             int limit,
-            String logicalDate) {
+            LocalDate logicalDate) {
         int cappedLimit = Math.clamp(limit, 1, MAX_LIST_LIMIT);
-        LocalDate filter = parseFilterDate(logicalDate);
+        LocalDate filter = logicalDate;
         int window = filter == null ? cappedLimit : MAX_LIST_LIMIT;
         Map<String, BatchRun> merged = new LinkedHashMap<>();
         try {
@@ -608,19 +594,6 @@ public class BatchJobService {
                 .limit(cappedLimit)
                 .toList();
         return new RunsView(ordered, persisted.history());
-    }
-
-    /** 列表过滤用的逻辑日：非法格式直接 400，别静默返回空列表让人以为没数据。 */
-    private static LocalDate parseFilterDate(String raw) {
-        if (raw == null || raw.isBlank()) {
-            return null;
-        }
-        try {
-            return LocalDate.parse(raw.trim());
-        } catch (DateTimeParseException e) {
-            throw new ApiException(ErrorCode.BATCH_KEY_INVALID,
-                    "date 必须是 YYYY-MM-DD: " + raw, Map.of());
-        }
     }
 
     /**
