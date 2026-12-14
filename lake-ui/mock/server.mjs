@@ -375,17 +375,22 @@ function mockPipelineDay(date, index, scanMs) {
       : future || shape === 'nodata'
         ? { status: 'NOT_CHECKED', checks: 0, failed: 0 }
         : { status: 'PASS', checks: 7, failed: 0 },
-    reconciliation: {
-      expected: noDwd ? 0 : 1140 + index,
-      dupEvents: 10,
-      movedOut: shape === 'partial' ? 4 : 0,
-      cancelled: noDwd ? 0 : 8,
-      lateMissing: 0,
-      staleMissing: shape === 'partial' ? 3 : 0,
-      staleRows: 0,
-      goldOrderCntDelta: 0,
-      goldGmvDelta: 0
-    }
+    // 键名必须与真实契约一致（DayView.reconcile）：mock 早先写成 reconciliation，
+    // 前端又读 reconciliation，正好互相掩盖，真实服务里这块永远是空的。
+    // 没有对账口径（该日无 DWD 行）时给 null —— 「没有数字」不是「残差为 0」。
+    reconcile: noDwd
+      ? null
+      : {
+          expected: 1140 + index,
+          dupEvents: 10,
+          movedOut: shape === 'partial' ? 4 : 0,
+          cancelled: 8,
+          lateMissing: 0,
+          staleMissing: shape === 'partial' ? 3 : 0,
+          staleRows: 0,
+          goldOrderCntDelta: 0,
+          goldGmvDelta: 0
+        }
   }
 }
 
@@ -551,7 +556,9 @@ function buildPipelineDay(rawDate, source) {
           ],
     nextAction:
       day.overall === 'OK' && !day.overdue
-        ? '该日四层均已处理且对账无残差；无需操作。'
+        ? day.reconcile
+          ? '该日四层均已处理且对账无残差；无需操作。'
+          : '该日四层状态正常，但这一天没有可用的跨层对账（对账查询失败，或该日窗口内没有事件归属）：残差无从判断，别把「没有数字」当成「已经对平」。'
         : `该日存在缺口或残差；先核对根因，再复制执行（只给文本，不在页面触发）：\nbin/dev-batch.sh --job ingest --backfill --logical-date ${date}`
   }
 }

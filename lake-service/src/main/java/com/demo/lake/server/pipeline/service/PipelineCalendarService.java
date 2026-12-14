@@ -545,7 +545,13 @@ public class PipelineCalendarService {
                 // 只有“未来 + 成功查询 + 无行”才把 UNKNOWN 归为 NO_DATA；已读到的事实不覆盖。
                 cells = futureNoDataCells();
             }
-            ReconciliationView reconciliation = reconciliation(reconcileRow, silverRow, goldRow);
+            // 跨层对账只在「对账查询成功，且这一天窗口内真有事件」时才有数字。
+            // 查询失败或该日无行时给 null：前端据此说「没有对账数据」。
+            // 给一个全零对象是最坏的选择——0 残差看起来像「已经对过账且干净」，
+            // 而实际上一个字都没读到（§3 原则 3：不可解释的数字不上页面）。
+            ReconciliationView reconciliation = reconcile.available() && reconcileRow != null
+                    ? reconciliation(reconcileRow, silverRow, goldRow)
+                    : null;
             RunSignalView run = runSignal(dayRuns);
             DqSignalView dqSignal = dqSignal(dayDq);
             Long dwdFirstDoneMs = firstDone(dayProgress, "DWD");
@@ -1219,6 +1225,12 @@ public class PipelineCalendarService {
         List<PipelineStatus> states = day.cells().stream().map(CellView::status).toList();
         PipelineStatus overall = PipelineStatus.overall(states);
         if (overall == PipelineStatus.OK && !day.overdue()) {
+            if (day.reconcile() == null) {
+                // 「四层都有行」不等于「对过账」：没有对账口径时残差无从判断，
+                // 这句话不能说成「对账无残差」，否则抽屉里「没有对账数据」与它自相矛盾。
+                return "该日四层状态正常，但这一天没有可用的跨层对账（对账查询失败，"
+                        + "或该日窗口内没有事件归属）：残差无从判断，别把「没有数字」当成「已经对平」。";
+            }
             return "该日四层均已处理且对账无残差；无需操作。";
         }
         if (states.contains(PipelineStatus.UNKNOWN)) {

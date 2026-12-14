@@ -828,8 +828,14 @@ async function copyBackfill(row) {
 }
 
 function reconciliationItems() {
-  const value = drawerDay.value?.reconciliation
+  // 契约键是 `reconcile`（DayView.reconcile）；`reconciliation` 是早期 P0-4 的读取名，留着兜旧响应。
+  // 服务端在这一天没有对账口径时给 null，所以「没有数字」与「残差为 0」在这里是两种不同的显示。
+  const value = drawerDay.value?.reconcile ?? drawerDay.value?.reconciliation
   if (!value) return []
+  const dwdRows = Number(drawerDay.value?.dwd?.rows ?? 0)
+  const adsRows = Number(drawerDay.value?.ads?.rows ?? 0)
+  // 缺层时两个恒等式无从计算：gold 没有行是「还没跑到 ADS」，不是 -2001 的残差
+  const comparable = dwdRows > 0 && adsRows > 0
   return [
     { key: 'expected', label: '应有订单 E', value: fmtNum(value.expected), hint: '最新事件落在本日的订单数' },
     {
@@ -871,16 +877,20 @@ function reconciliationItems() {
     {
       key: 'goldOrderCntDelta',
       label: '恒等式 1 残差',
-      value: fmtSigned(value.goldOrderCntDelta),
-      tone: Number(value.goldOrderCntDelta) !== 0 ? 'err' : '',
-      hint: 'gold.order_cnt 之和 − silver 非取消行数'
+      value: comparable ? fmtSigned(value.goldOrderCntDelta) : '—',
+      tone: comparable && Number(value.goldOrderCntDelta) !== 0 ? 'err' : '',
+      hint: comparable
+        ? 'gold.order_cnt 之和 − silver 非取消行数'
+        : 'DWD 或 ADS 当天没有行，恒等式无从验证（显示 — 不代表残差为 0）'
     },
     {
       key: 'goldGmvDelta',
       label: '恒等式 2 残差',
-      value: fmtSignedMoney(value.goldGmvDelta),
-      tone: Math.abs(Number(value.goldGmvDelta || 0)) > 0.01 ? 'err' : '',
-      hint: 'gold.gmv − silver 非取消 amount；容差 0.01'
+      value: comparable ? fmtSignedMoney(value.goldGmvDelta) : '—',
+      tone: comparable && Math.abs(Number(value.goldGmvDelta || 0)) > 0.01 ? 'err' : '',
+      hint: comparable
+        ? 'gold.gmv − silver 非取消 amount；容差 0.01'
+        : 'DWD 或 ADS 当天没有行，恒等式无从验证（显示 — 不代表残差为 0）'
     }
   ]
 }
@@ -1617,7 +1627,9 @@ watch(
             <b :class="item.tone ? `tone-${item.tone}` : ''">{{ item.value }}</b>
           </div>
         </div>
-        <div v-else class="faint note">这一天没有对账数据</div>
+        <div v-else class="faint note">
+          这一天没有对账数据：对账查询失败，或该日窗口内没有事件归属——不是「对账干净」。
+        </div>
         <div class="faint note recon-note">
           灰=正常现象（迟到、搬日、重复事件）；红=要动手：`staleMissing` 与恒等式 1/2 残差。对账窗口右边界多取一天（to + 1）。
         </div>

@@ -607,6 +607,35 @@ class PipelineCalendarServiceTest {
     }
 
     @Test
+    void reconcileIsNullInsteadOfZeroObjectWhenThereIsNothingToReconcile() {
+        // 对账口径缺失时不能给一个全 0 对象：页面上「残差 0」读起来就是「已经对平」，
+        // 而实际是一个字都没读到（§3 原则 3）。null 才是「没有对账数据」。
+        FakeQueries noRows = completeDayQueries();
+        noRows.respond(3, result(List.of()));
+        DayView dayWithoutRows = service(noRows, new LakeProperties(), NOW, 0, 0)
+                .calendar(DAY, DAY, "orders", null).days().getFirst();
+        assertNull(dayWithoutRows.reconcile(), "该日对账窗口内无事件 → 不给对账数字");
+        assertEquals(PipelineStatus.OK, dayWithoutRows.cells().getLast().status(),
+                "gold 有行时 ADS 仍按行数判，不因为对账缺口径就降级");
+
+        FakeQueries failed = completeDayQueries();
+        failed.failedQueries = Set.of(3);
+        DayView dayWithFailedQuery = service(failed, new LakeProperties(), NOW, 0, 0)
+                .calendar(DAY, DAY, "orders", null).days().getFirst();
+        assertNull(dayWithFailedQuery.reconcile(), "对账查询失败 → 读不到不等于对平");
+    }
+
+    @Test
+    void nextActionDoesNotClaimReconciledWhenTheDayHasNoReconcileRows() {
+        // 抽屉里写「这一天没有对账数据」时，这句结论不能同时说「对账无残差」
+        FakeQueries queryFake = completeDayQueries();
+        queryFake.respond(3, result(List.of()));
+        PipelineDayView view = service(queryFake, new LakeProperties(), NOW, 0, 0).day(DAY, "orders");
+        assertFalse(view.nextAction().contains("对账无残差"), view.nextAction());
+        assertTrue(view.nextAction().contains("没有可用的跨层对账"), view.nextAction());
+    }
+
+    @Test
     void concurrentSameKeySingleFlightRunsOnlyOneSetOfNineQueries() throws Exception {
         FakeQueries queryFake = emptyQueries();
         queryFake.delayMs = 50;
