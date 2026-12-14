@@ -1,12 +1,15 @@
 package com.demo.lake.server.controller;
 
 import com.demo.lake.server.pipeline.model.PipelineCalendarView;
+import com.demo.lake.server.pipeline.model.PipelineCalendarView.CalendarView;
 import com.demo.lake.server.pipeline.model.PipelineCalendarView.KpiView;
 import com.demo.lake.server.pipeline.model.PipelineCalendarView.RangeKpiView;
 import com.demo.lake.server.pipeline.model.PipelineCalendarView.ScanView;
 import com.demo.lake.server.pipeline.model.PipelineCalendarView.TodayKpiView;
 import com.demo.lake.server.pipeline.model.PipelineDayView;
+import com.demo.lake.server.pipeline.model.PipelineView;
 import com.demo.lake.server.pipeline.service.PipelineCalendarService;
+import com.demo.lake.server.security.ApiPrincipal;
 import org.junit.jupiter.api.Test;
 import reactor.core.scheduler.Schedulers;
 
@@ -14,6 +17,7 @@ import java.time.LocalDate;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 
 /** PipelineController 只做参数透传、blocking 卸载；口径校验在 Service。 */
@@ -25,13 +29,34 @@ class PipelineControllerTest {
         FakeCalendarService service = new FakeCalendarService(view, null);
         PipelineController controller = new PipelineController(service, Schedulers.immediate());
 
-        PipelineCalendarView returned = controller.calendar("2026-12-01", "2026-12-11", "orders", "ARRIVAL_DATE").block();
+        PipelineCalendarView returned = controller.calendar("2026-12-01", "2026-12-11", "orders", "ARRIVAL_DATE",
+                "CALENDAR", null).block();
 
         assertSame(view, returned);
         assertEquals("2026-12-01", service.from);
         assertEquals("2026-12-11", service.to);
         assertEquals("orders", service.source);
         assertEquals("ARRIVAL_DATE", service.axis);
+        assertEquals("CALENDAR", service.view);
+    }
+
+    @Test
+    void calendarForwardsRolesForTheDefaultView() {
+        FakeCalendarService service = new FakeCalendarService(calendarView(), null);
+        PipelineController controller = new PipelineController(service, Schedulers.immediate());
+
+        controller.calendar(null, null, null, null, null, new ApiPrincipal("viewer", List.of("QUERY"))).block();
+        assertEquals(List.of("QUERY"), service.roles);
+        assertNull(service.view, "没指定 view 时由 Service 按角色取默认");
+    }
+
+    @Test
+    void calendarWithoutPrincipalFallsBackToNoRoles() {
+        FakeCalendarService service = new FakeCalendarService(calendarView(), null);
+        PipelineController controller = new PipelineController(service, Schedulers.immediate());
+
+        controller.calendar(null, null, null, null, null, null).block();
+        assertEquals(List.of(), service.roles);
     }
 
     @Test
@@ -53,13 +78,15 @@ class PipelineControllerTest {
                 LocalDate.of(2026, 12, 1),
                 LocalDate.of(2026, 12, 11),
                 "2026-12-11T13:10:00Z",
+                PipelineView.MATRIX,
                 List.of(),
                 new KpiView(
                         new TodayKpiView(0, 0, 0, null, "BYTES"),
                         new RangeKpiView(11, 0, 0, 0, 0, 0, 0, 0),
                         0,
                         new ScanView(null, true)),
-                List.of());
+                List.of(),
+                new CalendarView(LocalDate.of(2026, 11, 30), LocalDate.of(2026, 12, 13), List.of()));
     }
 
     private static PipelineDayView dayView() {
@@ -82,6 +109,8 @@ class PipelineControllerTest {
         private String to;
         private String source;
         private String axis;
+        private String view;
+        private List<String> roles = List.of();
         private String date;
 
         FakeCalendarService(PipelineCalendarView calendarView, PipelineDayView dayView) {
@@ -95,11 +124,15 @@ class PipelineControllerTest {
                 String fromRaw,
                 String toRaw,
                 String sourceRaw,
-                String axisRaw) {
+                String axisRaw,
+                String viewRaw,
+                List<String> roleList) {
             this.from = fromRaw;
             this.to = toRaw;
             this.source = sourceRaw;
             this.axis = axisRaw;
+            this.view = viewRaw;
+            this.roles = roleList;
             return calendarView;
         }
 

@@ -11,6 +11,8 @@ import com.demo.lake.server.exception.ApiException;
 import com.demo.lake.server.exception.ErrorCode;
 import com.demo.lake.server.pipeline.model.PipelineAxis;
 import com.demo.lake.server.pipeline.model.PipelineCalendarView;
+import com.demo.lake.server.pipeline.model.PipelineCalendarView.CalendarDayView;
+import com.demo.lake.server.pipeline.model.PipelineCalendarView.CalendarView;
 import com.demo.lake.server.pipeline.model.PipelineCalendarView.CellView;
 import com.demo.lake.server.pipeline.model.PipelineCalendarView.DayView;
 import com.demo.lake.server.pipeline.model.PipelineCalendarView.DqSignalView;
@@ -28,6 +30,7 @@ import com.demo.lake.server.pipeline.model.PipelineDayView.PipelineDqCheckView;
 import com.demo.lake.server.pipeline.model.PipelineDayView.PipelineRunView;
 import com.demo.lake.server.pipeline.model.PipelineLayer;
 import com.demo.lake.server.pipeline.model.PipelineStatus;
+import com.demo.lake.server.pipeline.model.PipelineView;
 import com.demo.lake.server.query.model.QueryResult;
 import com.demo.lake.server.query.service.QueryService;
 import lombok.extern.slf4j.Slf4j;
@@ -37,11 +40,13 @@ import org.springframework.stereotype.Service;
 import java.math.BigDecimal;
 import java.sql.Date;
 import java.time.Clock;
+import java.time.DayOfWeek;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeParseException;
+import java.time.temporal.TemporalAdjusters;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
@@ -240,19 +245,46 @@ public class PipelineCalendarService {
         this.clock = clock;
     }
 
-    /** 查询区间；from/to/source/axis 均可省略，默认近 14 个业务日。 */
+    /** 查询区间；from/to/source/axis 均可省略，默认近 14 个业务日、矩阵视图。 */
     public PipelineCalendarView calendar(
             String fromRaw,
             String toRaw,
             String sourceRaw,
             String axisRaw) {
+        return calendar(fromRaw, toRaw, sourceRaw, axisRaw, null, List.of());
+    }
+
+    /**
+     * 查询区间 + 渲染视图；{@code view} 省略时按调用方角色取默认（{@link PipelineView#defaultFor}）。
+     *
+     * <p>视图只决定两件事：窗口缺省值与 `days[]` 的排版。矩阵默认近 14 个业务日，
+     * 月历默认「今天所在的整月」——月历首屏如果不是完整一个月，看到的是跨月的两周碎片，
+     * 既不像月历也不能回答「这个月哪天有缺口」。显式给了 from/to 时两视图都照用。</p>
+     */
+    public PipelineCalendarView calendar(
+            String fromRaw,
+            String toRaw,
+            String sourceRaw,
+            String axisRaw,
+            String viewRaw,
+            List<String> roles) {
         LocalDate today = LocalDate.now(clock.withZone(ZoneOffset.UTC));
-        LocalDate to = toRaw == null ? today : parseDate(toRaw, "to");
-        LocalDate from = fromRaw == null ? to.minusDays(13) : parseDate(fromRaw, "from");
+        PipelineView view = view(viewRaw, roles);
+        LocalDate to;
+        LocalDate from;
+        if (view == PipelineView.CALENDAR && fromRaw == null && toRaw == null) {
+            from = today.withDayOfMonth(1);
+            to = today.withDayOfMonth(today.lengthOfMonth());
+        } else {
+            to = toRaw == null ? today : parseDate(toRaw, "to");
+            from = fromRaw == null
+                    ? (view == PipelineView.CALENDAR ? to.withDayOfMonth(1) : to.minusDays(13))
+                    : parseDate(fromRaw, "from");
+        }
         validateRange(from, to);
         String source = source(sourceRaw);
         PipelineAxis axis = axis(axisRaw);
-        CacheKey key = new CacheKey(source, from, to, axis);
+        CacheKey key = new CacheKey(source, from, to, axis, view);
         return cached(key);
     }
 
@@ -262,7 +294,8 @@ public class PipelineCalendarService {
             String sourceRaw) {
         LocalDate date = parseDate(dateRaw == null ? "" : dateRaw.trim(), "date");
         String source = source(sourceRaw);
-        PipelineCalendarView calendar = calendar(date.toString(), date.toString(), source, PipelineAxis.BIZ_DATE.name());
+        PipelineCalendarView calendar = calendar(date.toString(), date.toString(), source,
+                PipelineAxis.BIZ_DATE.name(), PipelineView.MATRIX.name(), List.of());
         DayView day = calendar.days().getFirst();
         List<PipelineRunView> runs = queryRuns(date).rows().stream()
                 .map(PipelineCalendarService::toRunView)
@@ -486,9 +519,58 @@ public class PipelineCalendarService {
                 key.from(),
                 key.to(),
                 now.toString(),
+                key.view(),
                 List.copyOf(warnings),
                 kpi,
-                List.copyOf(days));
+                List.copyOf(days),
+                calendarView(days, key.from(), key.to()));
+    }
+
+    /**
+     * 把 `days[]` 重排成周一到周日的月网格（P2 月历视图）。
+     *
+     * <p>不新增任何查询、也不重算任何口径：格上的状态、到达量、失败信号全部取自 `days[]`，
+     * 与矩阵同源。窗口外的那几天放 {@code null}——「没查过」不能画成「无数据」，
+     * 前端据此留空格而不是画一个灰格。</p>
+     */
+    private static CalendarView calendarView(
+            List<DayView> days,
+            LocalDate from,
+            LocalDate to) {
+        Map<LocalDate, DayView> byDate = new LinkedHashMap<>();
+        for (DayView day : days) {
+            byDate.put(day.date(), day);
+        }
+        LocalDate gridStart = from.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY));
+        LocalDate gridEnd = to.with(TemporalAdjusters.nextOrSame(DayOfWeek.SUNDAY));
+        List<List<CalendarDayView>> weeks = new ArrayList<>();
+        LocalDate cursor = gridStart;
+        while (!cursor.isAfter(gridEnd)) {
+            List<CalendarDayView> week = new ArrayList<>(7);
+            for (int i = 0; i < 7; i++, cursor = cursor.plusDays(1)) {
+                DayView day = byDate.get(cursor);
+                // 允许 null：窗口外的格子不是「无数据」，是「这次查询没覆盖」
+                week.add(day == null ? null : calendarDay(day));
+            }
+            weeks.add(java.util.Collections.unmodifiableList(week));
+        }
+        return new CalendarView(gridStart, gridEnd, List.copyOf(weeks));
+    }
+
+    private static CalendarDayView calendarDay(DayView day) {
+        CellView landing = day.cells().get(0);
+        CellView ods = day.cells().get(1);
+        return new CalendarDayView(
+                day.date(),
+                PipelineStatus.overall(day.cells().stream().map(CellView::status).toList()),
+                day.future(),
+                day.overdue(),
+                landing.bytes(),
+                landing.files(),
+                ods.ingestRows(),
+                day.run().failed(),
+                day.dq().status(),
+                landing.stale());
     }
 
     private static List<CellView> futureNoDataCells() {
@@ -888,6 +970,14 @@ public class PipelineCalendarService {
         return null;
     }
 
+    /**
+     * 库存新鲜度：只取<b>本次查询窗口内</b> LANDING 行的 {@code checked_ms} 最大值，不是全表最新。
+     *
+     * <p>作用域必须跟着窗口走：一次扫描写整窗，读侧也只该拿「这个窗口的库存是哪批来的」。
+     * 代价是查很久以前的窗口时，那批行可能已被 retention 按 {@code checked_ms} 清掉，这里会
+     * 回 {@code 未扫描}——那是诚实的（该窗口确实没有库存了），不代表扫描没跑过；页面的
+     * 「最后更新」与全局状态仍在，别把它读成故障。</p>
+     */
     private static ScanView scan(
             QueryOutcome landing,
             long staleCutoffMs) {
@@ -981,9 +1071,11 @@ public class PipelineCalendarService {
                 .anyMatch(cell -> cell.status() == PipelineStatus.MISSING
                         || cell.status() == PipelineStatus.PARTIAL);
         boolean transformSide = downstreamGap && day.cells().get(0).ready() == Boolean.TRUE;
-        String command = (transformSide
-                ? "bin/dev-batch.sh --job transform --backfill --logical-date "
-                : "bin/dev-batch.sh --job ingest --backfill --logical-date ") + date;
+        String backfillJob = transformSide ? "transform" : "ingest";
+        // 回填命令必须带 --backfill-key：BatchApp 在 --backfill 时走 RunIds.resolveBackfill，
+        // 缺这个参数会直接失败。key 用「作业名-日期」，与服务端自动生成的键同一约定。
+        String command = "bin/dev-batch.sh --job " + backfillJob + " --backfill --logical-date " + date
+                + " --backfill-key " + backfillJob + "-" + date;
         return "该日存在缺口或残差；先核对根因，再复制执行（只给文本，不在页面触发）：\n" + command;
     }
 
@@ -1023,6 +1115,16 @@ public class PipelineCalendarService {
             return PipelineAxis.valueOf(axisRaw.trim().toUpperCase());
         } catch (IllegalArgumentException e) {
             throw badRequest("axis 只能取 BIZ_DATE 或 ARRIVAL_DATE: " + axisRaw);
+        }
+    }
+
+    /** 视图：显式参数优先，省略时按角色默认（运维看矩阵、消费方看月历）。 */
+    private static PipelineView view(String viewRaw, List<String> roles) {
+        try {
+            PipelineView explicit = PipelineView.parse(viewRaw);
+            return explicit == null ? PipelineView.defaultFor(roles) : explicit;
+        } catch (IllegalArgumentException e) {
+            throw badRequest("view 只能取 MATRIX 或 CALENDAR: " + viewRaw);
         }
     }
 
@@ -1206,7 +1308,8 @@ public class PipelineCalendarService {
             String source,
             LocalDate from,
             LocalDate to,
-            PipelineAxis axis) {
+            PipelineAxis axis,
+            PipelineView view) {
     }
 
     private record CacheEntry(long cachedAtNanos, PipelineCalendarView value) {

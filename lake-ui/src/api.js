@@ -163,7 +163,10 @@ export const api = {
   cancelRun: (id) =>
     request(`/api/batch/runs/${encodeURIComponent(id)}/cancel`, { method: 'POST' }),
 
-  /** 到达与处理监控：from/to/source/axis 都可省略，缺省为近 14 个业务日 */
+  /**
+   * 到达与处理监控：from/to/source/axis/view 都可省略。
+   * 全省略 → 服务端按角色取默认视图与窗口（矩阵近 14 天 / 月历整月），前端不自己算窗口。
+   */
   pipelineCalendar: (params = {}) => {
     const query = new URLSearchParams()
     for (const [key, value] of Object.entries(params)) {

@@ -11,6 +11,7 @@ import com.demo.lake.server.pipeline.model.PipelineCalendarView.DayView;
 import com.demo.lake.server.pipeline.model.PipelineDayView;
 import com.demo.lake.server.pipeline.model.PipelineLayer;
 import com.demo.lake.server.pipeline.model.PipelineStatus;
+import com.demo.lake.server.pipeline.model.PipelineView;
 import com.demo.lake.server.query.model.QueryResult;
 import com.demo.lake.server.query.service.QueryService;
 import org.junit.jupiter.api.Test;
@@ -24,6 +25,7 @@ import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Objects;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -296,6 +298,98 @@ class PipelineCalendarServiceTest {
     }
 
     @Test
+    void calendarViewDefaultsToWholeMonthOfTodayWithoutExtraQueries() {
+        FakeQueries queryFake = emptyQueries();
+        PipelineCalendarView view = service(queryFake, new LakeProperties(), NOW, 0, 0)
+                .calendar(null, null, "orders", null, "CALENDAR", List.of());
+
+        assertEquals(PipelineView.CALENDAR, view.view());
+        assertEquals(LocalDate.of(2026, 12, 1), view.from());
+        assertEquals(LocalDate.of(2026, 12, 31), view.to(), "月历首屏是整月，不是两周碎片");
+        assertEquals(31, view.days().size());
+        assertEquals(31, view.kpi().range().bizDates(), "计数闭合跟着窗口走");
+        // 月历只是 days[] 的另一种排版：不多打一条查询，也不引入第二套口径
+        assertEquals(8, queryFake.queryCount);
+    }
+
+    @Test
+    void calendarGridIsMondayAlignedAndPadsOutsideWindowWithNull() {
+        FakeQueries queryFake = completeDayQueries();
+        PipelineCalendarView view = service(queryFake, new LakeProperties(), NOW, 0, 0)
+                .calendar(null, null, "orders", null, "CALENDAR", List.of());
+        PipelineCalendarView.CalendarView grid = view.calendar();
+
+        assertEquals(java.time.DayOfWeek.MONDAY, grid.gridStart().getDayOfWeek());
+        assertEquals(java.time.DayOfWeek.SUNDAY, grid.gridEnd().getDayOfWeek());
+        assertTrue(grid.weeks().size() >= 4 && grid.weeks().size() <= 6, "一个月的周数在 4~6 之间");
+        for (List<PipelineCalendarView.CalendarDayView> week : grid.weeks()) {
+            assertEquals(7, week.size(), "每行固定 7 格（周一到周日）");
+        }
+        assertEquals(31, grid.weeks().stream().flatMap(List::stream).filter(Objects::nonNull).count(),
+                "窗口内的天数一格不漏");
+        // 2026-12-01 是周二：前一周的前两格（11-30、12-01 之前）必须在窗口外
+        assertNull(grid.weeks().getFirst().get(0), "11-30 不在查询窗口里，是「没查过」不是「无数据」");
+
+        // 月历格与 days[] 同一份事实：状态、到达量、入湖量都要对得上
+        PipelineCalendarView.CalendarDayView cell = grid.weeks().stream().flatMap(List::stream)
+                .filter(Objects::nonNull)
+                .filter(day -> DATE.equals(day.date()))
+                .findFirst().orElseThrow();
+        assertEquals(PipelineStatus.OK, cell.status());
+        assertEquals(96L, cell.arrivedFiles());
+        assertEquals(73400320L, cell.arrivedBytes());
+        assertEquals(1200L, cell.ingestRows());
+        assertTrue(cell.runFailed(), "运行失败是角标，不覆盖数据状态");
+        assertEquals("ERROR", cell.dqStatus());
+        assertEquals(dayStatus(view, DATE), cell.status(), "同一格在两个块里的状态必须一致");
+    }
+
+    private static PipelineStatus dayStatus(PipelineCalendarView view, LocalDate date) {
+        DayView day = view.days().stream().filter(candidate -> date.equals(candidate.date())).findFirst().orElseThrow();
+        return PipelineStatus.overall(day.cells().stream().map(CellView::status).toList());
+    }
+
+    @Test
+    void roleDefaultViewDecidesWindowAndLayout() {
+        PipelineCalendarService service = service(emptyQueries(), new LakeProperties(), NOW, 0, 0);
+
+        // operator / admin 有 BATCH，默认运维向矩阵（14 天）
+        PipelineCalendarView operator = service.calendar(null, null, "orders", null, null, List.of("QUERY", "BATCH"));
+        assertEquals(PipelineView.MATRIX, operator.view());
+        assertEquals(14, operator.days().size());
+
+        // viewer / analyst 只有读角色，默认月历（整月）
+        PipelineCalendarView viewer = service.calendar(null, null, "orders", null, null, List.of("QUERY"));
+        assertEquals(PipelineView.CALENDAR, viewer.view());
+        assertEquals(31, viewer.days().size());
+
+        // 显式 view 覆盖角色默认
+        PipelineCalendarView explicit = service.calendar(null, null, "orders", null, "MATRIX", List.of("QUERY"));
+        assertEquals(PipelineView.MATRIX, explicit.view());
+        assertEquals(14, explicit.days().size());
+    }
+
+    @Test
+    void cacheKeyIncludesViewSoTheTwoLayoutsDoNotShareAnEntry() {
+        FakeQueries queryFake = emptyQueries();
+        PipelineCalendarService service = service(queryFake, new LakeProperties(), NOW, 0, 0);
+        service.calendar(DAY, DAY, "orders", null, "MATRIX", List.of());
+        service.calendar(DAY, DAY, "orders", null, "CALENDAR", List.of());
+        service.calendar(DAY, DAY, "orders", null, "CALENDAR", List.of());
+        assertEquals(16, queryFake.queryCount, "第二个视图要真查一次，第三次命中缓存");
+    }
+
+    @Test
+    void invalidViewIsBadRequest() {
+        PipelineCalendarService service = service(emptyQueries(), new LakeProperties(), NOW, 0, 0);
+        assertEquals(ErrorCode.CLIENT_BAD_REQUEST, assertThrows(ApiException.class,
+                () -> service.calendar(DAY, DAY, "orders", null, "MONTH", List.of())).code());
+        // 大小写与首尾空白按容错处理：calendar / " CALENDAR " 都是月历，不是非法值
+        assertEquals(PipelineView.CALENDAR,
+                service.calendar(DAY, DAY, "orders", null, " calendar ", List.of()).view());
+    }
+
+    @Test
     void overdueUsesDeadlineInventoryFreshnessAndCanBeDisabled() {
         LocalDate date = DATE;
         Instant before = DATE.plusDays(1).atTime(5, 59).toInstant(ZoneOffset.UTC);
@@ -428,6 +522,9 @@ class PipelineCalendarServiceTest {
         PipelineDayView view = service(queryFake, new LakeProperties(), NOW, 0, 0).day(DAY, "orders");
         assertTrue(view.nextAction().contains("bin/dev-batch.sh --job"), view.nextAction());
         assertTrue(view.nextAction().contains("--backfill --logical-date " + DAY), view.nextAction());
+        // 不带 --backfill-key 的命令在 CLI 上会被 RunIds.resolveBackfill 直接拒绝，复制即失败。
+        // 该场景 LANDING 就绪、下游有缺口 → 走 transform 回填。
+        assertTrue(view.nextAction().contains("--backfill-key transform-" + DAY), view.nextAction());
     }
 
     @Test

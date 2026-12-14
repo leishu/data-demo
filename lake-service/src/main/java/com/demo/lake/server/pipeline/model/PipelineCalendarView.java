@@ -10,10 +10,46 @@ public record PipelineCalendarView(
         LocalDate from,
         LocalDate to,
         String generatedAt,
+        PipelineView view,
         List<WarningView> warnings,
         KpiView kpi,
-        List<DayView> days) {
+        List<DayView> days,
+        CalendarView calendar) {
 
+    /**
+     * 月历排版（P2）：把 `days[]` 按周一到周日对齐成网格。
+     *
+     * <p>它的唯一职责是**重排**，不做任何计算——格上的状态、到达量、失败信号都来自 `days[]`，
+     * 与矩阵同一份事实。{@code weeks} 的每一行固定 7 格，窗口外的那几天是 {@code null}
+     * （不是 {@code NO_DATA}：没有查过的日期不能画成「确实没有」）。</p>
+     *
+     * @param gridStart 第一格的日期（窗口起点所在周的周一）
+     * @param gridEnd   最后一格的日期（窗口终点所在周的周日）
+     */
+    public record CalendarView(
+            LocalDate gridStart,
+            LocalDate gridEnd,
+            List<List<CalendarDayView>> weeks) {
+    }
+
+    /**
+     * 月历上的一天：只带「一眼要不要点进去」需要的信号。
+     *
+     * <p>完整字段在 `days[]` 与 {@code GET /api/pipeline/days/{date}}：月历格不放四层明细，
+     * 那会把一张月历变成 31 张明细卡。</p>
+     */
+    public record CalendarDayView(
+            LocalDate date,
+            PipelineStatus status,
+            boolean future,
+            boolean overdue,
+            Long arrivedBytes,
+            Long arrivedFiles,
+            Long ingestRows,
+            boolean runFailed,
+            String dqStatus,
+            Boolean stale) {
+    }
     /** 单个 warning 对应哪一层、稳定错误码与可读说明。 */
     public record WarningView(
             String layer,

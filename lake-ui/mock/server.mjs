@@ -265,7 +265,10 @@ function mockPipelineDay(date, index, scanMs) {
   const ingest = Date.parse(`${shiftDate(date, 1)}T09:00:00Z`)
   const dwdDone = Date.parse(`${shiftDate(date, 1)}T12:26:00Z`)
   const adsDone = Date.parse(`${shiftDate(date, 1)}T12:41:00Z`)
-  const overdue = shape === 'overdue'
+  // 应到未到按 §4.5 口径：D+1 06:00 UTC 之后仍未到才判 overdue。
+  // 不加这道判断，夹具会把「今天」「还没到期」的日子也标成应到未到（shape 是固定循环的）。
+  const deadlineMs = Date.parse(`${shiftDate(date, 1)}T06:00:00Z`)
+  const overdue = shape === 'overdue' && Date.now() >= deadlineMs
   const noLanding = future || shape === 'nodata' || shape === 'unknown' || overdue
   // 应到未到 = 上游没到，下游自然也没有可处理的数据（与真实服务一致）；未来日期同理
   const noOds = future || shape === 'nodata' || shape === 'missing' || overdue
@@ -346,9 +349,10 @@ function mockPipelineDay(date, index, scanMs) {
       lastStatus: failed ? 'FAILED' : 'SUCCEEDED',
       lastFinishedMs: future ? null : dwdDone
     },
+    // 未来日与无数据日都没有按日检查：不能显示 PASS（同 §4.3 的「未知不是通过」）
     dq: checkedRun
       ? { status: 'ERROR', checks: 7, failed: 1 }
-      : shape === 'nodata'
+      : future || shape === 'nodata'
         ? { status: 'NOT_CHECKED', checks: 0, failed: 0 }
         : { status: 'PASS', checks: 7, failed: 0 },
     reconciliation: {
@@ -365,10 +369,79 @@ function mockPipelineDay(date, index, scanMs) {
   }
 }
 
-function buildPipelineCalendar(params) {
+/**
+ * 角色默认视图：与 PipelineView.defaultFor 同一套规则（有 BATCH/OPS 看矩阵，其余看月历）。
+ * mock 没有鉴权过滤器，拿得到 Basic 头就自己解析，拿不到按矩阵（与「无角色回退矩阵」一致）。
+ */
+function defaultPipelineView(auth) {
+  const identity = mockIdentity(auth)
+  const roles = identity ? identity.roles : []
+  if (roles.some((role) => role === 'BATCH' || role === 'OPS')) return 'MATRIX'
+  if (roles.some((role) => role === 'QUERY' || role === 'ANALYST' || role === 'AUDITOR')) return 'CALENDAR'
+  return 'MATRIX'
+}
+
+function pipelineView(params, auth) {
+  const requested = String(params.get('view') || '').toUpperCase()
+  if (requested === 'MATRIX' || requested === 'CALENDAR') return requested
+  return defaultPipelineView(auth)
+}
+
+function monthStart(date) {
+  return `${date.slice(0, 7)}-01`
+}
+
+function monthEnd(date) {
+  const [year, month] = date.split('-').map(Number)
+  return isoDate(new Date(Date.UTC(year, month, 0)))
+}
+
+/** 与 PipelineCalendarService.calendarView 一致：周一对齐，窗口外放 null（没查过 ≠ 无数据） */
+function calendarWeeksOf(days) {
+  if (!days.length) return { gridStart: null, gridEnd: null, weeks: [] }
+  const byDate = new Map(days.map((day) => [day.date, day]))
+  const first = Date.parse(`${days[0].date}T00:00:00Z`)
+  const last = Date.parse(`${days[days.length - 1].date}T00:00:00Z`)
+  const mondayOffset = (new Date(first).getUTCDay() + 6) % 7
+  const sundayOffset = 6 - ((new Date(last).getUTCDay() + 6) % 7)
+  const gridStart = shiftDate(days[0].date, -mondayOffset)
+  const gridEnd = shiftDate(days[days.length - 1].date, sundayOffset)
+  const weeks = []
+  for (let cursor = gridStart; cursor <= gridEnd; ) {
+    const week = []
+    for (let i = 0; i < 7; i += 1) {
+      const day = byDate.get(cursor)
+      week.push(
+        day
+          ? {
+              date: day.date,
+              status: day.overall,
+              future: day.future,
+              overdue: day.overdue,
+              arrivedBytes: day.cells[0].bytes,
+              arrivedFiles: day.cells[0].files,
+              ingestRows: day.cells[1].ingestRows,
+              runFailed: Boolean(day.run.failed),
+              dqStatus: day.dq.status,
+              stale: Boolean(day.cells[0].stale)
+            }
+          : null
+      )
+      cursor = shiftDate(cursor, 1)
+    }
+    weeks.push(week)
+  }
+  return { gridStart, gridEnd, weeks }
+}
+
+function buildPipelineCalendar(params, auth) {
+  const view = pipelineView(params, auth)
   const to = validDate(params.get('to')) || utcToday()
-  const from = validDate(params.get('from')) || shiftDate(to, -13)
-  const total = Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / DAY_MS) + 1
+  const from = validDate(params.get('from'))
+    || (view === 'CALENDAR' ? monthStart(to) : shiftDate(to, -13))
+  const end = validDate(params.get('to')) || (view === 'CALENDAR' ? monthEnd(to) : to)
+  const roundedTo = end
+  const total = Math.round((Date.parse(`${roundedTo}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / DAY_MS) + 1
   const scanMs = Date.now() - 10 * 60000
   const days = []
   for (let i = 0; i < total; i += 1) {
@@ -385,8 +458,9 @@ function buildPipelineCalendar(params) {
   return {
     source: params.get('source') || 'orders',
     from,
-    to,
+    to: roundedTo,
     generatedAt: new Date().toISOString(),
+    view,
     warnings: [],
     kpi: {
       today: {
@@ -409,7 +483,8 @@ function buildPipelineCalendar(params) {
       running: 1,
       scan: { lastScannedAt: new Date(scanMs).toISOString(), stale: false }
     },
-    days
+    days,
+    calendar: calendarWeeksOf(days)
   }
 }
 
@@ -617,7 +692,7 @@ const server = http.createServer(async (req, res) => {
   if (p === '/api/config') return send(res, 200, config)
 
   if (p === '/api/pipeline/calendar') {
-    return send(res, 200, buildPipelineCalendar(url.searchParams))
+    return send(res, 200, buildPipelineCalendar(url.searchParams, req.headers.authorization))
   }
 
   if (p.startsWith('/api/pipeline/days/')) {

@@ -29,6 +29,12 @@ const STATUS_TEXT = {
   NO_DATA: '无数据',
   UNKNOWN: '未知'
 }
+/** P2：两种渲染。矩阵=运维向（哪一步坏了），月历=业务向（这天能不能用）；同一份 days[]，不同排版 */
+const VIEWS = [
+  { key: 'MATRIX', label: '矩阵', hint: '按天铺开四层阶段：看哪一步坏了' },
+  { key: 'CALENDAR', label: '月历', hint: '按周对齐成月网格：看这天能不能用' }
+]
+const WEEKDAY_LABELS = ['一', '二', '三', '四', '五', '六', '日']
 const LAYERS = [
   { key: 'LANDING', prop: 'landing', label: 'LANDING', name: '上游落地' },
   { key: 'ODS', prop: 'ods', label: 'ODS', name: 'bronze' },
@@ -45,6 +51,8 @@ const error = ref(null)
 const fromInput = ref('')
 const toInput = ref('')
 const axis = ref('BIZ_DATE')
+// 空串 = 没指定，按角色默认（服务端决定）；只有用户手动切换后才写进 URL
+const view = ref('')
 const statusFilter = ref('all')
 
 const drawerDate = ref('')
@@ -53,6 +61,12 @@ const detailLoading = ref(false)
 const detailError = ref(null)
 let detailSeq = 0
 let pollTimer = null
+/**
+ * 加载中又有人要刷新（切视图/切窗口/轮询）：记一笔，等当前请求收尾后再补一次。
+ * 直接 return 会让先改掉的控件状态（from/to/view）与拿回来的数据错位——
+ * 典型现象是 URL 写着月历、格子里还是 14 天矩阵。
+ */
+let reloadPending = false
 
 const kpi = computed(() => calendar.value?.kpi || {})
 const todayKpi = computed(() => kpi.value.today || {})
@@ -60,6 +74,26 @@ const rangeKpi = computed(() => kpi.value.range || {})
 const scanKpi = computed(() => kpi.value.scan || {})
 const warnings = computed(() => calendar.value?.warnings || [])
 const days = computed(() => calendar.value?.days || [])
+/**
+ * 生效视图：**用户的选择优先**，没选过才用服务端回显的角色默认。
+ * 反过来的话，点「月历」要等响应回来才换排版，按钮也一直高亮在上一个视图上，
+ * 看起来像点了没反应；而服务端只会按请求回显、不会改写显式传的 view，所以这个顺序是安全的。
+ */
+const effectiveView = computed(() => view.value || calendar.value?.view || 'MATRIX')
+/** 月历网格：服务端按周一到周日重排好的 7 列网格，窗口外的格子是 null（没查过≠无数据） */
+const calendarWeeks = computed(() => calendar.value?.calendar?.weeks || [])
+/**
+ * 月历标题：同一自然月显示 `YYYY-MM`；用户手选了跨月区间就显示 `from ~ to`。
+ * 只写 `to` 的月份会在跨月时撒一个谎——网格里有一半格子属于上个月。
+ */
+const monthLabel = computed(() => {
+  const from = calendar.value?.from
+  const to = calendar.value?.to
+  if (!from || !to) return ''
+  return String(from).slice(0, 7) === String(to).slice(0, 7)
+    ? String(from).slice(0, 7)
+    : `${from} ~ ${to}`
+})
 
 const spanDays = computed(() => {
   const from = calendar.value?.from
@@ -72,14 +106,18 @@ const gapCount = computed(
   () => (rangeKpi.value.missing || 0) + (rangeKpi.value.partial || 0) + (rangeKpi.value.unknown || 0)
 )
 
-/** 服务端 §6.1 的整体状态归约：任一层 MISSING > 任一层 PARTIAL > 全 NO_DATA > 含 UNKNOWN > OK */
+/**
+ * 服务端 §6.1 的整体状态归约（与 PipelineStatus.overall 逐条对齐）：
+ * 任一层 MISSING > 任一层 PARTIAL > 四层全 OK > 四层全 NO_DATA > 其余（含 UNKNOWN 或混合已知态）→ UNKNOWN。
+ * 不能把「NO_DATA + OK」的混合日算成 OK，否则表格会显示「完成」、而 kpi.range 把它计入 unknown。
+ */
 function overallStatus(day) {
   const states = (day.cells || []).map((cell) => cell.status)
   if (states.includes('MISSING')) return 'MISSING'
   if (states.includes('PARTIAL')) return 'PARTIAL'
+  if (states.length && states.every((status) => status === 'OK')) return 'OK'
   if (states.length && states.every((status) => status === 'NO_DATA')) return 'NO_DATA'
-  if (states.includes('UNKNOWN')) return 'UNKNOWN'
-  return 'OK'
+  return 'UNKNOWN'
 }
 
 function statusLabel(day) {
@@ -380,6 +418,18 @@ function cellTooltip(row, cell) {
   return lines.join('\n')
 }
 
+function monthCellTooltip(cell) {
+  const lines = [`${cell.date} · ${statusText(cell.status)}`]
+  lines.push(`到达 ${fmtBytes(cell.arrivedBytes)} / ${fmtNum(cell.arrivedFiles)} 文件 · 入湖 ${fmtNum(cell.ingestRows)} 行`)
+  if (cell.stale) lines.push('库存过期：这是上一次扫描的结果，不是今天的结论')
+  if (cell.overdue) lines.push('应到未到：超过到达期限仍不满足')
+  if (cell.runFailed) lines.push('该日有失败的运行记录（角标，不覆盖数据状态）')
+  if (cell.dqStatus && cell.dqStatus !== 'NOT_CHECKED') lines.push(`质量检查：${cell.dqStatus}`)
+  if (cell.future) lines.push('未来日期：还没有数据，属于正常')
+  lines.push('点击查看当日明细')
+  return lines.join('\n')
+}
+
 function cellSummary(cell) {
   if (!cell) return '—'
   switch (cell.layer) {
@@ -490,13 +540,17 @@ function validationHint() {
 }
 
 async function load() {
-  if (loading.value) return
+  if (loading.value) {
+    reloadPending = true
+    return
+  }
   loading.value = true
   try {
     const data = await api.pipelineCalendar({
       from: fromInput.value || undefined,
       to: toInput.value || undefined,
-      axis: axis.value
+      axis: axis.value,
+      view: view.value || undefined
     })
     calendar.value = data
     // 首次加载后把服务端的默认窗口回填到控件，后面的快捷切换以它为锚点
@@ -507,8 +561,17 @@ async function load() {
     if (error.value) error.value = null
   } catch (e) {
     error.value = e
+    // 失败时不要停在「已选中但没数据」的视图上：退回上一次成功渲染的那个，
+    // 否则月历会拿旧窗口的 calendar 块硬画，标题与网格对不上控件里的日期。
+    // URL 一起改回去，不然刷新一次又会带着同一个失败参数重试，来回打转。
+    view.value = calendar.value?.view || ''
+    syncUrl()
   } finally {
     loading.value = false
+    if (reloadPending) {
+      reloadPending = false
+      load()
+    }
   }
 }
 
@@ -526,6 +589,61 @@ function applyWindow(daysInWindow) {
   load()
 }
 
+function isoDate(date) {
+  return date.toISOString().slice(0, 10)
+}
+
+function utcDayOffset(iso, days) {
+  return isoDate(new Date(new Date(`${iso}T00:00:00Z`).getTime() + days * 86400000))
+}
+
+/** 某一天所在的整月（UTC）：月历的缺省窗口就是它 */
+function monthBounds(iso) {
+  const day = new Date(`${iso}T00:00:00Z`)
+  const first = new Date(Date.UTC(day.getUTCFullYear(), day.getUTCMonth(), 1))
+  const last = new Date(Date.UTC(day.getUTCFullYear(), day.getUTCMonth() + 1, 0))
+  return { from: isoDate(first), to: isoDate(last) }
+}
+
+/**
+ * 切视图要同时换窗口：矩阵近 14 个业务日、月历整月。
+ * 锚点用当前 to，避免「切一下跳到今天」；窗口换完由服务端回显，两边口径只有一份。
+ */
+function onViewChange(next) {
+  if (!VIEWS.some((item) => item.key === next) || effectiveView.value === next) return
+  const anchor = anchorDate()
+  view.value = next
+  if (next === 'CALENDAR') {
+    const bounds = monthBounds(anchor)
+    fromInput.value = bounds.from
+    toInput.value = bounds.to
+  } else {
+    fromInput.value = utcDayOffset(anchor, -13)
+    toInput.value = anchor
+  }
+  syncUrl()
+  load()
+}
+
+/**
+ * 切视图的锚点：优先当前 to，但它不能落在未来——月历的 to 通常是月末，
+ * 直接拿它当锚点会让矩阵窗口整段落在未来（14 个「未来」日看着像全挂了）。
+ */
+function anchorDate() {
+  const today = isoDate(new Date())
+  const candidate = toInput.value || calendar.value?.to || today
+  return candidate > today ? today : candidate
+}
+
+function applyMonth() {
+  const anchor = anchorDate()
+  const bounds = monthBounds(anchor)
+  fromInput.value = bounds.from
+  toInput.value = bounds.to
+  syncUrl()
+  load()
+}
+
 function onAxisChange() {
   syncUrl()
   load()
@@ -539,17 +657,24 @@ function applyQuery(query) {
   const nextFrom = queryValue(query.from)
   const nextTo = queryValue(query.to)
   const nextAxis = query.axis === 'ARRIVAL_DATE' ? 'ARRIVAL_DATE' : 'BIZ_DATE'
+  const nextView = viewValue(query.view)
   const nextStatus = FILTERS.includes(query.status) ? query.status : 'all'
   const changed =
     nextFrom !== fromInput.value ||
     nextTo !== toInput.value ||
     nextAxis !== axis.value ||
+    nextView !== view.value ||
     nextStatus !== statusFilter.value
   fromInput.value = nextFrom
   toInput.value = nextTo
   axis.value = nextAxis
+  view.value = nextView
   statusFilter.value = nextStatus
   return { changed, date: queryValue(query.date) }
+}
+
+function viewValue(value) {
+  return value === 'MATRIX' || value === 'CALENDAR' ? value : ''
 }
 
 function syncUrl() {
@@ -557,6 +682,7 @@ function syncUrl() {
   if (fromInput.value) query.from = fromInput.value
   if (toInput.value) query.to = toInput.value
   if (axis.value !== 'BIZ_DATE') query.axis = axis.value
+  if (view.value) query.view = view.value
   if (statusFilter.value !== 'all') query.status = statusFilter.value
   if (drawerDate.value) query.date = drawerDate.value
   router.replace({ path: '/pipeline', query }).catch(() => {})
@@ -827,7 +953,10 @@ watch(
           </div>
           <div class="status-right">
             <el-tag v-if="scanKpi.stale" size="small" type="warning" effect="light">库存过期</el-tag>
-            <span class="faint">
+            <!-- 作用域是本窗口，不是全表：查很久以前的区间时那批库存可能已被 retention 清掉，
+                 显示「未扫描」是诚实的，不代表扫描没跑过（§6.1） -->
+            <span class="faint"
+                  title="本区间内最新一次库存扫描（按 INVENTORY 行的 checked_ms 取最大值）；查历史区间时可能已被 retention 清理，显示「未扫描」不等于扫描没跑">
               库存扫描 {{ scanKpi.lastScannedAt ? fmtUtc(scanKpi.lastScannedAt) : '未扫描' }} UTC
             </span>
             <span class="faint">最后更新 {{ fmtUtc(calendar.generatedAt) }} UTC</span>
@@ -922,18 +1051,33 @@ watch(
         <template #header>
           <div class="card-head">
             <div class="head-left">
-              <span class="card-title">时间轴</span>
+              <span class="card-title">{{ effectiveView === 'MATRIX' ? '时间轴' : '月历' }}</span>
               <el-tag size="small" effect="plain">{{ days.length }} 个业务日</el-tag>
-              <el-tag v-if="axis === 'ARRIVAL_DATE'" size="small" type="info" effect="light">
+              <el-tag v-if="effectiveView === 'MATRIX' && axis === 'ARRIVAL_DATE'" size="small" type="info" effect="light">
                 柱按到达日归集，阶段行仍按业务日
+              </el-tag>
+              <el-tag v-if="effectiveView === 'CALENDAR'" size="small" type="info" effect="light">
+                与时间轴同一份事实，只是按周重排
               </el-tag>
             </div>
             <div class="extra">
-              <el-radio-group v-model="axis" size="small" @change="onAxisChange">
+              <el-button-group>
+                <el-button
+                  v-for="item in VIEWS"
+                  :key="item.key"
+                  size="small"
+                  :type="effectiveView === item.key ? 'primary' : ''"
+                  :title="item.hint"
+                  @click="onViewChange(item.key)"
+                >
+                  {{ item.label }}
+                </el-button>
+              </el-button-group>
+              <el-radio-group v-if="effectiveView === 'MATRIX'" v-model="axis" size="small" @change="onAxisChange">
                 <el-radio-button value="BIZ_DATE">业务日</el-radio-button>
                 <el-radio-button value="ARRIVAL_DATE">到达日</el-radio-button>
               </el-radio-group>
-              <el-button-group>
+              <el-button-group v-if="effectiveView === 'MATRIX'">
                 <el-button
                   v-for="windowDays in WINDOWS"
                   :key="windowDays"
@@ -969,12 +1113,13 @@ watch(
             class="date-input"
             @change="onRangeChange"
           />
-          <el-button size="small" text @click="applyWindow(14)">回到 14 天</el-button>
+          <el-button v-if="effectiveView === 'MATRIX'" size="small" text @click="applyWindow(14)">回到 14 天</el-button>
+          <el-button v-else size="small" text @click="applyMonth">回到本月</el-button>
           <span class="faint note">最大跨度 92 天；超出请分批查询，接口不截断</span>
         </div>
 
         <div class="timeline-split">
-          <div class="tl-scroll">
+          <div v-if="effectiveView === 'MATRIX'" class="tl-scroll">
             <div class="tl-grid" :style="gridStyle">
               <div class="tl-corner">业务日</div>
               <div
@@ -1052,6 +1197,46 @@ watch(
               >
                 {{ dqGlyph(row) }}
               </div>
+            </div>
+          </div>
+
+          <div v-else class="month-wrap">
+            <div class="month-head">
+              <span class="month-title">{{ monthLabel }}</span>
+              <span class="faint note">周一起算；格内数字是到达量与入湖量，颜色只表达状态</span>
+            </div>
+            <div class="month-weekdays">
+              <span v-for="label in WEEKDAY_LABELS" :key="`wd-${label}`">{{ label }}</span>
+            </div>
+            <div v-for="(week, index) in calendarWeeks" :key="`week-${index}`" class="month-week">
+              <button
+                v-for="(cell, cellIndex) in week"
+                :key="`cell-${index}-${cellIndex}`"
+                type="button"
+                class="month-cell"
+                :class="[
+                  cell ? statusClass(cell.status) : 'is-outside',
+                  { future: cell && cell.future, stale: cell && cell.stale }
+                ]"
+                :title="cell ? monthCellTooltip(cell) : '不在本次查询窗口内'"
+                :aria-label="cell ? `${cell.date} ${statusText(cell.status)}` : '窗口外'"
+                @click="cell && openDrawer(cell.date)"
+              >
+                <span class="mc-day">{{ cell ? Number(cell.date.slice(8)) : '' }}</span>
+                <template v-if="cell">
+                  <span v-if="cell.status === 'UNKNOWN'" class="mc-meta faint">未扫描</span>
+                  <span v-else-if="cell.status === 'NO_DATA'" class="mc-meta faint">无数据</span>
+                  <template v-else>
+                    <span class="mc-meta">{{ fmtBytes(cell.arrivedBytes) }}</span>
+                    <span v-if="Number(cell.ingestRows) > 0" class="mc-meta faint">
+                      入湖 {{ fmtNum(cell.ingestRows) }}
+                    </span>
+                  </template>
+                  <span v-if="cell.overdue" class="dot-overdue" title="应到未到"></span>
+                  <span v-if="cell.runFailed" class="mc-badge mc-badge-run" title="该日有失败运行">✗</span>
+                  <span v-if="cell.dqStatus === 'ERROR'" class="mc-badge mc-badge-dq" title="质量检查 ERROR">DQ</span>
+                </template>
+              </button>
             </div>
           </div>
 
@@ -2230,5 +2415,136 @@ watch(
   .recon-grid {
     grid-template-columns: 1fr;
   }
+}
+
+/* ---------------- 月历（P2 的第二种渲染） ---------------- */
+.month-wrap {
+  border: 1px solid var(--border-soft);
+  border-radius: 8px;
+  padding: 10px 12px 12px;
+  display: grid;
+  gap: 6px;
+  align-content: start;
+}
+
+.month-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.month-title {
+  font-family: var(--mono);
+  font-size: 12.5px;
+}
+
+.month-weekdays,
+.month-week {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.month-weekdays span {
+  font-size: 11px;
+  color: var(--faint);
+  text-align: center;
+}
+
+.month-cell {
+  position: relative;
+  min-height: 62px;
+  display: grid;
+  align-content: start;
+  gap: 1px;
+  padding: 5px 6px;
+  border-radius: 6px;
+  border: 1px solid var(--border-soft);
+  background: var(--panel-2);
+  color: var(--text);
+  font: 11px/1.3 var(--mono);
+  text-align: left;
+  cursor: pointer;
+  transition: filter 0.15s ease;
+}
+
+.month-cell:hover {
+  filter: brightness(1.22);
+}
+
+/* 窗口外的格子：这次查询没覆盖，不是「无数据」——留虚框空位，不画状态色 */
+.month-cell.is-outside {
+  background: transparent;
+  border-style: dashed;
+  cursor: default;
+}
+
+.month-cell:disabled {
+  cursor: default;
+}
+
+.month-cell.future {
+  outline: 1px dashed var(--faint);
+  outline-offset: -1px;
+}
+
+.month-cell.stale {
+  opacity: 0.5;
+}
+
+/* 颜色只表达状态，不表达数量：数量在格内文字里 */
+.month-cell.is-ok {
+  border-left: 3px solid var(--ok);
+  background: rgba(61, 220, 151, 0.09);
+}
+
+.month-cell.is-partial {
+  border-left: 3px solid var(--warn);
+  background: rgba(240, 183, 76, 0.1);
+}
+
+.month-cell.is-missing {
+  border-left: 3px solid var(--err);
+  background: rgba(255, 111, 111, 0.1);
+}
+
+.month-cell.is-nodata {
+  border-left: 3px solid #333d4d;
+}
+
+.month-cell.is-unknown {
+  border-left: 3px solid #2b3442;
+  background: repeating-linear-gradient(45deg, #1a2230, #1a2230 4px, #151c26 4px, #151c26 8px);
+}
+
+.mc-day {
+  font-size: 11.5px;
+}
+
+.mc-meta {
+  font-size: 10.5px;
+  color: var(--muted);
+}
+
+.mc-badge {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  padding: 0 3px;
+  border-radius: 3px;
+  font-size: 9px;
+  line-height: 12px;
+}
+
+.mc-badge-run {
+  background: rgba(255, 111, 111, 0.2);
+  color: var(--err);
+}
+
+.mc-badge-dq {
+  top: 19px;
+  background: rgba(240, 183, 76, 0.2);
+  color: var(--warn);
 }
 </style>
