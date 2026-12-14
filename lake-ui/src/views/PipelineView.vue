@@ -1894,14 +1894,16 @@ watch(
           <el-table-column label="行数" width="100" align="right">
             <template #default="{ row }"><span class="mono">{{ fmtNum(row.rows) }}</span></template>
           </el-table-column>
-          <el-table-column label="首次入湖" width="126">
+          <el-table-column label="入湖时刻" width="126">
             <template #default="{ row }"><span class="faint mono">{{ fmtMinute(row.firstIngest) }}</span></template>
-          </el-table-column>
-          <el-table-column label="最后入湖" width="126">
-            <template #default="{ row }"><span class="faint mono">{{ fmtMinute(row.lastIngest) }}</span></template>
           </el-table-column>
         </el-table>
         <div v-else class="faint note">该日没有 bronze 行（或者还没跑过 ingest）</div>
+        <div v-if="detail.bronzeBatches?.length" class="faint note">
+          一次 ingest 是单条 INSERT，`ingest_time` 用 `CURRENT_TIMESTAMP()`，整条 SQL 写出的所有行都是同一个时刻，
+          所以同一 run 的「首次入湖」与「最后入湖」必然相等，页面只显示一个。重投看上面的「运行」列：
+          每多一个 run_id 就是又入湖一批。
+        </div>
 
         <div class="section-title">写入记录（DWD / ADS）</div>
         <el-table v-if="detail.layerWrites?.length" :data="detail.layerWrites" size="small" style="width: 100%">

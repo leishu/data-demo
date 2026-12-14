@@ -275,6 +275,14 @@ public class PipelineCalendarService {
             ORDER BY checked_ms, run_id
             """;
 
+    /**
+     * 按 {@code run_id} 分组的入湖明细：一个 run 就是一批，行数直接用 {@code count(*)}。
+     *
+     * <p>{@code min/max(ingest_time)} 在同一个 run 内<b>必然相等</b>：{@code IngestJob} 一次运行
+     * 只发一条 {@code INSERT INTO bronze ... SELECT ..., CURRENT_TIMESTAMP()}，Spark 的
+     * {@code current_timestamp()} 在整条 query 内取同一个 query-start 时刻。所以这两列不是
+     * 「这批写了多久」，页面只显示一个「入湖时刻」；重投的轮数由 {@code run_id} 的个数给出。</p>
+     */
     private static final String BRONZE_BATCHES_SQL = """
             SELECT run_id,
                    count(*) AS row_cnt,

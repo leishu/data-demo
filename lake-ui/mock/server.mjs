@@ -570,14 +570,24 @@ function buildPipelineDay(rawDate, source) {
     bronzeBatches:
       day.cells[1].lastIngestMs === null
         ? []
-        : [
-            {
-              runId,
-              rows: day.cells[1].ingestRows,
-              firstIngest: new Date(day.cells[1].lastIngestMs).toISOString(),
-              lastIngest: new Date(day.cells[1].lastIngestMs + 60000).toISOString()
-            }
-          ],
+        : (() => {
+            // 行数与主表的 ODS「×N 批」同源，抽屉不能只有一行而主表说重投过
+            const total = day.cells[1].rounds || 1
+            return Array.from({ length: total }, (_, i) => {
+              const at =
+                total === 1
+                  ? day.cells[1].lastIngestMs
+                  : day.cells[1].firstTimeMs +
+                    ((day.cells[1].lastIngestMs - day.cells[1].firstTimeMs) * i) / (total - 1)
+              return {
+                runId: total === 1 ? runId : `${runId}-b${i + 1}`,
+                rows: Math.floor(day.cells[1].ingestRows / total),
+                // 一次 ingest 是单条 INSERT + CURRENT_TIMESTAMP()，同 run 所有行的 ingest_time 相同
+                firstIngest: new Date(at).toISOString(),
+                lastIngest: new Date(at).toISOString()
+              }
+            })
+          })(),
     // 库存扫描是 append-only：每次扫描一行，行身份是扫描而不是到达。
     // 扫描时刻必须晚于到达时刻（先到才可能被扫到）；reingest 形状造出两批不同 arrived_ms，
     // 与 cells[0].firstTimeMs / rounds 同源，否则抽屉里的「几次 / 几批」会和主表对不上。

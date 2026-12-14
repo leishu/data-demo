@@ -763,7 +763,10 @@ V9b 回填了历史 `source_dt`、手工补过数——任何一条发生在汇�
   用于回答"这天到底跑过什么"；**作业耗时 `durationMs` 只在这里出现**，不要上主表（一次运行覆盖多天）；
 - `dq[]`：该日的检查明细（`check/severity/observed/threshold/passed/detail/runId`）；
 - `bronzeBatches[]`：按 `run_id` 分组的入湖明细（`runId/rows/firstIngest/lastIngest`），
-  回答"重投了几次、每次多少"；
+  回答"重投了几次、每次多少"。注意一次 ingest 只有一条 INSERT，`ingest_time` 取
+  `CURRENT_TIMESTAMP()`，整条 SQL 内对所有行是同一个 query-start 时刻，所以
+  `firstIngest == lastIngest` 恒成立；两列都留在契约里是 SQL `min/max` 的自然结果，
+  页面只显示一个「入湖时刻」（§7.2），不拿它当"这批写了多久"；
 - `landingScans[]`：该日的全部库存扫描行（`checkedMs/arrivedMs/files/bytes/ready/reason/runId/repeat`）。
   `data_readiness` 是 append-only，所以这是到达事实的**原始证据**；`repeat=true` 表示与前面某行
   是同一批文件（`arrived_ms` 相同）只是又扫了一遍。接口给原始扫描行（一次扫描一行），页面再按
