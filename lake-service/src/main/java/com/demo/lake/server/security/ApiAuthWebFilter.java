@@ -182,7 +182,12 @@ public class ApiAuthWebFilter implements WebFilter {
             return List.of("QUERY");
         }
         if (path.startsWith("/api/batch")) {
-            // 看列表/详情只读，触发作业才是特权操作
+            // 看列表/详情只读，触发作业才是特权操作。
+            // /api/batch/runs 是列表查询，虽为收拢参数改成 POST，仍只需 QUERY；
+            // 必须精确匹配——/api/batch/runs/{id}/cancel 等 POST 仍是 BATCH 特权。
+            if (path.equals("/api/batch/runs")) {
+                return List.of("QUERY");
+            }
             return List.of(HttpMethod.GET.equals(method) ? "QUERY" : "BATCH");
         }
         // 原文保险箱是特权数据：普通 BATCH / QUERY 角色也不够，必须 AUDITOR

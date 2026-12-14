@@ -14,6 +14,8 @@ import org.springframework.stereotype.Service;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.security.Principal;
+import java.util.List;
 import java.util.Set;
 
 import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.classes;
@@ -93,6 +95,40 @@ class NamingArchitectureTest {
                     }
                 }
             });
+
+    /**
+     * Controller 请求方法的业务参数 ≤ 2，超过必须收拢到 *Request 请求类。
+     * Principal / ServerHttpRequest / ServerWebExchange 等容器注入不算业务参数——
+     * 它们无法序列化进 body，必须留在签名里。
+     */
+    @ArchTest
+    static final ArchRule controllerRequestMethodsHaveFewBusinessParams = methods()
+            .that().areDeclaredInClassesThat().areAnnotatedWith(RestController.class)
+            .and().arePublic()
+            .should(new ArchCondition<JavaMethod>("业务参数不超过 2 个（超过收拢到 *Request）") {
+                @Override
+                public void check(JavaMethod method, ConditionEvents events) {
+                    List<JavaParameter> businessParams = method.getParameters().stream()
+                            .filter(param -> !isContainerInjected(param))
+                            .toList();
+                    if (businessParams.size() > 2) {
+                        String names = businessParams.stream()
+                                .map(p -> p.getRawType().getSimpleName())
+                                .reduce((a, b) -> a + ", " + b).orElse("");
+                        events.add(SimpleConditionEvent.violated(method,
+                                method.getFullName() + " 有 " + businessParams.size()
+                                        + " 个业务参数（" + names + "），超过 2 个，必须收拢到 *Request"));
+                    }
+                }
+            });
+
+    /** 容器注入的参数类型：框架提供，无法（也不该）进 @RequestBody */
+    private static boolean isContainerInjected(JavaParameter param) {
+        String type = param.getRawType().getSimpleName();
+        return Set.of("Principal", "ServerHttpRequest", "ServerHttpResponse",
+                "ServerWebExchange", "WebSession").contains(type)
+                || param.getRawType().isAssignableTo(Principal.class);
+    }
 
     private static DescribedPredicate<JavaClass> inDomainPackage() {
         return new DescribedPredicate<>("batch/governance/query/observability 领域包下的类") {

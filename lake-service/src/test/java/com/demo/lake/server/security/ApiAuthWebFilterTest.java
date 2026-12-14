@@ -44,6 +44,9 @@ class ApiAuthWebFilterTest {
                 ApiAuthWebFilter.requiredRoles("/api/tables/silver_orders/sample", HttpMethod.GET));
         assertEquals(List.of("QUERY"), ApiAuthWebFilter.requiredRoles("/api/tables", HttpMethod.GET));
         assertEquals(List.of("QUERY"), ApiAuthWebFilter.requiredRoles("/api/batch/runs", HttpMethod.GET));
+        // 列表查询改成 POST + body 收拢参数后仍是只读接口，不能因此要求 BATCH
+        assertEquals(List.of("QUERY"), ApiAuthWebFilter.requiredRoles("/api/batch/runs", HttpMethod.POST));
+        assertEquals(List.of("BATCH"), ApiAuthWebFilter.requiredRoles("/api/batch/runs/run-1/cancel", HttpMethod.POST));
         assertEquals(List.of("BATCH"), ApiAuthWebFilter.requiredRoles("/api/batch/init", HttpMethod.POST));
         assertEquals(List.of("BATCH"), ApiAuthWebFilter.requiredRoles("/actuator/metrics", HttpMethod.GET));
         assertEquals(List.of("BATCH"), ApiAuthWebFilter.requiredRoles("/actuator/loggers", HttpMethod.GET));

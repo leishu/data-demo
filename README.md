@@ -179,10 +179,11 @@ open http://localhost:8088/swagger-ui.html # 接口文档（OpenAPI 3 / Swagger 
 | `GET /api/governance/retention?limit=50` | 保留作业执行前后的审计事件（`ops.retention_audit`），含 dry_run / 命中分区与行数 |
 | `GET /api/tables/{t}/sample?limit=10` | 采样一张表 |
 | `GET /api/config` | QUERY 只回显目录名、查询上限与作业卡片标题；Trino / warehouse / HMS、连接池与命令模板仅 BATCH/OPS 可见；`batch.jobs` 带标题/描述/分组/是否仅命令行 |
-| `GET /api/pipeline/calendar` | 到达与处理日历：LANDING/ODS/DWD/ADS × 业务日 + KPI + 对账 + RUN/DQ 信号；`from/to` 默认近 14 个业务日，`axis=BIZ_DATE\|ARRIVAL_DATE`，`view=MATRIX\|CALENDAR`（省略按角色：BATCH/OPS 矩阵、只读角色月历；月历缺省整月），跨度上限 92 天 |
+| `POST /api/pipeline/calendar` | 到达与处理日历：LANDING/ODS/DWD/ADS × 业务日 + KPI + 对账 + RUN/DQ 信号；body 带 `from/to/source/axis/view`，`from/to` 默认近 14 个业务日，`axis=BIZ_DATE\|ARRIVAL_DATE`，`view=MATRIX\|CALENDAR`（省略按角色：BATCH/OPS 矩阵、只读角色月历；月历缺省整月），跨度上限 92 天 |
 | `GET /api/pipeline/days/{date}` | 单日详情：四层完整字段 + runs + DQ + bronze 批次 + 可复制的 `nextAction`（只给文本，不触发作业） |
-| `POST /api/batch/{job}` | 触发批作业，202 + runId；job 走白名单；带 `Idempotency-Key` 头可去重 |
-| `GET /api/batch/runs[/{id}]` | 运行记录与日志尾部；列表 = 状态库 `lake_batch.batch_runs` ∪ `ops.batch_runs` 历史（按 id 合并，库内记录优先），历史读不到时降级返回 `history.status` |
+| `POST /api/batch/{job}` | 触发批作业，202 + runId；job 走白名单；body 带 `idempotencyKey`/`logicalDate`/`runKind`（可省略），`idempotencyKey` 用于去重 |
+| `POST /api/batch/runs` | 运行列表查询（幂等只读，QUERY 角色）：body 带 `limit`/`date`；列表 = 状态库 `lake_batch.batch_runs` ∪ `ops.batch_runs` 历史（按 id 合并，库内记录优先），历史读不到时降级返回 `history.status` |
+| `GET /api/batch/runs/{id}` | 单条运行详情与日志尾部 |
 | `GET /api/batch/runs/{id}/events` | 作业跟踪 SSE：`status` / `log` / `ping` / `end` |
 | `POST /api/batch/runs/{id}/cancel` | 取消作业（BATCH 角色）：排队中直接落 ABORTED；运行中先落 ABORTED，再杀本地进程 / 删 K8s Job；已终态幂等返回；本地执行器跨实例取消返回 409 |
 | `GET /actuator/health` | 带 `trino` 组件的健康检查 |
@@ -240,7 +241,7 @@ open http://localhost:8088/swagger-ui.html # 接口文档（OpenAPI 3 / Swagger 
   换成 `spark-submit --master yarn ...` 也只改 `lake.batch.command-template`。
   页面触发 `ingest` / `all` 时服务会自动补 `--ingest-source`（`lake.batch.ingest-source`，
   默认本地契约夹具 `data/fixtures/orders`；生产改成真实落地区，留空则不追加）。
-- **运行列表用 ETag + SSE，不再每 6 秒轮询**：`GET /api/batch/runs` 返回 ETag（列表内容的 SHA-256），
+- **运行列表用 ETag + SSE，不再每 6 秒轮询**：`POST /api/batch/runs`（原 GET，为收拢参数为 POST + body，ETag 语义不变）返回 ETag（列表内容的 SHA-256），
   带 `If-None-Match` 时按 RFC 9110 精确匹配实体标签（支持列表、`*`；弱标签不算命中），内容没变才回 304，
   避免多标签页/代理缓存下误判导致前端一直拿旧列表。控制台改订阅 `GET /api/batch/runs/events`
   （`event:runs` 推完整列表，内容不变不推，10s 注释心跳），断线由前端退避重连。单条作业详情仍走原有的
@@ -340,7 +341,7 @@ npm --prefix lake-ui run mock      # 没有 Trino / Docker 时：4173 起个假�
   "code": "BATCH_RUN_NOT_FOUND",
   "status": 404,
   "message": "没有这个运行记录: run-123",
-  "hint": "先用 GET /api/batch/runs 确认 runId",
+  "hint": "先用 POST /api/batch/runs 确认 runId",
   "details": { "runId": "run-123" },
   "traceId": "0af7651916cd43dd"
 }

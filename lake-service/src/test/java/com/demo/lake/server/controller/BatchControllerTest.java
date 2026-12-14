@@ -56,12 +56,14 @@ class BatchControllerTest {
         };
         BatchController controller = new BatchController(service, null, null, null, Schedulers.immediate());
 
-        ResponseEntity<RunsView> notModified = controller.runs(20, null, etag).block();
+        ResponseEntity<RunsView> notModified = controller.runs(
+                new BatchController.RunsRequest(20, null), etag).block();
         assertEquals(HttpStatus.NOT_MODIFIED, notModified.getStatusCode());
         assertEquals(etag, notModified.getHeaders().getETag());
         assertNull(notModified.getBody(), "304 不能带旧列表，否则缓存会拿到过期数据");
 
-        ResponseEntity<RunsView> ok = controller.runs(20, null, "W/" + etag).block();
+        ResponseEntity<RunsView> ok = controller.runs(
+                new BatchController.RunsRequest(20, null), "W/" + etag).block();
         assertEquals(HttpStatus.OK, ok.getStatusCode());
         assertEquals(VIEW, ok.getBody());
     }
@@ -79,7 +81,7 @@ class BatchControllerTest {
         };
         BatchController controller = new BatchController(service, null, null, null, Schedulers.immediate());
 
-        controller.runs(20, "2026-12-08", null).block();
+        controller.runs(new BatchController.RunsRequest(20, "2026-12-08"), null).block();
         assertEquals("2026-12-08", askedDate.get(), "date 查询参数必须交给服务层过滤，不能被控制器吞掉");
     }
 

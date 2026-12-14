@@ -427,8 +427,8 @@ gold 由 `status <> 'CANCELLED'` 排除，差额落在恒等式 1 里，不进 `
 
 这是原设计的一个硬伤，必须写清楚，否则 P0 做完了也没有调用方：
 
-- `POST /api/batch/{job}` 只接受 `Idempotency-Key` / `X-Logical-Date` / `X-Run-Kind` 三个头，
-  没有 argv 通道；
+- `POST /api/batch/{job}` 的幂等键/逻辑日/运行类型（原为三个头，2026-12-14 起收拢进 body 的
+  `SubmitRequest`：`idempotencyKey` / `logicalDate` / `runKind`），没有 argv 通道；
 - `BatchJobService` 用 `command-template`（默认 `bin/dev-batch.sh --job {job}`）拼命令，
   唯一会追加的 argv 是 `--ingest-source`；
 - `LocalProcessJobExecutor` 只注入环境变量（`BATCH_RUN_ID` / `BATCH_LOGICAL_DATE` / …），
@@ -622,9 +622,14 @@ V9b 回填了历史 `source_dt`、手工补过数——任何一条发生在汇�
 
 ## 6. 接口契约
 
-### 6.1 `GET /api/pipeline/calendar`
+### 6.1 `POST /api/pipeline/calendar`
 
-| 参数 | 必填 | 说明 |
+> 2026-12-14 起由 GET 改为 POST + JSON body（`CalendarRequest`）：5 个查询参数收拢到请求类。
+> 原因：浏览器 fetch 禁止 GET 带 body，而要满足「Controller 业务参数 >2 收拢到 `*Request`」的规范，
+> 只能用 POST。仍是幂等只读查询，`ApiAuthWebFilter` 把该路径标为 QUERY 角色。前端 `api.js` 的
+> `pipelineCalendar()` 已同步；mock server 同口径。
+
+| body 字段 | 必填 | 说明 |
 |---|---|---|
 | `from` | 否 | `YYYY-MM-DD`，缺省 = `to - 13 天`（默认窗口 14 个业务日，§13） |
 | `to` | 否 | `YYYY-MM-DD`，缺省 = 今天（**展示时区**，默认北京时间，§4.6） |
@@ -812,7 +817,7 @@ V9b 回填了历史 `source_dt`、手工补过数——任何一条发生在汇�
 - **TTL 必须大于轮询间隔**。页面 60s 轮询、TTL 30s 时每一次轮询都过期，等于每分钟必然打一轮 Trino，
   缓存形同不存在。取 120s 后最多每两次轮询真查一次，代价与"最后更新"最多 2 分钟的滞后——监控页
   不需要更快。
-- **不做 ETag / 304。** `GET /api/batch/runs` 能用 ETag 是因为版本号来自运行列表本身（一次查询就有）；
+- **不做 ETag / 304。** `POST /api/batch/runs`（2026-12-14 起由 GET 改为 POST + body，ETag/304 协商语义不变）能用 ETag 是因为版本号来自运行列表本身（一次查询就有）；
   这里的"版本"就是全量结果，要先算完才能比，省不掉任何一次查询。想省只能靠缓存与轮询节奏。
   页面隐藏（`document.visibilityState !== 'visible'`）时停轮询，这是唯一真正省钱的开关。
 - 线程：所有 Trino 调用走 `Mono.fromCallable(...).subscribeOn(blocking)`（与 `DqResultService` 一致），

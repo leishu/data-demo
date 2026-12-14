@@ -74,14 +74,19 @@ function errorFromResponse(res, data, text) {
   })
 }
 
-/** GET 的 ETag 缓存：命中 304 时直接复用上次响应，列表轮询不再反复传整份 JSON */
+/**
+ * ETag 缓存：命中 304 时直接复用上次响应，列表轮询不再反复传整份 JSON。
+ * GET 默认开启；POST 查询接口（如 /api/batch/runs）传 etag: true 显式开启——
+ * 这些接口虽改成了 POST + body，但仍是幂等查询，缓存协商语义不变。
+ */
 const etagCache = new Map()
 
-async function request(path, { method = 'GET', body, headers } = {}) {
+async function request(path, { method = 'GET', body, headers, etag } = {}) {
+  const useEtag = etag === undefined ? method === 'GET' : etag
   let res
   try {
     const finalHeaders = authHeaders(headers || {})
-    if (method === 'GET' && etagCache.has(path)) {
+    if (useEtag && etagCache.has(path)) {
       finalHeaders['If-None-Match'] = etagCache.get(path).tag
     }
     if (body !== undefined) finalHeaders['Content-Type'] = 'application/json'
@@ -117,7 +122,7 @@ async function request(path, { method = 'GET', body, headers } = {}) {
     throw errorFromResponse(res, data, text)
   }
   const result = data === null ? text : data
-  if (method === 'GET') {
+  if (useEtag) {
     const tag = res.headers.get('ETag')
     if (tag) etagCache.set(path, { tag, body: result })
     else etagCache.delete(path)
@@ -138,7 +143,7 @@ async function request(path, { method = 'GET', body, headers } = {}) {
  * 上游明明 SUCCEEDED 也会 409「前置作业未完成」。所以现在由服务端统一决定键的形态。
  */
 async function submitJob(job) {
-  return request(`/api/batch/${encodeURIComponent(job)}`, { method: 'POST' })
+  return request(`/api/batch/${encodeURIComponent(job)}`, { method: 'POST', body: {} })
 }
 
 export const api = {
@@ -157,7 +162,7 @@ export const api = {
   semanticRender: (payload) => request('/api/semantics/render', { method: 'POST', body: payload }),
   semanticQuery: (payload) => request('/api/semantics/query', { method: 'POST', body: payload }),
 
-  runs: (limit = 20) => request(`/api/batch/runs?limit=${limit}`),
+  runs: (limit = 20) => request('/api/batch/runs', { method: 'POST', body: { limit }, etag: true }),
   run: (id, tail = 40) =>
     request(`/api/batch/runs/${encodeURIComponent(id)}?tail=${tail}`),
   cancelRun: (id) =>
@@ -166,14 +171,14 @@ export const api = {
   /**
    * 到达与处理监控：from/to/source/axis/view 都可省略。
    * 全省略 → 服务端按角色取默认视图与窗口（矩阵近 14 天 / 月历整月），前端不自己算窗口。
+   * POST + body：5 个业务参数收拢到请求类，空值不塞进 body（后端按缺省语义处理）。
    */
   pipelineCalendar: (params = {}) => {
-    const query = new URLSearchParams()
+    const body = {}
     for (const [key, value] of Object.entries(params)) {
-      if (value !== null && value !== undefined && value !== '') query.set(key, value)
+      if (value !== null && value !== undefined && value !== '') body[key] = value
     }
-    const suffix = query.toString()
-    return request(`/api/pipeline/calendar${suffix ? `?${suffix}` : ''}`)
+    return request('/api/pipeline/calendar', { method: 'POST', body })
   },
   /** 单日详情：runs / dq / bronzeBatches / nextAction，只给文本不触发作业 */
   pipelineDay: (date, source) => {

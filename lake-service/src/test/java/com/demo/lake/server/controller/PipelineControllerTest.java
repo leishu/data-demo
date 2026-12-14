@@ -29,8 +29,10 @@ class PipelineControllerTest {
         FakeCalendarService service = new FakeCalendarService(view, null);
         PipelineController controller = new PipelineController(service, Schedulers.immediate());
 
-        PipelineCalendarView returned = controller.calendar("2026-12-01", "2026-12-11", "orders", "ARRIVAL_DATE",
-                "CALENDAR", null).block();
+        PipelineCalendarView returned = controller.calendar(
+                new PipelineController.CalendarRequest(
+                        "2026-12-01", "2026-12-11", "orders", "ARRIVAL_DATE", "CALENDAR"),
+                null).block();
 
         assertSame(view, returned);
         assertEquals("2026-12-01", service.from);
@@ -45,7 +47,8 @@ class PipelineControllerTest {
         FakeCalendarService service = new FakeCalendarService(calendarView(), null);
         PipelineController controller = new PipelineController(service, Schedulers.immediate());
 
-        controller.calendar(null, null, null, null, null, new ApiPrincipal("viewer", List.of("QUERY"))).block();
+        controller.calendar(
+                null, new ApiPrincipal("viewer", List.of("QUERY"))).block();
         assertEquals(List.of("QUERY"), service.roles);
         assertNull(service.view, "没指定 view 时由 Service 按角色取默认");
     }
@@ -55,7 +58,7 @@ class PipelineControllerTest {
         FakeCalendarService service = new FakeCalendarService(calendarView(), null);
         PipelineController controller = new PipelineController(service, Schedulers.immediate());
 
-        controller.calendar(null, null, null, null, null, null).block();
+        controller.calendar(null, null).block();
         assertEquals(List.of(), service.roles);
     }
 

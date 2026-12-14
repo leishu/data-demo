@@ -805,8 +805,17 @@ const server = http.createServer(async (req, res) => {
 
   if (p === '/api/config') return send(res, 200, config)
 
-  if (p === '/api/pipeline/calendar') {
-    return send(res, 200, buildPipelineCalendar(url.searchParams, req.headers.authorization))
+  if (p === '/api/pipeline/calendar' && method === 'POST') {
+    // 与真实服务一致：参数走 body（CalendarRequest），空值忽略，交给默认口径
+    let params = url.searchParams
+    try {
+      const payload = JSON.parse((await readBody(req)) || '{}')
+      params = new URLSearchParams()
+      for (const [key, value] of Object.entries(payload)) {
+        if (value !== null && value !== undefined && value !== '') params.set(key, String(value))
+      }
+    } catch { /* 非法 JSON 按空请求处理 */ }
+    return send(res, 200, buildPipelineCalendar(params, req.headers.authorization))
   }
 
   if (p.startsWith('/api/pipeline/days/')) {
@@ -998,9 +1007,15 @@ const server = http.createServer(async (req, res) => {
     return send(res, 200, { run, tail: TAIL(run.job) })
   }
 
-  if (p === '/api/batch/runs') {
+  if (p === '/api/batch/runs' && method === 'POST') {
+    // 与真实服务一致：limit 走 body（RunsRequest），date 暂不参与 mock 的过滤
+    let limit = 20
+    try {
+      const payload = JSON.parse((await readBody(req)) || '{}')
+      if (payload.limit !== undefined && payload.limit !== null) limit = Number(payload.limit) || 20
+    } catch { /* 非法 JSON 用默认 limit */ }
     return send(res, 200, {
-      runs: runs.slice(0, Number(url.searchParams.get('limit') || 20)),
+      runs: runs.slice(0, limit),
       history: { status: 'OK', hint: null, table: 'iceberg.ops.batch_runs' }
     })
   }
@@ -1015,8 +1030,10 @@ const server = http.createServer(async (req, res) => {
         hint: 'allowed = ' + config.batch.allowedJobs.join(', ')
       })
     }
-    // 与真实服务一致：同一 key 的重复提交直接返回原记录，不重复起作业
-    const idemKey = req.headers['idempotency-key']
+    // 与真实服务一致：提交参数走 body（SubmitRequest），幂等键也在 body 里
+    let submitBody = {}
+    try { submitBody = JSON.parse((await readBody(req)) || '{}') } catch { /* 空请求 */ }
+    const idemKey = submitBody.idempotencyKey || req.headers['idempotency-key']
     if (idemKey) {
       const existingId = idempotency.get(idemKey)
       const existing = existingId && runs.find((r) => r.id === existingId)

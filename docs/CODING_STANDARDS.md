@@ -69,6 +69,41 @@ public Mono<PipelineDayView> day(
         @Parameter(description = "源名") @RequestParam(required = false) String source) {
 ```
 
+## 2.2 Controller 请求方法的参数收拢
+
+- **Controller 请求方法的业务参数超过 2 个时，必须收拢到一个 `*Request` 请求类**（`record`，与 `QueryRequest` / `SemanticRequest` 同风格）。`@RequestBody` 参数名一律 `request`，类型以 `Request` 结尾。
+- **容器注入参数不计入**：`Principal` / `ServerHttpRequest` / `ServerHttpResponse` / `ServerWebExchange` / `WebSession` 无法序列化进 body，保留在签名里。`@PathVariable` 与协议头（如 `If-None-Match`）若承载资源身份/协议语义，也可保留，但其余业务参数一律进请求类。
+- **GET 请求要用请求类时改成 POST + `@RequestBody`**：浏览器 fetch 禁止 GET 带 body；查询接口改 POST 后仍是幂等只读，`ApiAuthWebFilter` 里要把对应路径标成 QUERY 角色（不能按 POST 一律 BATCH）。若不想改 HTTP 方法，可用 `@ModelAttribute` 从 query 绑定，但那种请求类不是从 JSON body 反序列化。
+- **契约同步**：改 HTTP 方法/body 后，前端 `lake-ui/src/api.js`、`lake-ui/mock/server.mjs`、`bin/smoke.sh`、`bin/scheduled-batch.sh`、`scheduler/airflow/` 里的调用方都要一起改；ETag/304 缓存协商若原本依赖 GET，POST 版要在请求封装里显式开启（前端 `request(..., { etag: true })`）。
+- 门禁：`NamingArchitectureTest.controllerRequestMethodsHaveFewBusinessParams`（ArchUnit）统计 `@RestController` public 方法的非注入参数，>2 即失败；`requestBodiesEndWithRequest` 保证 `@RequestBody` 类型后缀。
+- 已落地的 3 处（2026-12-14）：`BatchController.submit` → `SubmitRequest`、`runs` → `RunsRequest`（GET→POST）、`PipelineController.calendar` → `CalendarRequest`（GET→POST）。
+
+正例：
+
+```java
+@PostMapping("/calendar")
+public Mono<PipelineCalendarView> calendar(
+        @RequestBody(required = false)
+        CalendarRequest request,
+        @Parameter(hidden = true)
+        Principal principal) {
+    ...
+}
+```
+
+反例：
+
+```java
+@GetMapping("/calendar")
+public Mono<PipelineCalendarView> calendar(
+        @RequestParam(required = false) String from,
+        @RequestParam(required = false) String to,
+        @RequestParam(required = false) String source,
+        @RequestParam(required = false) String axis,
+        @RequestParam(required = false) String view,
+        Principal principal) {
+```
+
 ## 3. 一行一条语句
 
 - **一行只写一条语句**：分号后直接换行，不要把两条语句挤在同一行；`for` 三段式例外。

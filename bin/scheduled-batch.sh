@@ -109,8 +109,8 @@ if [[ "${RUN_KIND}" == "backfill" ]]; then
 else
   IDEM_KEY="lake-${JOB}-${LOGICAL_DATE}"
 fi
-# 可重复执行的作业（show / quality / readiness / init …）只在这条键被显式传出去时才会重放，
-# 所以按服务端下发的语义决定要不要带这个头；查不到就退回老行为（带键，宁保守）。
+# 可重复执行的作业（show / quality / readiness / init …）只在这个键被显式传出去时才会重放，
+# 所以按服务端下发的语义决定要不要带这个键（进 body 的 idempotencyKey）；查不到就退回老行为（带键，宁保守）。
 if [[ "${DRY_RUN}" != "1" ]] && [[ "$(job_is_repeatable "${JOB}" || true)" == "yes" ]]; then
   IDEM_KEY=""
 fi
@@ -135,17 +135,17 @@ command -v python3 >/dev/null 2>&1 || die "需要 python3（解析 JSON）"
 TMP="$(mktemp -d)"
 trap 'rm -rf "${TMP}"' EXIT
 
-# 提交：独占语义带 Idempotency-Key（同一 (job, date, kind) 重试不会重复跑）；
-# 可重复执行的作业不带键，每次调度都是一条新运行记录
-headers=(-H 'Accept: application/json' -H 'Content-Type: application/json')
-if [[ -n "${IDEM_KEY}" ]]; then
-  headers+=(-H "Idempotency-Key: ${IDEM_KEY}")
-fi
-headers+=(-H "X-Logical-Date: ${LOGICAL_DATE}" -H "X-Run-Kind: ${RUN_KIND}")
+# 提交：业务参数走 JSON body（submit 请求类）。
+# 独占语义带 idempotencyKey（同一 (job, date, kind) 重试不会重复跑）；
+# 可重复执行的作业不带键，每次调度都是一条新运行记录。
+# 值用 python3 序列化成 JSON，避免配置里的特殊字符破坏 body。
+submit_body="$(IDEM_KEY="${IDEM_KEY}" LOGICAL_DATE="${LOGICAL_DATE}" RUN_KIND="${RUN_KIND}" \
+    python3 -c 'import json,os; d={"logicalDate":os.environ["LOGICAL_DATE"],"runKind":os.environ["RUN_KIND"]}; k=os.environ["IDEM_KEY"]; k and d.update(idempotencyKey=k); print(json.dumps(d))')"
 
 code="$(curl -sS -o "${TMP}/submit.json" -w '%{http_code}' \
     -u "${SCHED_USER}:${SCHED_PASS}" -X POST \
-    "${headers[@]}" \
+    -H 'Accept: application/json' -H 'Content-Type: application/json' \
+    -d "${submit_body}" \
     "${URL}" 2>"${TMP}/submit.err" || true)"
 if [[ "${code}" != "202" ]]; then
   echo "提交失败（HTTP ${code}，key=${IDEM_KEY:-无}）: $(cat "${TMP}/submit.json" "${TMP}/submit.err" 2>/dev/null | head -c 500)" >&2

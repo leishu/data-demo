@@ -21,6 +21,7 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.http.codec.ServerSentEvent;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -53,13 +54,36 @@ public class BatchController {
             List<String> tail) {
     }
 
+    /** 提交批作业的请求体：业务参数收拢到一处，与路径参数 job 分开。 */
+    public record SubmitRequest(
+            @Schema(description = "幂等键；重复提交同一键返回同一条运行记录")
+            String idempotencyKey,
+            @Schema(description = "逻辑日 YYYY-MM-DD，默认 UTC 今天")
+            String logicalDate,
+            @Schema(description = "运行类型 daily（默认）/ backfill")
+            String runKind) {
+    }
+
+    /** 运行列表查询的请求体；If-None-Match 是协议头，不属于业务参数，仍走 @RequestHeader。 */
+    public record RunsRequest(
+            @Schema(description = "最多返回多少条，默认 20")
+            Integer limit,
+            @Schema(description = "只看该逻辑日的运行，YYYY-MM-DD；不传返回最近的所有运行")
+            String date) {
+    }
+
+    /** runs 请求体缺省值：limit 默认 20，date 可为 null。 */
+    private static RunsRequest runsRequestOrDefault(RunsRequest request) {
+        return request == null ? new RunsRequest(null, null) : request;
+    }
+
     @Operation(summary = "触发批作业", description = """
             202 表示作业已排队；进度看 /api/batch/runs/{id}/events（SSE）或 /api/batch/runs/{id}。
             job 必须在白名单内。
             同一逻辑日能跑几次由作业的运行语义决定：只读/审计类（show、quality 等）可以重复提交，
             每次都新增一条运行记录；业务写入类（ingest、transform 等）同一天只有一条，
             重复提交返回原记录，失败时原地重排。
-            X-Logical-Date 指定逻辑日（默认 UTC 今天），X-Run-Kind 区分 daily/backfill。
+            请求体带 logicalDate（逻辑日，默认 UTC 今天）与 runKind（daily/backfill），可省略。
             需要 BATCH 角色。
             """)
     @ApiResponses({
@@ -75,41 +99,35 @@ public class BatchController {
             @Parameter(description = "作业名（白名单：init / ingest / transform / maintain / show 等）", example = "ingest")
             @PathVariable
             String job,
-            @Parameter(description = "幂等键；重复提交同一键返回同一条运行记录")
-            @RequestHeader(value = "Idempotency-Key", required = false)
-            String idempotencyKey,
-            @Parameter(description = "逻辑日 YYYY-MM-DD，默认 UTC 今天")
-            @RequestHeader(value = "X-Logical-Date", required = false)
-            String logicalDate,
-            @Parameter(description = "运行类型 daily（默认）/ backfill")
-            @RequestHeader(value = "X-Run-Kind", required = false)
-            String runKind) {
+            @Parameter(description = "提交参数：幂等键、逻辑日与运行类型；可省略，省略等同各字段为 null")
+            @RequestBody(required = false)
+            SubmitRequest request) {
+        SubmitRequest body = request == null ? new SubmitRequest(null, null, null) : request;
         // 建日志目录 + 写运行状态都是阻塞动作，扔到 blocking 调度器上
-        return Mono.fromCallable(() -> jobService.submit(job, idempotencyKey, logicalDate, runKind))
+        return Mono.fromCallable(() -> jobService.submit(job, body.idempotencyKey(), body.logicalDate(), body.runKind()))
                 .subscribeOn(blocking)
                 .map(run -> ResponseEntity.status(HttpStatus.ACCEPTED).body(run));
     }
 
     @Operation(summary = "运行记录列表", description = """
             状态库 lake_batch.batch_runs ∪ ops.batch_runs 历史（按 id 合并，库内记录优先）。
-            带 date 时只返回该逻辑日的运行；带 If-None-Match 时未变化返回 304
+            请求体带 date 时只返回该逻辑日的运行；带 If-None-Match 头时未变化返回 304
             """)
     @ApiResponses({
             @ApiResponse(responseCode = "200", description = "运行记录列表"),
             @ApiResponse(responseCode = "400", description = "BATCH_KEY_INVALID：date 不是 YYYY-MM-DD")
     })
-    @GetMapping("/runs")
+    @PostMapping("/runs")
     public Mono<ResponseEntity<RunsView>> runs(
-            @Parameter(description = "最多返回多少条，默认 20")
-            @RequestParam(defaultValue = "20")
-            int limit,
-            @Parameter(description = "只看该逻辑日的运行，YYYY-MM-DD；不传返回最近的所有运行")
-            @RequestParam(required = false)
-            String date,
+            @Parameter(description = "查询条件：条数上限与逻辑日；可省略，省略等同各字段为 null")
+            @RequestBody(required = false)
+            RunsRequest request,
             @Parameter(description = "上次响应的 ETag；内容未变则返回 304")
             @RequestHeader(value = "If-None-Match", required = false)
             String ifNoneMatch) {
-        return Mono.fromCallable(() -> jobService.list(limit, date)).subscribeOn(blocking).map(view -> {
+        RunsRequest body = runsRequestOrDefault(request);
+        int limit = body.limit() == null ? 20 : body.limit();
+        return Mono.fromCallable(() -> jobService.list(limit, body.date())).subscribeOn(blocking).map(view -> {
             String etag = "\"" + BatchJobService.version(view) + "\"";
             if (isNotModified(ifNoneMatch, etag)) {
                 return ResponseEntity.status(HttpStatus.NOT_MODIFIED).eTag(etag).build();

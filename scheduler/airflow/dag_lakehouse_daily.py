@@ -60,6 +60,12 @@ def _request(method, path, logical_date=None):
     request.add_header("Authorization", f"Basic {credentials}")
     request.add_header("Accept", "application/json")
     if logical_date:
+        # 提交类接口（POST /api/batch/{job}）把业务参数收拢进 JSON body；
+        # 保留同名 header 以兼容尚未改造的旧端点。GET 不能带 body，只走 header。
+        if method == "POST":
+            payload = json.dumps({"logicalDate": logical_date, "runKind": "daily"}).encode()
+            request.add_header("Content-Type", "application/json")
+            request.data = payload
         request.add_header("X-Logical-Date", logical_date)
         request.add_header("X-Run-Kind", "daily")
     try:

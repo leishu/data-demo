@@ -209,7 +209,7 @@ fi
 
 if [[ "${SMOKE_BATCH}" == "1" ]]; then
   step "6. 批作业（show）"
-  code="$(req POST /api/batch/show "" -H "Idempotency-Key: smoke-$(date +%s)-$$")"
+  code="$(req POST /api/batch/show "{\"idempotencyKey\":\"smoke-$(date +%s)-$$\"}")"
   check_code "POST /api/batch/show" 202 "${code}"
   run_id="$(json_field id <"${TMP}/body")"
   if [[ -n "${run_id}" ]]; then
