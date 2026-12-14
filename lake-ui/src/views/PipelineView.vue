@@ -529,13 +529,40 @@ function fmtLag(ms) {
 function cellTime(cell) {
   if (!cell) return '—'
   if (cell.layer === 'LANDING') {
-    if (cell.arrivedMs === null || cell.arrivedMs === undefined) return '—'
-    return `到达 ${fmtMinute(cell.arrivedMs)}${cell.arrivalBasis === 'FILE_MTIME' ? '（参考）' : ''}`
+    if (cell.arrivedMs === null || cell.arrivedMs === undefined) return '未见文件'
+    // 次数是这一列真正要回答的事：同一天被重投过几批，比"最后一次是什么时候"重要
+    return cell.rounds > 1 ? `到达 ×${cell.rounds} 次` : '到达'
   }
-  if (cell.layer === 'ODS') return cell.lastIngestMs ? `入湖 ${fmtMinute(cell.lastIngestMs)}` : '—'
-  if (cell.lastUpdatedMs === null || cell.lastUpdatedMs === undefined) return '—'
-  const label = cell.lastWriteBasis === 'FIRST_DONE' ? '首次完成' : '最近写入'
-  return `${label} ${fmtMinute(cell.lastUpdatedMs)}`
+  if (cell.layer === 'ODS') {
+    if (cell.lastIngestMs === null || cell.lastIngestMs === undefined) return '未入湖'
+    return cell.rounds > 1 ? `入湖 ×${cell.rounds} 批` : '入湖'
+  }
+  return cell.lastWriteBasis === 'FIRST_DONE' ? '首次完成' : '最近写入'
+}
+
+/**
+ * 时间列的第二行：首次与最近两个时刻。
+ *
+ * <p>只列一个时刻会把"多次到达、多次处理"抹平：12-04 的 bronze 入了 4 批，最早与最晚
+ * 相差三天多，只显示最后一次就会读成"这批数据是那天才来的"。首次与最近都列出来，
+ * 重投和重算才看得见；两者相同（只到过一次、只写过一次）时只写一个，不啰嗦。</p>
+ */
+function cellTimeRange(cell) {
+  if (!cell) return ''
+  const first = cell.firstTimeMs ?? null
+  const last =
+    cell.lastTimeMs ??
+    (cell.layer === 'LANDING'
+      ? cell.arrivedMs
+      : cell.layer === 'ODS'
+        ? cell.lastIngestMs
+        : cell.lastUpdatedMs) ??
+    null
+  if (first !== null && last !== null && Number(first) !== Number(last)) {
+    return `首 ${fmtMinute(first)} · 近 ${fmtMinute(last)}`
+  }
+  const single = first ?? last
+  return single === null || single === undefined ? '' : fmtMinute(single)
 }
 
 /**
@@ -556,7 +583,7 @@ function cellTimeNote(cell) {
     if (lagDays === 0) return '业务日当天到达'
     return `早于业务日 ${Math.abs(lagDays)}d`
   }
-  const ms = cell.layer === 'ODS' ? cell.lastIngestMs : cell.lastUpdatedMs
+  const ms = cell.layer === 'ODS' ? cell.lastIngestMs : (cell.lastTimeMs ?? cell.lastUpdatedMs)
   if (arrivedMs == null || ms == null) return ''
   const diff = Number(ms) - Number(arrivedMs)
   if (diff >= 0) return `到达后 ${fmtLag(diff)}`
@@ -1669,19 +1696,21 @@ watch(
           <el-table-column label="关键数字" min-width="250">
             <template #default="{ row }"><span class="mono">{{ cellSummary(row) }}</span></template>
           </el-table-column>
-          <el-table-column label="时间（口径 · 相对到达）" width="196">
+          <el-table-column label="时间（次数 · 首末 · 相对到达）" width="212">
             <template #default="{ row }">
               <div class="mono">{{ cellTime(row) }}</div>
+              <div class="faint note mono">{{ cellTimeRange(row) }}</div>
               <div class="faint note">{{ cellTimeNote(row) }}</div>
             </template>
           </el-table-column>
         </el-table>
 
         <div class="faint note time-legend">
-          四层的时刻不是同一件事：LANDING 是落地目录出现的时间，ODS 是 ingest 写进 bronze 的时间，
-          DWD/ADS 是这一天的数据被写进湖里的时间（有首次完成记账才显示「首次完成」，否则是「最近写入」，含后来的重算）。
-          第二行是相对「到达」的位置——「早于到达」说明这层的这一天来自更早一轮处理，不是本次投递的结果，
-          所以四个时刻放在一起看并不会「链路倒挂」。
+          同一天的数据可能被投递多次、也被处理多次，所以这一列先给「几次」再给「首末」：
+          LANDING 的 ×N 是看到过 N 批不同文件（同一批被扫多次只算一次），ODS 的 ×N 是 bronze 里 N 个 run；
+          DWD/ADS 只留最后一次覆盖写的痕迹，数不出次数，因此只给「首次完成 / 最近写入」两个时刻
+          （有首次完成记账才是首次，否则是含重算的最近写入）。最后一行是相对「到达」的位置——
+          「早于到达」说明这层的这一天来自更早一轮处理，不是本次投递的结果。
         </div>
 
         <div class="section-title">跨层对账</div>

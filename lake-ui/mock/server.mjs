@@ -299,7 +299,10 @@ function mockPipelineDay(date, index, scanMs) {
         arrivedMs: null,
         arrivalBasis: null,
         checkedAt: shape === 'unknown' ? null : new Date(scanMs).toISOString(),
-        stale: false
+        stale: false,
+        firstTimeMs: null,
+        lastTimeMs: null,
+        rounds: 0
       }
     : {
         layer: 'LANDING',
@@ -311,7 +314,11 @@ function mockPipelineDay(date, index, scanMs) {
         arrivedMs: overdue ? null : arrived,
         arrivalBasis: overdue ? null : 'SUCCESS_MARKER',
         checkedAt: new Date(scanMs).toISOString(),
-        stale: false
+        stale: false,
+        // 夹具只模拟一次投递；reingest 形状造出「第二批晚一天到」，用来验首末两行
+        firstTimeMs: overdue ? null : shape === 'reingest' ? arrived - 86400000 : arrived,
+        lastTimeMs: overdue ? null : arrived,
+        rounds: overdue ? 0 : shape === 'reingest' ? 2 : 1
       }
 
   const ods = {
@@ -322,7 +329,10 @@ function mockPipelineDay(date, index, scanMs) {
     bizRows: noOds ? 0 : 1150 + index,
     distinctOrders: noOds ? 0 : 1140 + index,
     lastRunId: noOds ? null : `mock-ingest-${date}`,
-    lastIngestMs: noOds ? null : ingest
+    lastIngestMs: noOds ? null : ingest,
+    firstTimeMs: noOds ? null : shape === 'reingest' ? ingest - 86400000 : ingest,
+    lastTimeMs: noOds ? null : ingest,
+    rounds: noOds ? 0 : shape === 'reingest' ? 2 : 1
   }
 
   const dwd = {
@@ -331,7 +341,10 @@ function mockPipelineDay(date, index, scanMs) {
     rows: noDwd ? 0 : 1140 + index,
     lastUpdatedMs: noDwd ? null : dwdDone,
     // 夹具里首次完成 = 最后写入（同一轮），与 completion 的 basis 保持一致
-    lastWriteBasis: noDwd ? null : 'FIRST_DONE'
+    lastWriteBasis: noDwd ? null : 'FIRST_DONE',
+    firstTimeMs: noDwd ? null : dwdDone,
+    lastTimeMs: noDwd ? null : dwdDone,
+    rounds: null
   }
 
   const ads = {
@@ -341,7 +354,10 @@ function mockPipelineDay(date, index, scanMs) {
     orderCnt: noAds ? 0 : 1132 + index,
     gmv: noAds ? 0 : 128000.5 + index,
     lastUpdatedMs: noAds ? null : adsDone,
-    lastWriteBasis: noAds ? null : 'FIRST_DONE'
+    lastWriteBasis: noAds ? null : 'FIRST_DONE',
+    firstTimeMs: noAds ? null : adsDone,
+    lastTimeMs: noAds ? null : adsDone,
+    rounds: null
   }
 
   const cells = [landing, ods, dwd, ads]

@@ -86,19 +86,41 @@ public class PipelineCalendarService {
      */
     private static final ZoneId DISPLAY_ZONE = ZoneId.of("Asia/Shanghai");
 
+    /**
+     * 落地库存：每天取「最近一次扫描」那一行给当前事实（文件数/字节/是否就绪），
+     * 同时把「这批文件被看到过几次、最早一次是哪批」聚合出来。
+     *
+     * <p>{@code ops.data_readiness} 是纯 append：每次扫描一行，同一业务日的同一批文件会反复出现。
+     * 只取 rn=1 只能回答「最后看到的文件是什么时候的」，回答不了「这批数据到底到过几次」——
+     * 而重投正是要看的现象。{@code arrival_count} 按 {@code arrived_ms} 去重计数：同一批文件
+     * 被扫多次 {@code arrived_ms} 不变，真重投（文件 mtime 变了）才 +1。</p>
+     */
     private static final String LANDING_SQL = """
-            WITH ranked AS (
+            WITH filtered AS (
               SELECT logical_date, ready, reason, file_count, bytes, arrived_ms, arrival_basis,
-                     checked_ms, run_id,
-                     row_number() OVER (PARTITION BY logical_date ORDER BY checked_ms DESC, run_id DESC) AS rn
+                     checked_ms, run_id
               FROM %s
               WHERE source = ? AND check_kind = 'INVENTORY' AND logical_date BETWEEN ? AND ?
+            ),
+            ranked AS (
+              SELECT *, row_number() OVER (PARTITION BY logical_date ORDER BY checked_ms DESC, run_id DESC) AS rn
+              FROM filtered
+            ),
+            agg AS (
+              SELECT logical_date,
+                     min(arrived_ms) AS first_arrived_ms,
+                     count(DISTINCT arrived_ms) AS arrival_count
+              FROM filtered
+              WHERE arrived_ms IS NOT NULL
+              GROUP BY logical_date
             )
-            SELECT logical_date, ready, reason, file_count, bytes, arrived_ms, arrival_basis,
-                   checked_ms, run_id
-            FROM ranked
-            WHERE rn = 1
-            ORDER BY logical_date
+            SELECT r.logical_date, r.ready, r.reason, r.file_count, r.bytes, r.arrived_ms,
+                   r.arrival_basis, r.checked_ms, r.run_id,
+                   a.first_arrived_ms, a.arrival_count
+            FROM ranked r
+            LEFT JOIN agg a ON a.logical_date = r.logical_date
+            WHERE r.rn = 1
+            ORDER BY r.logical_date
             """;
 
     private static final String TODAY_ARRIVED_SQL = """
@@ -131,6 +153,7 @@ public class PipelineCalendarService {
             SELECT source_dt AS dt,
                    row_cnt AS ingest_rows,
                    batch_cnt AS batches,
+                   CAST(to_unixtime(first_ingest) * 1000 AS BIGINT) AS first_ingest_ms,
                    CAST(to_unixtime(last_ingest) * 1000 AS BIGINT) AS last_ingest_ms,
                    last_run_id
             FROM (%s) AS accounting
@@ -710,6 +733,8 @@ public class PipelineCalendarService {
         PipelineStatus status = PipelineStatus.landing(true, files, ready);
         Long checkedMs = nullableLong(row, 7);
         Long arrivedMs = nullableLong(row, 5);
+        Long firstArrivedMs = nullableLong(row, 9);
+        Long arrivalCount = nullableLong(row, 10);
         boolean stale = checkedMs != null && checkedMs < staleCutoffMs;
         return new CellView(
                 PipelineLayer.LANDING,
@@ -722,7 +747,10 @@ public class PipelineCalendarService {
                 text(row, 6),
                 checkedMs == null ? null : Instant.ofEpochMilli(checkedMs).toString(),
                 stale,
-                null, null, null, null, null, null, null, null, null, null, null);
+                null, null, null, null, null, null, null, null, null, null, null,
+                firstArrivedMs == null ? arrivedMs : firstArrivedMs,
+                arrivedMs,
+                arrivalCount == null ? null : arrivalCount.intValue());
     }
 
     /**
@@ -745,8 +773,9 @@ public class PipelineCalendarService {
         }
         long ingestRows = sourceRow == null ? 0 : longValue(sourceRow, 1);
         long batches = sourceRow == null ? 0 : longValue(sourceRow, 2);
-        Long lastIngestMs = sourceRow == null ? null : nullableLong(sourceRow, 3);
-        String lastRunId = sourceRow == null ? null : text(sourceRow, 4);
+        Long firstIngestMs = sourceRow == null ? null : nullableLong(sourceRow, 3);
+        Long lastIngestMs = sourceRow == null ? null : nullableLong(sourceRow, 4);
+        String lastRunId = sourceRow == null ? null : text(sourceRow, 5);
         // null = 「这个口径这次没读到」，与「业务日确实是 0 行」区分开，前端渲染成 —
         Long bizRows = reconcileAvailable
                 ? (reconcileRow == null ? 0L : longValue(reconcileRow, 1))
@@ -771,7 +800,10 @@ public class PipelineCalendarService {
                 distinctOrders,
                 lastRunId,
                 lastIngestMs,
-                null, null, null, null, null);
+                null, null, null, null, null,
+                firstIngestMs == null ? lastIngestMs : firstIngestMs,
+                lastIngestMs,
+                (int) batches);
     }
 
     private static CellView dwdCell(
@@ -809,7 +841,10 @@ public class PipelineCalendarService {
                 rows,
                 null, null,
                 shownMs,
-                basis);
+                basis,
+                firstDoneMs,
+                lastWriteMs,
+                null);
     }
 
     private static CellView adsCell(
@@ -846,7 +881,10 @@ public class PipelineCalendarService {
                 orderCnt,
                 gmv,
                 shownMs,
-                basis);
+                basis,
+                firstDoneMs,
+                lastWriteMs,
+                null);
     }
 
     private static ReconciliationView reconciliation(

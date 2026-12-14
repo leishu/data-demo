@@ -63,9 +63,16 @@ class PipelineCalendarServiceTest {
         assertEquals(73400320L, landing.bytes());
         assertEquals("SUCCESS_MARKER", landing.arrivalBasis());
         assertEquals(arrivedMs(DATE), landing.arrivedMs());
+        assertEquals(arrivedMs(DATE) - 3L * 24 * 60 * 60 * 1000, landing.firstTimeMs(),
+                "首次到达不能被「最近一次扫描」覆盖");
+        assertEquals(arrivedMs(DATE), landing.lastTimeMs());
+        assertEquals(2, landing.rounds(), "同一天看到过两批不同文件");
         CellView ods = day.cells().get(1);
         assertEquals(1200L, ods.ingestRows());
         assertEquals(1L, ods.batches());
+        assertEquals(1, ods.rounds());
+        assertEquals(arrivedMs(DATE) + 30 * 60 * 1000, ods.firstTimeMs());
+        assertEquals(arrivedMs(DATE) + 30 * 60 * 1000, ods.lastTimeMs());
         assertEquals(1180L, ods.bizRows());
         assertEquals(1170L, ods.distinctOrders());
         CellView dwd = day.cells().get(2);
@@ -757,8 +764,11 @@ class PipelineCalendarServiceTest {
         long arrivedMs = arrivedMs(DATE);
         long processedMs = arrivedMs + 4 * 60 * 60 * 1000;
         queryFake.respond(0, result(List.of(Arrays.asList(DAY, "true", null, "96", "73400320",
-                String.valueOf(arrivedMs), "SUCCESS_MARKER", String.valueOf(checkedMs), "scan"))));
-        queryFake.respond(2, result(List.of(Arrays.asList(DAY, "1200", "1", String.valueOf(arrivedMs + 30 * 60 * 1000),
+                String.valueOf(arrivedMs), "SUCCESS_MARKER", String.valueOf(checkedMs), "scan",
+                String.valueOf(arrivedMs - 3L * 24 * 60 * 60 * 1000), "2"))));
+        // 入湖账两批：首批比最后一批早两天，首末不能塌成一个时刻
+        queryFake.respond(2, result(List.of(Arrays.asList(DAY, "1200", "1",
+                String.valueOf(arrivedMs + 30 * 60 * 1000), String.valueOf(arrivedMs + 30 * 60 * 1000),
                 "ingest-1"))));
         queryFake.respond(3, result(List.of(Arrays.asList(DAY, "1180", "1170", "1170", "1170", "0", "0"))));
         queryFake.respond(4, result(List.of(Arrays.asList(DAY, "1170", "8", "128000.00",

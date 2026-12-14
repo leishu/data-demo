@@ -190,14 +190,27 @@ public record PipelineCalendarView(
              * {@code LAST_WRITE} 最近写入（含后来重算）。页面必须标出来，否则
              * 「写入 12-14 10:38」会被读成「这天 10:38 跑完」。
              */
-            String lastWriteBasis) {
+            String lastWriteBasis,
+            /**
+             * 本层「第一次留下痕迹」的时刻：LANDING 首次到达、ODS 首次入湖、
+             * DWD/ADS 首次完成（记账缺失时为 null，绝不拿最近写入冒充首次）。
+             */
+            Long firstTimeMs,
+            /** 本层「最近一次」的时刻：到达 / 入湖 / 写入，含重投与重算。 */
+            Long lastTimeMs,
+            /**
+             * 可数的次数：LANDING = 看到过几批不同文件（按 arrived_ms 去重）、ODS = 入了几批。
+             * DWD/ADS 的覆盖写只留下最后一次痕迹，数不出次数，给 null 而不是编一个 1。
+             */
+            Integer rounds) {
 
         /** 未知格不把“没读到”渲染成“确实没有”。 */
         public static CellView unknown(PipelineLayer layer) {
             return new CellView(layer, PipelineStatus.UNKNOWN, null,
                     null, null, null, null, null, null, null,
                     null, null, null, null, null, null,
-                    null, null, null, null, null);
+                    null, null, null, null, null,
+                    null, null, null);
         }
 
         /** 已知查询成功但本层确实没有数据。 */
@@ -220,7 +233,8 @@ public record PipelineCalendarView(
                     ads ? 0L : null,
                     ads ? BigDecimal.ZERO : null,
                     null,
-                    null);
+                    null,
+                    null, null, null);
         }
     }
 
