@@ -49,7 +49,13 @@ public final class LakeJobs {
 
     /** 管道租约的键：这些作业读写同一批 orders 表，必须串行 */
     public static final String ORDERS_PIPELINE = "orders";
-    /** 读写业务表的作业才抢管道租约；只写 ops 结果表的扫表/巡检作业（quality/readiness/readiness-scan/show）不在此列 */
+    /**
+     * 会读写 orders 这批业务表的作业才抢管道租约；只碰 ops 的巡检作业
+     * （readiness / readiness-scan / show）不在此列。
+     *
+     * <p>quality 只写 {@code ops.dq_results}，但它<b>读</b> silver/gold，必须和 transform 互斥：
+     * 与半写入的 silver 并发检查出来的 PASS 比不检查更危险。</p>
+     */
     private static final Set<String> ORDERS_PIPELINE_JOBS = Set.of(
             INIT, INGEST, TRANSFORM, QUALITY, MAINTAIN, EVOLVE, RETENTION, ALL);
 

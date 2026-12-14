@@ -39,7 +39,11 @@ import java.util.Locale;
  * <p>单个目录读失败（权限、损坏）只让该目录写 {@code ready=false + reason}，不整批失败：
  * 一次扫描不该因为一天读不了就丢掉窗口里其余的天。但<b>整窗都读不到</b>是环境故障而不是
  * 「上游没投」——那种情况必须让作业失败，否则页面会把全部日期标成红点，运维去催一批根本
- * 不是上游责任的批次（§4.5「狼来了」）。</p>
+ * 不是上游责任的批次（§4.5「狼来了」）。根目录本身不存在同样按「落地区不可达」处理：
+ * 路径配错时逐天判定只会安静地写出整窗 NO_DATA，比作业失败更难发现问题。</p>
+ *
+ * <p>列文件的深度与 {@code IngestJob} 一致（递归到底）：库存回答的是「ingest 会读到哪些文件」，
+ * 两个口径一旦分叉，落地区多一层子目录就会出现「页面说没数据、数据却已入湖」。</p>
  *
  * <p>写失败同样是 {@link RetryableJobException}（与 ReadinessJob 一致）：库存行是页面 LANDING
  * 矩阵的唯一事实源，写不进去下一次扫描仍会是空，调度器必须能重试。</p>
@@ -95,7 +99,14 @@ public class ReadinessScanJob implements LakeJob {
                 + " window=" + first + ".." + today + " (" + days + " 天) scan-depth=" + scanDepth);
 
         Path root = new Path(hadoopUri(sourceUri));
-        FileSystem fileSystem = root.getFileSystem(spark.sparkContext().hadoopConfiguration());
+        FileSystem fileSystem = fileSystem(spark, root);
+        // 根目录不存在 ≠「窗口内 92 天都没投」：路径配错/挂载没挂上时 exists(子目录) 一律返回 false，
+        // 逐天判定只会安静地写出 92 行 NO_DATA，页面变成一整片「无数据」而没有任何失败信号。
+        // 这里先探一次根目录，把它归到「落地区不可达」这条可重试失败上（§5.6）。
+        if (!rootReachable(fileSystem, root)) {
+            throw new RetryableJobException("落地区不可达（根目录不存在）: " + root
+                    + "，本批 " + days + " 天不做库存（不写「上游没投」的假行）");
+        }
 
         List<ReadinessWriter.Signal> signals = new ArrayList<>(days);
         int readFailures = 0;
@@ -114,6 +125,34 @@ public class ReadinessScanJob implements LakeJob {
         ReadinessWriter.recordAll(spark, platformConfig, signals);
         System.out.println("[readiness-scan] 完成: 写入 " + signals.size() + " 行 INVENTORY"
                 + "（读取失败 " + readFailures + " 天）");
+    }
+
+    /**
+     * 落地区文件系统。抽成一个方法只为一件事：**本地 `file://` 造不出「目录在、但列不出来」**——
+     * `java.io.File` 在权限不足时安静返回 `false`（表现为"目录不存在"），只有 HDFS/S3 的
+     * `listStatus` 才会抛 `AccessDenied`。失败路径的单测要能注入后者的行为，否则
+     * 「整窗读不到判失败」这段逻辑在测试里就永远走不到（§5.6）。
+     */
+    FileSystem fileSystem(
+            SparkSession spark,
+            Path root) throws IOException {
+        return root.getFileSystem(spark.sparkContext().hadoopConfiguration());
+    }
+
+    /**
+     * 落地区根目录是否可访问；探测本身抛异常（权限、命名空间不可达）也按不可达处理。
+     *
+     * <p>不把探测异常当成「目录不存在」：两者都写不出可信库存，但前者要留给调度器重试。</p>
+     */
+    private static boolean rootReachable(
+            FileSystem fileSystem,
+            Path root) {
+        try {
+            return fileSystem.exists(root);
+        } catch (IOException | RuntimeException e) {
+            throw new RetryableJobException("落地区根目录探测失败（按不可达处理）: " + root
+                    + " — " + e.getMessage());
+        }
     }
 
     /**
@@ -148,6 +187,9 @@ public class ReadinessScanJob implements LakeJob {
         String arrivalBasis = null;
         if (exists) {
             try {
+                // 递归列到底：`IngestJob.listParquetFiles` 也是 `listFiles(dir, true)`，库存必须和
+                // 「ingest 会读到哪些文件」同口径——落地区一旦多一层子目录，非递归会让页面报
+                // file_count=0 / 未就绪，而 ingest 照常入湖，两边就各说各话（§5.2）。
                 RemoteIterator<LocatedFileStatus> iterator = fileSystem.listFiles(partition, true);
                 while (iterator.hasNext()) {
                     FileStatus status = iterator.next();
