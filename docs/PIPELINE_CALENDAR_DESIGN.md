@@ -186,8 +186,17 @@ ODS 同时给 `ingestRows`（按 `source_dt`）和 `bizRows`（按 `event_time`�
 | 4 | `PARTIAL` | 有行，但恒等式 1/2 有残差、或 `staleMissing > 0`（§4.4），或 LANDING 的 `ready=false` | 处理过但没对齐，要解释 |
 | 5 | `OK` | 其余 | — |
 
+**ODS 的判断先看投递侧有没有入湖。** 落地已有文件（`files>0`）但按 `source_dt` 的入湖账 `ingest_rows=0` 时，
+即使 bronze 里有别的投递日迟到进来的业务日事件（`bizRows>0`），该格也必须是 `MISSING`——
+「今天的数据已到达未处理」不能因为两条历史迟到事件显示成正常/完成。
+
 `lateMissing` / `staleRows` / `dupEvents` **不**把格子打成 `PARTIAL`：前者是正常迟到，后两者随下一次
 transform 自动消失。一条迟到记录就让整行变黄，等于让页面每天都是黄的（夹具本身就有 10% 迟到）。
+
+**下游层不能比上游更健康。** 上游格为 `MISSING` / `PARTIAL` 时，DWD、ADS 无论本层还剩几行
+（典型：上一批投递里迟到的事件落进了今天的 silver/gold 分区）都封顶为 `PARTIAL`，本层 0 行则为
+`MISSING`；否则会出现「ODS 断链、DWD/ADS 却显示正常」的自相矛盾。上游 `UNKNOWN`（这次没读到）
+不参与封顶——四层互不阻断的规则不变。
 
 `STALE` 不作为格子状态，而是 LANDING 格的一个标记：最新 INVENTORY 的 `checked_ms` 超过
 `2 × readiness-ttl-minutes`（默认 180 分钟 → 6 小时）时，数量照显示、颜色降饱和并标「库存过期」。
@@ -985,9 +994,9 @@ FROM %s WHERE logical_date BETWEEN ? AND ? ORDER BY checked_ms;
 | 列 | 来源 | 说明 |
 |---|---|---|
 | 数据日期 | `dt` | 主键；`source_dt` 作为副标题（对不齐时标黄） |
-| 到达时间 | `LANDING.arrivedMs` + `arrivalBasis`（都直读列） | `_SUCCESS` 的 mtime；`FILE_MTIME` 时标"参考"（§5.3） |
+| 到达时间 | `LANDING.firstTimeMs`（首次到达，`first_arrived_ms`）+ `arrivalBasis` | 多个到达批次时主值给首次到达，副行写「共 N 批 · 近 lastTimeMs」；`_SUCCESS` 的 mtime；`FILE_MTIME` 时标"参考"（§5.3） |
 | 到达量 | `LANDING.bytes` / `files` | **不是行数**。行数只有入湖后才有，那是 `ingestRows`，重投会翻倍 |
-| ~~分区数~~ → **文件/批次** | `files` / `batches` | 单源单分区下"分区数"恒为 1，没有信息量；批次数才有（>1 = 重投过）。两半来自不同查询（库存扫描 / 入湖账）：批次只依赖入湖账，对账查询失败不影响它（§4.2）。因此 `0 / 1` 是合法组合——落地目录没到过（0 文件），但 bronze 里有这一天历史回填的那一批 |
+| ~~分区数~~ → **文件/批次** | `files` + `landing.rounds`（到达批次）+ `ods.batches`（入湖批次） | 单源单分区下"分区数"恒为 1，没有信息量；批次数才有。**两个批次必须分开写**：到达批次是落地库存按 `arrived_ms` 去重的批数（同一批被扫多次算 1 批，>1 = 重投过），入湖批次是 bronze 里该 `source_dt` 的 ingest run 数。两者不等是常态：到了还没处理（到达 1 · 入湖 0）、重投了但只 ingest 过第一批（到达 2 · 入湖 1）；只写一个「批次」会让人把入湖账误读成到达次数。`files` 与 `rounds` 来自库存扫描，`batches` 来自入湖账，对账查询失败不影响它们（§4.2）。`0 / 1` 是合法组合——落地目录没到过（0 文件），但 bronze 里有这一天历史回填的那一批 |
 | 状态 | `cells` 归约 | 取"最靠后的非 OK 层"，并显示该层名（如 `ADS 有残差`） |
 | **完成时间** | `ops.layer_progress` 的首条记账（§4.7）；没有记账退回 `gold.max(updated_at)` / `silver.max(updated_at)` | 两种来源必须由 `completion.basis` 区分：前者的列头写「完成时间」，后者灰字标注「最近写入」 |
 | 耗时 | `完成时间 − 到达时间` | 有记账时是真实端到端延迟；退回最近写入时含后来重算的时间，**不是这一次作业的耗时**（作业耗时在抽屉里按 run 给） |

@@ -596,9 +596,9 @@ public class PipelineCalendarService {
             CellView odsCell = odsCell(odsSourceDt.available(), reconcile.available(), odsRow, reconcileRow,
                     landingCell.files() != null && landingCell.files() > 0);
             CellView dwdCell = dwdCell(reconcile.available(), silver.available(), reconcileRow, silverRow,
-                    date, utcToday, reconcileGraceDays, dwdFirstDoneMs);
+                    date, utcToday, reconcileGraceDays, dwdFirstDoneMs, odsCell.status());
             CellView adsCell = adsCell(reconcile.available(), silver.available(), gold.available(),
-                    reconcileRow, silverRow, goldRow, adsFirstDoneMs);
+                    reconcileRow, silverRow, goldRow, adsFirstDoneMs, odsCell.status(), dwdCell.status());
             List<CellView> cells = List.of(landingCell, odsCell, dwdCell, adsCell);
             if (future && landing.available() && odsSourceDt.available() && reconcile.available()
                     && silver.available() && gold.available() && landingRow == null && odsRow == null
@@ -817,12 +817,19 @@ public class PipelineCalendarService {
         Long distinctOrders = reconcileAvailable
                 ? (reconcileRow == null ? 0L : longValue(reconcileRow, 2))
                 : null;
-        // 状态仍要诚实：业务日口径缺了就没法判「应处理的都处理了」，标未知而不是乐观地标正常；
-        // 但已经拿到的入湖行数/批次照常给，不跟着一起变横线
-        PipelineStatus status = bizRows == null
-                ? PipelineStatus.UNKNOWN
-                : PipelineStatus.downstream(bizRows > 0 ? bizRows : ingestRows,
-                        landingHasData || ingestRows > 0, false);
+        // 状态判定的主证据是「这一天的落地批次有没有入湖」：落地已有文件但按 source_dt 的
+        // 入湖账还是 0 行，说明这批数据到了还没处理；此时即便 bronze 里有别的投递日迟到进来
+        // 的业务日事件（bizRows>0），也不能把 ODS 标成正常（否则「已到达未处理」的今天会显示完成）。
+        // 只有对账口径读不到时才降级 UNKNOWN；已拿到的入湖行数/批次照常给，不跟着一起变横线
+        PipelineStatus status;
+        if (bizRows == null) {
+            status = PipelineStatus.UNKNOWN;
+        } else if (landingHasData && ingestRows == 0) {
+            status = PipelineStatus.MISSING;
+        } else {
+            status = PipelineStatus.downstream(bizRows > 0 ? bizRows : ingestRows,
+                    landingHasData || ingestRows > 0, false);
+        }
         return new CellView(
                 PipelineLayer.ODS,
                 status,
@@ -848,7 +855,8 @@ public class PipelineCalendarService {
             LocalDate date,
             LocalDate today,
             int reconcileGraceDays,
-            Long firstDoneMs) {
+            Long firstDoneMs,
+            PipelineStatus odsStatus) {
         if (!reconcileAvailable || !silverAvailable) {
             return CellView.unknown(PipelineLayer.DWD);
         }
@@ -858,7 +866,10 @@ public class PipelineCalendarService {
         long lateMissing = reconcileRow == null ? 0 : longValue(reconcileRow, 5);
         boolean lateMissingEscalated = lateMissing > 0
                 && lateMissingEscalated(date, today, reconcileGraceDays);
-        PipelineStatus status = PipelineStatus.downstream(rows, bizRows > 0, staleMissing > 0 || lateMissingEscalated);
+        PipelineStatus status = capByUpstream(
+                PipelineStatus.downstream(rows, bizRows > 0, staleMissing > 0 || lateMissingEscalated),
+                odsStatus,
+                rows);
         Long lastWriteMs = silverRow == null ? null : nullableLong(silverRow, 4);
         // 页面上这一列要回答「这天几点跑完」，不是「最后一次有人重写它是几点」：
         // 有首次完成记账就用记账，没有才退回 max(updated_at) 并标明口径（§4.7）。
@@ -888,7 +899,9 @@ public class PipelineCalendarService {
             List<String> reconcileRow,
             List<String> silverRow,
             List<String> goldRow,
-            Long firstDoneMs) {
+            Long firstDoneMs,
+            PipelineStatus odsStatus,
+            PipelineStatus dwdStatus) {
         if (!reconcileAvailable || !silverAvailable || !goldAvailable) {
             return CellView.unknown(PipelineLayer.ADS);
         }
@@ -897,7 +910,11 @@ public class PipelineCalendarService {
         long silverRows = silverRow == null ? 0 : longValue(silverRow, 1);
         boolean identity1Residual = reconciliation.goldOrderCntDelta() != 0;
         boolean identity2Residual = reconciliation.goldGmvDelta().abs().compareTo(GMV_TOLERANCE) > 0;
+        boolean upstreamBroken = isUpstreamDefect(odsStatus) || isUpstreamDefect(dwdStatus);
         PipelineStatus status = PipelineStatus.downstream(rows, silverRows > 0, identity1Residual || identity2Residual);
+        if (upstreamBroken) {
+            status = rows > 0 ? PipelineStatus.PARTIAL : PipelineStatus.MISSING;
+        }
         Long lastWriteMs = goldRow == null ? null : nullableLong(goldRow, 4);
         Long shownMs = firstDoneMs != null ? firstDoneMs : lastWriteMs;
         String basis = firstDoneMs != null
@@ -919,6 +936,26 @@ public class PipelineCalendarService {
                 firstDoneMs,
                 lastWriteMs,
                 null);
+    }
+
+    /**
+     * 下游层不能比上游更健康：上游已经断链或有缺口时，哪怕本层还剩几行
+     * （典型：上一批投递里迟到进来的事件落到了今天的分区），也只能算部分，不能标正常。
+     * 上游读不到（UNKNOWN）不算缺陷——那是「这次没读到」，不是数据缺失，四层互不阻断。
+     */
+    private static boolean isUpstreamDefect(PipelineStatus status) {
+        return status == PipelineStatus.MISSING || status == PipelineStatus.PARTIAL;
+    }
+
+    /** 上游有缺口时给本层封顶：有行 → PARTIAL，0 行 → MISSING（不是 NO_DATA：上游明明有量）。 */
+    private static PipelineStatus capByUpstream(
+            PipelineStatus own,
+            PipelineStatus upstream,
+            long ownRows) {
+        if (!isUpstreamDefect(upstream)) {
+            return own;
+        }
+        return ownRows > 0 ? PipelineStatus.PARTIAL : PipelineStatus.MISSING;
     }
 
     private static ReconciliationView reconciliation(

@@ -246,6 +246,69 @@ class PipelineCalendarServiceTest {
     }
 
     @Test
+    void odsIsMissingWhenLandedBatchIsNotIngestedEvenIfLateEventsExist() {
+        // 今天的落地已经到了（files>0），但这一天的入湖账还是 0 行；
+        // reconcile 里有别的投递日迟到进来的业务日事件（bizRows=2）不能把 ODS 判成正常。
+        FakeQueries queryFake = emptyQueries();
+        queryFake.respond(0, result(List.of(Arrays.asList(DAY, "true", null, "24", "99462",
+                String.valueOf(arrivedMs(DATE)), "SUCCESS_MARKER", String.valueOf(NOW.toEpochMilli()), "scan",
+                String.valueOf(arrivedMs(DATE)), "1"))));
+        queryFake.respond(2, result(List.of())); // ODS 入湖账：没有 source_dt=D 的行
+        queryFake.respond(3, result(List.of(Arrays.asList(DAY, "2", "2", "2", "2", "0", "0"))));
+        DayView day = service(queryFake, new LakeProperties(), NOW, 0, 0)
+                .calendar(DATE, DATE, "orders", null).days().getFirst();
+
+        CellView ods = day.cells().get(1);
+        assertEquals(0L, ods.ingestRows());
+        assertEquals(0L, ods.batches());
+        assertEquals(2L, ods.bizRows(), "业务日口径照常展示迟到事件数");
+        assertEquals(PipelineStatus.MISSING, ods.status(), "落地已有文件但还没入湖，不能标正常");
+        assertEquals(PipelineStatus.MISSING, day.cells().get(2).status(), "上游断链时 DWD 不能显示正常");
+        assertEquals(PipelineStatus.MISSING, day.cells().get(3).status(), "上游断链时 ADS 不能显示正常");
+    }
+
+    @Test
+    void odsMissingCapsDownstreamWithRowsToPartial() {
+        // 15 号真实现场：15 号落地已到但未入湖；bronze/silver/gold 里只有上一批投递里
+        // 迟到进来的 2 条事件（event_time 落在 15 号），下游有行不等于这一天处理完了。
+        FakeQueries queryFake = emptyQueries();
+        long arrived = arrivedMs(DATE);
+        queryFake.respond(0, result(List.of(Arrays.asList(DAY, "true", null, "24", "99462",
+                String.valueOf(arrived), "SUCCESS_MARKER", String.valueOf(NOW.toEpochMilli()), "scan",
+                String.valueOf(arrived), "1"))));
+        queryFake.respond(2, result(List.of())); // 没有 source_dt=D 的入湖账
+        queryFake.respond(3, result(List.of(Arrays.asList(DAY, "2", "2", "2", "2", "0", "0"))));
+        queryFake.respond(4, result(List.of(Arrays.asList(DAY, "2", "0", "964.38",
+                String.valueOf(arrived + 60_000)))));
+        queryFake.respond(5, result(List.of(Arrays.asList(DAY, "2", "2", "964.38",
+                String.valueOf(arrived + 120_000)))));
+        DayView day = service(queryFake, new LakeProperties(), NOW, 0, 0)
+                .calendar(DATE, DATE, "orders", null).days().getFirst();
+
+        assertEquals(PipelineStatus.MISSING, day.cells().get(1).status());
+        assertEquals(PipelineStatus.PARTIAL, day.cells().get(2).status(),
+                "下游有行也只能是部分，不能标正常");
+        assertEquals(PipelineStatus.PARTIAL, day.cells().get(3).status(),
+                "上游断链时 ADS 同样不能标正常");
+        assertEquals(PipelineStatus.MISSING,
+                PipelineStatus.overall(day.cells().stream().map(CellView::status).toList()));
+    }
+
+    @Test
+    void dwdPartialCapsAdsToPartial() {
+        // DWD 有 staleMissing（残余缺口），ADS 恒等式对的是 silver 自身所以残差为 0，
+        // 但 ADS 不能比 DWD 更健康：金表同样缺了这些单。
+        FakeQueries queryFake = completeDayQueries();
+        queryFake.respond(3, result(List.of(Arrays.asList(DAY, "1180", "1170", "1170", "1170", "0", "5"))));
+        DayView day = service(queryFake, new LakeProperties(), NOW, 0, 0)
+                .calendar(DATE, DATE, "orders", null).days().getFirst();
+
+        assertEquals(PipelineStatus.PARTIAL, day.cells().get(2).status());
+        assertEquals(PipelineStatus.PARTIAL, day.cells().get(3).status(),
+                "DWD 有缺口时 ADS 不能显示正常");
+    }
+
+    @Test
     void kpiTodayUsesArrivalDateIndependentlyOfBusinessWindowAndDeltaUsesBytesOnly() {
         FakeQueries queryFake = emptyQueries();
         queryFake.respond(1, result(List.of(

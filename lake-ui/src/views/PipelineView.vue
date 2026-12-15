@@ -201,6 +201,46 @@ const rows = computed(() =>
   })
 )
 
+function arrivalFirstMs(row) {
+  return row?.landing?.firstTimeMs ?? row?.landing?.arrivedMs ?? null
+}
+
+function arrivalLastMs(row) {
+  return row?.landing?.lastTimeMs ?? row?.landing?.arrivedMs ?? null
+}
+
+/** 到达列展示首次到达；被重投过时把最近一次到达与批次数写进副行和 tooltip（§7.2） */
+function arrivalTitle(row) {
+  const first = arrivalFirstMs(row)
+  const last = arrivalLastMs(row)
+  if (first === null || first === undefined) return ''
+  const rounds = Number(row?.landing?.rounds || 0)
+  if (last !== null && last !== undefined && Number(last) !== Number(first)) {
+    return `首次到达 ${fmtMinute(first)}；最近一次到达 ${fmtMinute(last)}${rounds > 1 ? `（共 ${rounds} 批）` : ''}`
+  }
+  return rounds > 1 ? `首次到达 ${fmtMinute(first)}（共 ${rounds} 批，多次扫描同一批文件）` : `首次到达 ${fmtMinute(first)}`
+}
+
+function showedArrivalRows(row) {
+  const first = arrivalFirstMs(row)
+  const last = arrivalLastMs(row)
+  return first !== null && last !== null && Number(first) !== Number(last)
+}
+
+/**
+ * 「文件/批次」列的两个批次说的不是一件事：
+ * 到达批次 = 落地区看到过几批不同文件（`arrived_ms` 去重，同一批被多次扫描仍算 1 批）；
+ * 入湖批次 = bronze 里这个 `source_dt` 有几个 ingest run。
+ * 两者不等很常见：到了还没跑 ingest（到达 1 · 入湖 0），或重投了但只处理过第一批（到达 2 · 入湖 1）。
+ */
+function batchTitle(row) {
+  const files = row?.landing?.files
+  const arrivals = row?.landing?.rounds ?? 0
+  const ingests = row?.ods?.batches ?? 0
+  return `落地文件 ${fmtNum(files)} 个；到达 ${fmtNum(arrivals)} 批（按到达时刻去重，同一批被扫多次算 1 批）；`
+    + `入湖 ${fmtNum(ingests)} 批（bronze 中该业务日的 ingest run 数）`
+}
+
 /** 完成时间有两种来源，页面上必须说清是哪一种（§7.2） */
 function doneTitle(row) {
   if (row.doneBasis === 'FIRST_DONE') {
@@ -421,7 +461,12 @@ function barTitle(row) {
   if (landing.arrivedMs === null || landing.arrivedMs === undefined) {
     return `${row.date}：未扫描或没有到达量`
   }
-  return `${row.date}（业务日）到达 ${fmtBytes(landing.bytes)} / ${fmtNum(landing.files)} 文件；到达时间 ${fmtMinute(landing.arrivedMs)}`
+  const first = arrivalFirstMs(row)
+  const last = arrivalLastMs(row)
+  const at = Number(first) !== Number(last)
+    ? `首 ${fmtMinute(first)} · 近 ${fmtMinute(last)}`
+    : fmtMinute(first)
+  return `${row.date}（业务日）到达 ${fmtBytes(landing.bytes)} / ${fmtNum(landing.files)} 文件；到达时间 ${at}`
 }
 
 function cellTooltip(row, cell) {
@@ -431,7 +476,14 @@ function cellTooltip(row, cell) {
   switch (cell.layer) {
     case 'LANDING':
       lines.push(`文件 ${fmtNum(cell.files)} · 字节 ${fmtBytes(cell.bytes)} · ${cell.ready === true ? '就绪' : '未就绪'}`)
-      lines.push(`到达 ${fmtMinute(cell.arrivedMs)}（${cell.arrivalBasis || '无依据'}）`)
+      if (cell.arrivedMs !== null && cell.arrivedMs !== undefined) {
+        const first = cell.firstTimeMs ?? cell.arrivedMs
+        const last = cell.lastTimeMs ?? cell.arrivedMs
+        const at = Number(first) !== Number(last)
+          ? `首 ${fmtMinute(first)} · 近 ${fmtMinute(last)}`
+          : fmtMinute(first)
+        lines.push(`到达 ${at}（${cell.arrivalBasis || '无依据'}）`)
+      }
       lines.push(`库存扫描 ${fmtMinute(cell.checkedAt)}${cell.stale ? '（已过期）' : ''}`)
       if (cell.reason) lines.push(`原因：${cell.reason}`)
       break
@@ -1154,7 +1206,9 @@ watch(
             <b class="mono">{{ statusRow.date }}</b>
             <span class="sep"></span>
             <span class="faint">到达</span>
-            <b class="mono" :title="DISPLAY_TZ_LABEL">{{ fmtMinute(statusRow.landing.arrivedMs) }}</b>
+            <b class="mono" :title="`${arrivalTitle(statusRow)}；${DISPLAY_TZ_LABEL}`">
+              {{ fmtMinute(arrivalFirstMs(statusRow)) }}
+            </b>
             <span>{{ fmtBytes(statusRow.landing.bytes) }} / {{ fmtNum(statusRow.landing.files) }} 文件</span>
             <span class="sep"></span>
             <span class="faint">已处理</span>
@@ -1580,10 +1634,10 @@ watch(
             </template>
           </el-table-column>
 
-          <el-table-column label="到达时间" width="126">
+          <el-table-column label="到达时间" width="150">
             <template #default="{ row }">
               <template v-if="row.landing?.arrivedMs !== null && row.landing?.arrivedMs !== undefined">
-                <span class="mono">{{ fmtMinute(row.landing.arrivedMs) }}</span>
+                <span class="mono" :title="arrivalTitle(row)">{{ fmtMinute(arrivalFirstMs(row)) }}</span>
                 <el-tag
                   v-if="row.landing.arrivalBasis === 'FILE_MTIME'"
                   size="small"
@@ -1595,6 +1649,9 @@ watch(
                   参考
                 </el-tag>
                 <span v-if="row.landing.stale" class="stale-mark" title="库存过期：这是上一次扫描的结果">⚠</span>
+                <div v-if="showedArrivalRows(row)" class="faint note mono arrival-sub" :title="arrivalTitle(row)">
+                  共 {{ fmtNum(row.landing.rounds) }} 批 · 近 {{ fmtMinute(arrivalLastMs(row)) }}
+                </div>
               </template>
               <span v-else-if="row.landing?.status === 'UNKNOWN'" class="faint">未扫描</span>
               <span v-else class="faint">—</span>
@@ -1613,14 +1670,18 @@ watch(
             </template>
           </el-table-column>
 
-          <el-table-column label="文件/批次" width="78">
+          <el-table-column label="文件/批次" width="124">
             <template #default="{ row }">
               <span class="mono">{{ fmtNum(row.landing?.files) }}</span>
-              <span class="faint"> / </span>
-              <span class="mono" :class="{ 'warn-text': Number(row.ods?.batches) > 1 }">
-                {{ fmtNum(row.ods?.batches) }}
-              </span>
-              <span v-if="Number(row.ods?.batches) > 1" class="batch-mark" title="重投过多个批次">△</span>
+              <span class="faint"> 文件</span>
+              <div class="mono batch-breakdown" :title="batchTitle(row)">
+                <span class="faint">到达 </span>
+                <b :class="{ 'warn-text': Number(row.landing?.rounds) > 1 }">{{
+                  fmtNum(row.landing?.rounds ?? 0)
+                }}</b>
+                <span class="faint"> · 入湖 </span>
+                <b :class="{ 'warn-text': Number(row.ods?.batches) > 1 }">{{ fmtNum(row.ods?.batches ?? 0) }}</b>
+              </div>
             </template>
           </el-table-column>
 
@@ -2506,6 +2567,18 @@ watch(
   margin-left: 4px;
   color: var(--warn);
   font-size: 11px;
+}
+
+.arrival-sub {
+  line-height: 1.35;
+  white-space: nowrap;
+}
+
+.batch-breakdown {
+  margin-top: 2px;
+  font-size: 11px;
+  line-height: 1.35;
+  white-space: nowrap;
 }
 
 .batch-mark {
