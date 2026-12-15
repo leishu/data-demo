@@ -16,13 +16,13 @@ public record PipelineDayView(
         List<PipelineRunView> runs,
         List<PipelineDqCheckView> dq,
         List<PipelineBronzeBatchView> bronzeBatches,
-        /** bronze 中 `source_dt IS NULL` 的迁移前历史行数：不并进任何一天，抽屉单独列出；读不到入湖账时为 null */
+        /* bronze 中 `source_dt IS NULL` 的迁移前历史行数：不并进任何一天，抽屉单独列出；读不到入湖账时为 null */
         Long unattributedBronzeRows,
         String nextAction,
         CompletionView completion,
-        /** LANDING 的库存扫描原始行（一次扫描一行）；页面按 `arrivedMs` 聚成到达批次，`runId` 属扫描作业 */
+        /* LANDING 的库存扫描原始行（一次扫描一行）；页面按 `arrivedMs` 聚成到达批次，`runId` 属扫描作业 */
         List<PipelineLandingScanView> landingScans,
-        /** DWD/ADS 的写入痕迹：首次完成（或 DWD 最早留存写入）+ 最近写入 */
+        /* DWD/ADS 的写入痕迹：首次完成（或 DWD 最早留存写入）+ 最近写入 */
         List<PipelineLayerWriteView> layerWrites) {
 
     /** 单日运行明细；durationMs 只在这里出现，不能按 logical_date 冒充某层完成耗时。 */

@@ -21,6 +21,8 @@ import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.LocalTime;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -201,6 +203,44 @@ class PipelineCalendarServiceTest {
         assertEquals("ERROR", dqStatus(List.of(
                 Arrays.asList(DAY, "run", "check", "WARN", "2", "1", "", "1"),
                 Arrays.asList(DAY, "run", "check", "ERROR", "2", "1", "", "1"))));
+    }
+
+    /**
+     * 同一检查项在同一天会有多行（日常 quality 每轮给窗口内每天各追加一组）。契约里的
+     * {@code dq.checks / dq.failed} 问的是「检查项数 / 失败项数」，不是行数：两轮跑完不能把
+     * 6 项说成 12 项、1 项失败说成 2 项；取最近一次观测，重跑后已修好的项不该继续报失败。
+     */
+    @Test
+    void dqCountsChecksNotRunsAndKeepsTheLatestObservationPerCheck() {
+        FakeQueries queryFake = emptyQueries();
+        queryFake.respond(7, result(List.of(
+                Arrays.asList(DAY, "run-1", "bronze_duplicate_rate", "WARN", "0.9", "0.2", "", "1000"),
+                Arrays.asList(DAY, "run-1", "silver_unique", "ERROR", "0", "0", "", "1000"),
+                Arrays.asList(DAY, "run-2", "bronze_duplicate_rate", "WARN", "0.1", "0.2", "", "2000"),
+                Arrays.asList(DAY, "run-2", "silver_unique", "ERROR", "0", "0", "", "2000"))));
+
+        DayView day = service(queryFake, new LakeProperties(), NOW, 0, 0)
+                .calendar(DATE, DATE, "orders", null).days().getFirst();
+
+        assertEquals(2, day.dq().checks(), "4 行观测只有 2 个检查项");
+        assertEquals(0, day.dq().failed(), "第二轮 duplicate_rate 已回到阈值内，不该继续算失败");
+        assertEquals("PASS", day.dq().status());
+    }
+
+    /** 抽屉的 dq 明细与摘要同口径：同一检查项只留最近一次，否则列 12 行而摘要说 6 项。 */
+    @Test
+    void singleDayDqListKeepsOneRowPerCheckSoItMatchesTheSignalCount() {
+        FakeQueries queryFake = completeDayQueries();
+        List<List<String>> twoRuns = List.of(
+                Arrays.asList(DAY, "run-1", "silver_unique", "ERROR", "0", "0", "", "1000"),
+                Arrays.asList(DAY, "run-2", "silver_unique", "ERROR", "0", "0", "", "2000"));
+        queryFake.respond(7, result(twoRuns));
+        queryFake.respond(10, result(twoRuns));
+
+        PipelineDayView view = service(queryFake, new LakeProperties(), NOW, 0, 0).day(DATE, "orders");
+
+        assertEquals(1, view.dq().size(), "同一检查项两轮只留最近一次");
+        assertEquals("run-2", view.dq().getFirst().runId());
     }
 
     private static String dqStatus(List<List<String>> rows) {
@@ -682,6 +722,10 @@ class PipelineCalendarServiceTest {
         assertEquals(DATE, view.date());
         assertEquals("orders", view.source());
         assertEquals(4, view.cells().size());
+        // 抽屉的对账事件窗口右端要往后看穿（否则单日窗口会把搬走的订单算成 lateMissing，
+        // 同一天抽屉报 PARTIAL + 回填命令、矩阵却报 OK）
+        assertEquals(LocalDateTime.of(DATE.plusDays(9), LocalTime.MIDNIGHT), queryFake.params.get(3)[1],
+                "抽屉的 E(D) 需要往后看穿（D+7 天窗口 + 1 天缓冲），不能只看 D+1");
         // 抽屉也要给 latency（§6.2）：到达 → DWD/ADS 的数据派生耗时，起点是首次到达（比最近到达早 3 天）
         long firstArrivalOffset = 3L * 24 * 60 * 60 * 1000;
         assertEquals(firstArrivalOffset + 4 * 60 * 60 * 1000L, view.latency().arriveToDwdMs());
@@ -983,9 +1027,15 @@ class PipelineCalendarServiceTest {
         Object[] reconcileParams = queryFake.params.get(3);
         assertEquals("orders", queryFake.params.getFirst()[0]);
         assertEquals(java.sql.Date.valueOf(DATE), queryFake.params.getFirst()[1]);
-        assertEquals(java.sql.Timestamp.from(DATE.atStartOfDay(ZoneOffset.UTC).toInstant()), reconcileParams[0]);
-        assertEquals(java.sql.Timestamp.from(DATE.plusDays(1).atStartOfDay(ZoneOffset.UTC).toInstant()),
-                reconcileParams[1]);
+        // 事件窗口必须是「无时区的 UTC 墙钟」：java.sql.Timestamp 是时刻，Trino JDBC 在 setObject 里
+        // 会按 JVM 默认时区把它转成字面量（+08:00 机器上 12-11T00:00Z → TIMESTAMP '12-11 08:00:00'），
+        // 整个对账窗口平移 8 小时，抽屉每天的 bizRows/expected 集体偏小。这条断言就是防它回退。
+        assertEquals(LocalDateTime.of(DATE, LocalTime.MIDNIGHT), reconcileParams[0]);
+        // 右端是排他上界，必须比展示窗口多整整一天（to+2）：to+1 只到 to 当天 24:00，没有缓冲，
+        // 次日被搬走的订单会被算成 staleMissing，窗口末日永远报红（§4.4）
+        assertEquals(LocalDateTime.of(DATE.plusDays(2), LocalTime.MIDNIGHT), reconcileParams[1]);
+        assertFalse(reconcileParams[0] instanceof java.sql.Timestamp,
+                "Timestamp 会按 JVM 默认时区偏移，窗口必须用 LocalDateTime");
         assertEquals(java.sql.Date.valueOf(DATE), reconcileParams[2]);
         assertEquals(java.sql.Date.valueOf(DATE), reconcileParams[3]);
         assertEquals(java.sql.Date.valueOf(DATE), reconcileParams[4]);

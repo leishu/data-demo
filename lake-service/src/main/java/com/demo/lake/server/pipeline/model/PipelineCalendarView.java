@@ -122,9 +122,9 @@ public record PipelineCalendarView(
     /** 一个业务日；cells 固定 LANDING/ODS/DWD/ADS 顺序。 */
     public record DayView(
             LocalDate date,
-            /**
-             * 这一天 bronze 事件来源的投递日（`source_dt`）旁注；正常与业务日 `date` 一致，
-             * 对不齐时页面标黄。该日没有事件或对账查询不可用时为 null。
+            /*
+              这一天 bronze 事件来源的投递日（`source_dt`）旁注；正常与业务日 `date` 一致，
+              对不齐时页面标黄。该日没有事件或对账查询不可用时为 null。
              */
             LocalDate sourceDt,
             boolean future,
@@ -192,25 +192,25 @@ public record PipelineCalendarView(
             Long orderCnt,
             BigDecimal gmv,
             Long lastUpdatedMs,
-            /**
-             * DWD/ADS 的落库时刻是哪种口径：{@code FIRST_DONE} 首次完成记账 /
-             * {@code LAST_WRITE} 最近写入（含后来重算）。页面必须标出来，否则
-             * 「写入 12-14 10:38」会被读成「这天 10:38 跑完」。
+            /*
+              DWD/ADS 的落库时刻是哪种口径：{@code FIRST_DONE} 首次完成记账 /
+              {@code LAST_WRITE} 最近写入（含后来重算）。页面必须标出来，否则
+              「写入 12-14 10:38」会被读成「这天 10:38 跑完」。
              */
             String lastWriteBasis,
-            /**
-             * 本层「第一次留下痕迹」的时刻：LANDING 首次到达、ODS 首次入湖、
-             * DWD/ADS 首次完成；DWD 没有记账时若 silver 留存旧行则给出最早留存写入
-             * （basis 标 EARLIEST_WRITE）。绝不拿最近写入冒充首次。
+            /*
+              本层「第一次留下痕迹」的时刻：LANDING 首次到达、ODS 首次入湖、
+              DWD/ADS 首次完成；DWD 没有记账时若 silver 留存旧行则给出最早留存写入
+              （basis 标 EARLIEST_WRITE）。绝不拿最近写入冒充首次。
              */
             Long firstTimeMs,
-            /** 本层「最近一次」的时刻：到达 / 入湖 / 写入，含重投与重算。 */
+            /* 本层「最近一次」的时刻：到达 / 入湖 / 写入，含重投与重算。 */
             Long lastTimeMs,
-            /**
-             * 可数的次数：LANDING = 看到过几批不同文件（按 arrived_ms 去重）、ODS = 入了几批、
-             * DWD = silver 里留存的不同 updated_at 个数（MERGE 只更新变化行，是写入次数的下限）、
-             * ADS = gold 能看到的写入时刻个数（首次完成记账与最近覆盖写不同为 2，相同/无记账为 1；
-             * 中间次数被 INSERT OVERWRITE 抹掉，所以也只是下限）。
+            /*
+              可数的次数：LANDING = 看到过几批不同文件（按 arrived_ms 去重）、ODS = 入了几批、
+              DWD = silver 里留存的不同 updated_at 个数（MERGE 只更新变化行，是写入次数的下限）、
+              ADS = gold 能看到的写入时刻个数（首次完成记账与最近覆盖写不同为 2，相同/无记账为 1；
+              中间次数被 INSERT OVERWRITE 抹掉，所以也只是下限）。
              */
             Integer rounds) {
 

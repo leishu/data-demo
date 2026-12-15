@@ -48,6 +48,7 @@ import java.time.DayOfWeek;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeParseException;
@@ -72,6 +73,15 @@ public class PipelineCalendarService {
     private static final String NOT_CHECKED = "NOT_CHECKED";
     /** 缓存条目上限：区间/源都是用户可选的，不设上限就是一条只增不减的内存 */
     private static final int CACHE_MAX_ENTRIES = 32;
+    /**
+     * 单日抽屉往前多看几天。
+     *
+     * <p>对账的 {@code E(D)} 是「订单的<b>最新事件</b>落在 D」（§4.4）。单日窗口里「当天最新」会被当成
+     * 「全局最新」，把次日以后被新事件搬走的订单误算成 {@code lateMissing}：同一天就是抽屉报
+     * {@code PARTIAL} + 一条回填命令、而矩阵报 {@code OK}（§6.2 的抽屉与 §6.1 的表关于同一天自相矛盾）。
+     * 一周的「右侧看穿」足够覆盖正常的搬日与退款（迟到宽限默认 D+3），成本与 14 天矩阵同量级。</p>
+     */
+    private static final int DRAWER_LOOKAHEAD_DAYS = 7;
     /**
      * 展示时区（默认北京时间，UTC+8）：只用于「人看的今天」和「哪天到的」这类按日界切分的地方，
      * 即缺省窗口的 {@code to}、{@code kpi.today} 的日界、{@code kpi.arrivalDays} 的归集日。
@@ -407,16 +417,23 @@ public class PipelineCalendarService {
         String source = source(sourceRaw);
         // §6.2 / §6.4：抽屉不进缓存，每次现查。这里直接 load 而不走 cached：既不读也不写缓存，
         // 也不与矩阵的 in-flight 合并，否则新鲜度仍被 120s TTL 绑住。
-        CacheKey key = new CacheKey(source, date, date, PipelineAxis.BIZ_DATE, PipelineView.MATRIX);
+        // 右端往后多看 {@link #DRAWER_LOOKAHEAD_DAYS} 天，否则单日窗口的对账 E(D) 会把搬走的订单
+        // 算成漏处理，与矩阵同一天一个 OK 一个 PARTIAL。
+        LocalDate windowTo = date.plusDays(DRAWER_LOOKAHEAD_DAYS);
+        CacheKey key = new CacheKey(source, date, windowTo, PipelineAxis.BIZ_DATE, PipelineView.MATRIX);
         LoadedCalendar loaded = load(key);
         PipelineCalendarView calendar = loaded.view();
-        DayView day = calendar.days().getFirst();
+        DayView day = calendar.days().stream()
+                .filter(candidate -> candidate.date().equals(date))
+                .findFirst()
+                .orElseThrow();
         List<PipelineRunView> runs = queryRuns(date).rows().stream()
                 .map(PipelineCalendarService::toRunView)
                 .toList();
         // queryRuns 返回查询失败时空列表；状态信号在 calendar 已给出 warning。
         QueryOutcome dqOutcome = queryDq(date);
-        List<PipelineDqCheckView> dq = dqOutcome.rows().stream()
+        // 与日历的 dq.checks 同口径：每项只留最近一次观测，否则抽屉列出 12 行而摘要说 6 项
+        List<PipelineDqCheckView> dq = latestDqRows(dqOutcome.rows()).stream()
                 .map(PipelineCalendarService::toDqCheckView)
                 .toList();
         QueryOutcome bronzeBatches = queryBronzeBatches(date);
@@ -542,7 +559,11 @@ public class PipelineCalendarService {
         // LANDING 格的 STALE 标记与 kpi.scan.stale 必须用同一条线，否则「库存过期」有两种说法
         long staleCutoffMs = now.toEpochMilli() - staleAfterMs * 2;
         List<WarningView> warnings = new ArrayList<>();
-        LocalDate queryTo = key.to().plusDays(1);
+        // 对账事件窗口右端：展示窗口「多一天」（§4.4）。这里是<b>排他</b>上界，所以要 to+2——
+        // 传 to+1 只能覆盖到 to 当天 24:00，等于没有缓冲：次日把订单搬走的那些单会被算成
+        // staleMissing（「该处理却没处理」），窗口最后一天必然报红（真实数据里 12-15 有 8 单在
+        // 12-16 被搬走，矩阵因此 PARTIAL，而抽屉看穿一周却是 OK）。
+        LocalDate queryTo = key.to().plusDays(2);
 
         // 固定 9 条查询；单层失败不阻断其它层，四层全部失败才 503。
         // 第 9 条（首次完成记账）是纯口径查询：读不到只让「完成时间」退回最近写入，不改任何状态。
@@ -782,12 +803,23 @@ public class PipelineCalendarService {
         return LocalDate.now(clock.withZone(DISPLAY_ZONE));
     }
 
+    /**
+     * 对账事件窗口的参数：必须是 {@link LocalDateTime}，<b>不能用 {@code java.sql.Timestamp}</b>。
+     *
+     * <p>{@code Timestamp} 是一个「时刻」，Trino JDBC 在 {@code setObject} 里用
+     * {@code Timestamp.toLocalDateTime()}（JVM 默认时区）把它转成 SQL 字面量：在 +08:00 的机器上
+     * {@code 2026-12-11T00:00Z} 会被写成 {@code TIMESTAMP '2026-12-11 08:00:00'}，整个对账窗口平移
+     * 8 小时——业务日桶只剩 16 小时（00:00–08:00 UTC 的事件被排除），抽屉（单日窗口=永远是首日）
+     * 的 {@code bizRows / distinctOrders / expected} 集体偏小、与矩阵同一天对不上，而且换一台
+     * 时区不同的机器结果就变。{@code LocalDateTime} 没有时区，JDBC 原样发送，才是设计里
+     * 「UTC 墙钟」的本意（会话时区在 Spark 与 Trino 侧都是 UTC，§12.10）。</p>
+     */
     private List<Object> reconcileParams(
             LocalDate from,
             LocalDate to,
             LocalDate queryTo) {
-        java.sql.Timestamp eventStart = java.sql.Timestamp.from(from.atStartOfDay(ZoneOffset.UTC).toInstant());
-        java.sql.Timestamp eventEnd = java.sql.Timestamp.from(queryTo.atStartOfDay(ZoneOffset.UTC).toInstant());
+        LocalDateTime eventStart = from.atStartOfDay();
+        LocalDateTime eventEnd = queryTo.atStartOfDay();
         return List.of(
                 eventStart,
                 eventEnd,
@@ -1207,10 +1239,11 @@ public class PipelineCalendarService {
         if (rows.isEmpty()) {
             return new DqSignalView(NOT_CHECKED, 0, 0);
         }
+        List<List<String>> latest = latestDqRows(rows);
         int failed = 0;
         boolean failedError = false;
         boolean failedWarn = false;
-        for (List<String> row : rows) {
+        for (List<String> row : latest) {
             boolean passed = dqPassed(row);
             if (!passed) {
                 failed++;
@@ -1222,7 +1255,37 @@ public class PipelineCalendarService {
             }
         }
         String status = failedError ? "ERROR" : failedWarn ? "WARN" : "PASS";
-        return new DqSignalView(status, rows.size(), failed);
+        return new DqSignalView(status, latest.size(), failed);
+    }
+
+    /**
+     * 每个检查项只保留<b>最近一次</b>观测。
+     *
+     * <p>日常 {@code quality} 每跑一轮就给窗口内的每一天追加一组结果（§4.2），所以同一天同一个
+     * 检查项会有多行。契约里 {@code dq.checks / dq.failed} 问的是「<b>检查项</b>数与失败项数」
+     * （§6.1），不是行数：不去重的话一次重跑就把 6 项翻成 12 项、1 项失败翻成 2 项，页面上
+     * 「共 12 项，失败 2 项」与抽屉里只有 6 个检查名互相矛盾。取最近一次也更诚实：重跑之后
+     * 已经修好的项不该继续显示为失败。</p>
+     */
+    private static List<List<String>> latestDqRows(List<List<String>> rows) {
+        Map<String, List<String>> latestByCheck = new java.util.TreeMap<>();
+        for (List<String> row : rows) {
+            String check = text(row, 2);
+            if (check == null) {
+                continue;
+            }
+            List<String> previous = latestByCheck.get(check);
+            if (previous == null) {
+                latestByCheck.put(check, row);
+                continue;
+            }
+            Long current = nullableLong(row, 7);
+            Long before = nullableLong(previous, 7);
+            if (current != null && (before == null || current >= before)) {
+                latestByCheck.put(check, row);
+            }
+        }
+        return List.copyOf(latestByCheck.values());
     }
 
     private static boolean dqPassed(List<String> row) {
