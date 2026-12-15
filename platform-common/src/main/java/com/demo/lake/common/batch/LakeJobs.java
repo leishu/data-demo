@@ -30,6 +30,8 @@ public final class LakeJobs {
     public static final String MAINTAIN = "maintain";
     public static final String SHOW = "show";
     public static final String VERIFY_SQL = "verify-sql";
+    /** 恢复后只读校验：对比备份 manifest 与 live 表，不一致退出码 4（G03） */
+    public static final String RESTORE_VERIFY = "restore-verify";
     public static final String QUALITY = "quality";
     public static final String RETENTION = "retention";
     /** 数据就绪信号：只读检查落地区，不写业务数据 */
@@ -42,7 +44,8 @@ public final class LakeJobs {
 
     /** 已注册的作业名，顺序即 --help 与页面里的展示顺序 */
     public static final List<String> NAMES = List.of(
-            INIT, INGEST, TRANSFORM, EVOLVE, MAINTAIN, SHOW, VERIFY_SQL, QUALITY, RETENTION, READINESS, READINESS_SCAN);
+            INIT, INGEST, TRANSFORM, EVOLVE, MAINTAIN, SHOW, VERIFY_SQL, RESTORE_VERIFY,
+            QUALITY, RETENTION, READINESS, READINESS_SCAN);
 
     /** 允许作为 --job 取值的全部名字（{@link #NAMES} + {@link #ALL}），服务端白名单的默认值 */
     public static final List<String> CHOICES = choices();
@@ -98,8 +101,8 @@ public final class LakeJobs {
                             + "ADD COLUMNS 只改元数据，列已存在时自动跳过",
                     RunSemantics.WRITE_BUSINESS),
             JobMeta.pipeline(MAINTAIN, "表维护",
-                    "对三张业务表合并小文件、重写 manifest、清理过期快照"
-                            + "（--retain-last 默认保留 5 个）；建议按天调度",
+                    "默认只做安全压缩（--compact：合并小文件、重写 manifest）；"
+                            + "--cleanup 才清过期快照/孤儿文件，且必须带 --approval 并过新鲜备份门",
                     RunSemantics.WRITE_BUSINESS),
             JobMeta.pipeline(SHOW, "数据概览",
                     "只读巡检：三层行数、gold 最近快照、bronze 提交历史与分区布局，"
@@ -109,13 +112,19 @@ public final class LakeJobs {
                     "用 Spark 执行 --sql-file 指定的 ad-hoc 脚本（默认 01_daily_revenue.sql）；"
                             + "跳过 @trino-only 语句，其余做最小方言适配，有失败即作业失败",
                     RunSemantics.READ_ONLY).withCliOnly(),
+            JobMeta.other(RESTORE_VERIFY, "恢复校验",
+                    "只读读取 --manifest 指定的备份 manifest，先验同批次（metadata_id/batch == backup_id），"
+                            + "再逐表对比 snapshot_id / 行数 / 分区数 / schema_hash 与 metrics 口径（min: gmv）；"
+                            + "不一致抛 BlockingJobException（退出码 4），不写任何表",
+                    RunSemantics.READ_ONLY).withCliOnly(),
             JobMeta.other(QUALITY, "数据质量",
                     "跑 bronze 重复率/唯一性/非空/金额范围/退款率/净收入一致性/行数波动七项检查，结果写 ops.dq_results；"
                             + "ERROR 项失败即作业失败（--inject-faults 可注入重复单与负金额演示）",
                     RunSemantics.AUDIT_WRITE),
             JobMeta.other(RETENTION, "保留治理",
                     "按 GovernanceCatalog 的保留期列出/删除业务表的旧分区，默认 dry-run 只列不删；"
-                            + "--execute 才真删，前后写 ops.retention_audit 审计事件，不改表结构",
+                            + "--execute 才真删，必须带 --approval 并过新鲜备份门，"
+                            + "前后写 ops.retention_audit 审计事件，不改表结构",
                     RunSemantics.WRITE_BUSINESS),
             JobMeta.other(READINESS, "数据就绪",
                     "只读检查落地区分区/文件数/schema 是否就绪，结果写 ops.data_readiness；"

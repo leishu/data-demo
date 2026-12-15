@@ -18,6 +18,8 @@ dep-tree.txt
 
 # 本地环境配置（含密钥，别提交）
 conf/platform.properties
+# 恢复/演练环境配置（含恢复目标与备份桶指向，不入库；模板见 conf/platform.restore.properties.example）
+conf/platform.restore.properties
 # bin/stack.sh 生成的全栈配置（集群模式），同样不入库
 conf/platform.stack.properties
 

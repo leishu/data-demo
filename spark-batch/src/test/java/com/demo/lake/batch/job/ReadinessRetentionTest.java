@@ -1,5 +1,6 @@
 package com.demo.lake.batch.job;
 
+import com.demo.lake.batch.BackupFixture;
 import com.demo.lake.batch.SparkSessionFactory;
 import com.demo.lake.common.batch.LakeJobs;
 import com.demo.lake.common.catalog.LakeTables;
@@ -16,6 +17,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.io.IOException;
 import java.nio.file.Path;
 import java.util.List;
 
@@ -50,11 +52,19 @@ class ReadinessRetentionTest {
     private static long recentCheckedMs;
 
     @BeforeAll
-    static void setUp() {
+    static void setUp() throws IOException {
         System.setProperty("platform.warehouse", tempDir.resolve("warehouse").toString());
         System.setProperty("platform.catalog.type", "hadoop");
         System.setProperty("platform.database", "lake_readiness_retention_test");
         System.setProperty("platform.spark.shuffle.partitions", "2");
+        Path manifestPath = BackupFixture.writeFreshManifest(
+                tempDir.resolve("backup"),
+                List.of("lake_readiness_retention_test.bronze_orders",
+                        "lake_readiness_retention_test.silver_orders",
+                        "lake_readiness_retention_test.gold_daily_revenue",
+                        "ops.data_readiness"));
+        System.setProperty("platform.backup.manifest-uri", manifestPath.toString());
+        System.setProperty("platform.backup.max-age-minutes", "60");
         platformConfig = PlatformConfig.load();
         spark = SparkSessionFactory.create(platformConfig, "readiness-retention-test");
         readiness = TableRef.of(platformConfig.catalogName(), LakeTables.OPS_SCHEMA, LakeTables.DATA_READINESS);
@@ -103,7 +113,7 @@ class ReadinessRetentionTest {
     @Order(2)
     void execute只删过期库存并保留GATE行() {
         Args args = Args.parse(new String[]{"--job", LakeJobs.RETENTION, "--run-id", "ret-readiness-exec",
-                "--execute"});
+                "--execute", "--approval", "OPS-READINESS-EXEC"});
         new RetentionJob().run(spark, platformConfig, args);
 
         assertEquals(2L, spark.table(readiness.fqn()).count(), "只删过期的 INVENTORY 行");

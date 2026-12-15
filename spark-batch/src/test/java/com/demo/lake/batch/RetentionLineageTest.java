@@ -17,6 +17,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.io.IOException;
 import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.List;
@@ -41,11 +42,17 @@ class RetentionLineageTest {
     private static TableRef audit;
 
     @BeforeAll
-    static void setUp() {
+    static void setUp() throws IOException {
         System.setProperty("platform.warehouse", tempDir.resolve("warehouse").toString());
         System.setProperty("platform.catalog.type", "hadoop");
         System.setProperty("platform.database", "lake_retention_test");
         System.setProperty("platform.spark.shuffle.partitions", "2");
+        Path manifestPath = BackupFixture.writeFreshManifest(
+                tempDir.resolve("backup"),
+                List.of("lake_retention_test.bronze_orders", "lake_retention_test.silver_orders",
+                        "lake_retention_test.gold_daily_revenue", "ops.data_readiness"));
+        System.setProperty("platform.backup.manifest-uri", manifestPath.toString());
+        System.setProperty("platform.backup.max-age-minutes", "60");
         platformConfig = PlatformConfig.load();
         spark = SparkSessionFactory.create(platformConfig, "retention-lineage-test");
         bronze = TableRef.of(platformConfig, LakeTables.BRONZE_ORDERS);
@@ -134,7 +141,7 @@ class RetentionLineageTest {
     void execute删旧分区且表结构不变() {
         List<String> before = Arrays.asList(spark.table(bronze.fqn()).columns());
         Args args = Args.parse(new String[]{"--job", LakeJobs.RETENTION, "--run-id", "run-ret-exec",
-                "--retention-days", "3", "--execute"});
+                "--retention-days", "3", "--execute", "--approval", "OPS-TEST-EXEC"});
         new RetentionJob().run(spark, platformConfig, args);
 
         assertEquals(1L, spark.table(bronze.fqn()).count(), "10 天前的分区应被删掉");
@@ -142,11 +149,13 @@ class RetentionLineageTest {
         assertEquals(1L, spark.table(gold.fqn()).count());
         assertEquals(before, Arrays.asList(spark.table(bronze.fqn()).columns()), "不应改动业务表结构");
 
-        List<Row> events = spark.sql("SELECT event, dry_run, partitions, row_count FROM " + audit.fqn()
+        List<Row> events = spark.sql("SELECT event, dry_run, partitions, row_count, detail FROM " + audit.fqn()
                 + " WHERE run_id = 'run-ret-exec'").collectAsList();
         assertEquals(8, events.size());
         for (Row row : events) {
             assertTrue(!row.getBoolean(1), "execute 事件应标记 dry_run=false");
+            assertTrue(row.getString(4).contains("approval=OPS-TEST-EXEC"),
+                    "execute 审计应记录审批号: " + row.getString(4));
         }
         assertTrue(events.stream().anyMatch(r -> "retention.done".equals(r.getString(0)) && r.getInt(2) > 0),
                 "执行后应记录命中的分区数");

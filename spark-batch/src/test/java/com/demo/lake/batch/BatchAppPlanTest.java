@@ -58,6 +58,17 @@ class BatchAppPlanTest {
                 BatchApp.resolvePlan(Args.parse(new String[]{"--job", LakeJobs.READINESS_SCAN})));
     }
 
+    /** 恢复校验是只读后置步骤：注册、进白名单，但不进 --job all；backup 是脚本不是作业 */
+    @Test
+    void 恢复校验可显式触发但不进全链路() {
+        assertTrue(LakeJobs.CHOICES.contains(LakeJobs.RESTORE_VERIFY));
+        assertFalse(LakeJobs.NAMES.contains("backup"), "backup 不注册成批作业");
+        assertFalse(BatchApp.resolvePlan(Args.parse(new String[]{"--job", LakeJobs.ALL}))
+                .contains(LakeJobs.RESTORE_VERIFY));
+        assertEquals(List.of(LakeJobs.RESTORE_VERIFY),
+                BatchApp.resolvePlan(Args.parse(new String[]{"--job", LakeJobs.RESTORE_VERIFY})));
+    }
+
     /**
      * 常量同源：库存窗口与接口跨度的硬上限必须引用同一个 92。
      * 这条断言的作用不是测数，是防止作业里写 92、Controller 里再写 92——看起来对、实则复制两份。

@@ -1,0 +1,74 @@
+# =====================================================================
+# 恢复 / 演练环境配置模板（G03_DESIGN §4.4）
+#   复制成 conf/platform.restore.properties 使用；实际文件不入库（.gitignore 已忽略）。
+#   用法：
+#     bin/restore.sh --backup <id> --backup-root <dir> --target <isolated-dir> --confirm \
+#       --conf conf/platform.restore.properties
+#     bin/dev-batch.sh --job restore-verify --manifest <backup>/<id>/manifest.json \
+#       --conf conf/platform.restore.properties
+#   完整步骤见 docs/BACKUP_RESTORE.md。
+# =====================================================================
+
+# ---- 恢复环境湖仓指向：与备份 manifest 的 warehouse_uri / catalog 对齐（默认同 URI 恢复）----
+platform.catalog.name=iceberg
+platform.catalog.type=hadoop
+platform.database=lake
+# 恢复脚本把 warehouse 回拷到 <restore.target>/warehouse，这里指向同一目录（也可写 s3a:// 同 URI）
+platform.warehouse=/tmp/lake-restore/warehouse
+
+# catalog.type=hive 时按备份 manifest 的 versions / catalog.uri 对齐 HMS 版本
+# platform.catalog.type=hive
+# platform.hive.uri=thrift://localhost:9083
+
+# ---- 对象存储（warehouse 为 s3a:// 或备份目标为 s3:// 时生效；恢复环境按隔离桶/端点填写）----
+# platform.s3.endpoint=http://localhost:9000
+# platform.s3.region=us-east-1
+# platform.s3.access-key=admin
+# platform.s3.secret-key=password
+# platform.s3.path-style-access=true
+
+# ---- Trino（恢复后只读校验 / 服务健康检查使用；连恢复环境的 Trino）----
+platform.trino.host=localhost
+platform.trino.port=8080
+platform.trino.user=demo
+
+# ---- Spark 侧执行参数（restore-verify 会加载本文件）----
+platform.spark.master=local[*]
+platform.spark.shuffle.partitions=8
+platform.spark.timezone=UTC
+
+# ---- 备份 / 恢复目标（bin/backup.sh 与 bin/restore.sh 共用）----
+# 备份根目录：本地路径或 file://、s3://、s3a://；冷备份落 <root>/<backup_id>/，元数据点落 <root>/metadata-<ts>/
+platform.backup.target-uri=file:///tmp/lake-backup
+platform.backup.env=local
+# 备份新鲜度门读取的 manifest 指针（恢复环境只读，一般不会触发清理；主环境必须配置）
+platform.backup.manifest-uri=file:///tmp/lake-backup/latest.json
+platform.backup.max-age-minutes=1440
+platform.backup.require-for=maintain,retention
+platform.backup.allow-force=false
+
+# 恢复脚本的目标目录（warehouse 回拷到 <target>/warehouse；最小实现仅本地空目录）
+platform.restore.target=/tmp/lake-restore
+
+# Postgres 连接：restore.sh 优先 platform.restore.pg.*，缺省回退 platform.backup.pg.*
+# 密码优先用 PGPASSWORD 环境变量，不要把真实口令提交进仓库
+platform.restore.pg.host=localhost
+platform.restore.pg.port=5432
+platform.restore.pg.db=metastore
+platform.restore.pg.user=hive
+platform.restore.pg.password=hive
+
+# 备份侧 Postgres（bin/backup.sh --conf 本文件时使用）
+platform.backup.pg.host=localhost
+platform.backup.pg.port=5432
+platform.backup.pg.db=metastore
+platform.backup.pg.user=hive
+platform.backup.pg.password=hive
+
+# 冷备份包含的表（schema.table；三段式由 catalog 补全）。默认清单也可不写，见 bin/backup.sh
+# platform.backup.tables=lake.bronze_orders,lake.silver_orders,lake.gold_daily_revenue,ops.batch_runs,ops.dq_results,ops.lineage_runs,ops.retention_audit,ops.data_readiness,ops.layer_progress
+
+# ---- 恢复期间关闭批作业提交（G03_DESIGN §3.2.6 第 6 步）----
+# 注意：lake-service 不读本文件里的 lake.* 键；请用环境变量注入（restore.sh --start-service 已带）：
+#   LAKE_BATCH_ENABLED=false LAKE_CONF_FILE=conf/platform.restore.properties bin/lake-service.sh start
+lake.batch.enabled=false

@@ -1,6 +1,9 @@
 package com.demo.lake.batch.job;
 
+import com.demo.lake.batch.BackupFreshnessGuard;
+import com.demo.lake.batch.BackupManifest;
 import com.demo.lake.batch.LakeJob;
+import com.demo.lake.common.batch.BlockingJobException;
 import com.demo.lake.common.batch.LakeJobs;
 import com.demo.lake.common.batch.RunIds;
 import com.demo.lake.common.catalog.LakeTables;
@@ -57,6 +60,17 @@ public class RetentionJob implements LakeJob {
             PlatformConfig platformConfig,
             Args args) {
         boolean dryRun = !args.flag("execute");
+        String approval = null;
+        if (!dryRun) {
+            approval = BackupFreshnessGuard.requireApproval(args, LakeJobs.RETENTION);
+            BackupManifest manifest = BackupFreshnessGuard.verify(
+                    args, platformConfig, LakeJobs.RETENTION, gateTables(platformConfig));
+            if (manifest != null && manifest.isLegalHold()) {
+                throw new BlockingJobException(
+                        "备份 manifest 标记 retention.legal_hold=true，禁止 retention --execute（backup_id="
+                                + manifest.backupId() + "）");
+            }
+        }
         String runId = RunIds.resolve(args);
         TableRef target = TableRef.of(platformConfig.catalogName(), LakeTables.OPS_SCHEMA, LakeTables.RETENTION_AUDIT);
         if (!spark.catalog().tableExists(target.fqn())) {
@@ -75,8 +89,9 @@ public class RetentionJob implements LakeJob {
             String predicate = partition + " < date_sub(current_date(), " + days + ")";
 
             audit.add(auditRow(runId, "retention.start", table, dryRun, 0, 0,
-                    "retention=" + days + "d dry_run=" + dryRun, System.currentTimeMillis()));
-            auditLine("retention.start", runId, table, dryRun, 0, 0);
+                    "retention=" + days + "d dry_run=" + dryRun + approvalSuffix(approval),
+                    System.currentTimeMillis()));
+            auditLine("retention.start", runId, table, dryRun, 0, 0, approval);
 
             List<Row> partitions = spark.sql("SELECT CAST(" + partition + " AS STRING) AS part, count(*) AS rows "
                     + "FROM " + fqn + " WHERE " + predicate + " GROUP BY " + partition + " ORDER BY " + partition)
@@ -98,10 +113,10 @@ public class RetentionJob implements LakeJob {
                 System.out.printf("[retention] 已删除 %s 的 %d 个旧分区（%d 行）%n", table, count, rows);
             }
             audit.add(auditRow(runId, EVENT_DONE, table, dryRun, count, rows,
-                    detail, System.currentTimeMillis()));
-            auditLine(EVENT_DONE, runId, table, dryRun, count, rows);
+                    detail + approvalSuffix(approval), System.currentTimeMillis()));
+            auditLine(EVENT_DONE, runId, table, dryRun, count, rows, approval);
         }
-        retainReadiness(spark, platformConfig, runId, dryRun, audit);
+        retainReadiness(spark, platformConfig, runId, dryRun, approval, audit);
 
         writeAudit(spark, target, audit);
         int totalPartitions = 0;
@@ -128,6 +143,7 @@ public class RetentionJob implements LakeJob {
             PlatformConfig platformConfig,
             String runId,
             boolean dryRun,
+            String approval,
             List<Row> audit) {
         TableRef readiness = TableRef.of(platformConfig.catalogName(), LakeTables.OPS_SCHEMA, LakeTables.DATA_READINESS);
         String table = LakeTables.OPS_SCHEMA + "." + LakeTables.DATA_READINESS;
@@ -146,8 +162,8 @@ public class RetentionJob implements LakeJob {
                 + " kind=" + READINESS_CHECK_KIND;
 
         audit.add(auditRow(runId, "retention.start", table, dryRun, 0, 0,
-                detail + " dry_run=" + dryRun, System.currentTimeMillis()));
-        auditLine("retention.start", runId, table, dryRun, 0, 0);
+                detail + " dry_run=" + dryRun + approvalSuffix(approval), System.currentTimeMillis()));
+        auditLine("retention.start", runId, table, dryRun, 0, 0, approval);
 
         Row counts = spark.sql("SELECT count(*) AS row_cnt, count(DISTINCT checked_ms) AS batch_cnt FROM "
                 + readiness.fqn() + " WHERE " + predicate).head();
@@ -161,8 +177,22 @@ public class RetentionJob implements LakeJob {
             System.out.printf("[retention] 已删除 %s 的 %d 个旧批次（%d 行）%n", table, batches, rows);
         }
         audit.add(auditRow(runId, EVENT_DONE, table, dryRun, batches, rows,
-                detail, System.currentTimeMillis()));
-        auditLine(EVENT_DONE, runId, table, dryRun, batches, rows);
+                detail + approvalSuffix(approval), System.currentTimeMillis()));
+        auditLine(EVENT_DONE, runId, table, dryRun, batches, rows, approval);
+    }
+
+    private static String approvalSuffix(String approval) {
+        return approval == null ? "" : " approval=" + approval;
+    }
+
+    /** 保留作业可能删除的目标表：三张业务资产 + ops.data_readiness（库存清理） */
+    private static List<String> gateTables(PlatformConfig platformConfig) {
+        List<String> tables = new ArrayList<>();
+        for (AssetDefinition asset : GovernanceCatalog.ASSETS) {
+            tables.add(platformConfig.database() + "." + asset.getTable());
+        }
+        tables.add(LakeTables.OPS_SCHEMA + "." + LakeTables.DATA_READINESS);
+        return tables;
     }
 
     private static Row auditRow(String runId, String event, String table, boolean dryRun,
@@ -172,9 +202,9 @@ public class RetentionJob implements LakeJob {
 
     /** 结构化审计行：和 lake-service 的 AuditService 同款 key=value，便于被日志采集系统解析 */
     private static void auditLine(String event, String runId, String table, boolean dryRun,
-                                  int partitions, long rows) {
-        System.out.printf("AUDIT event=%s run_id=%s table=%s dry_run=%s partitions=%d rows=%d%n",
-                event, runId, table, dryRun, partitions, rows);
+                                  int partitions, long rows, String approval) {
+        System.out.printf("AUDIT event=%s run_id=%s table=%s dry_run=%s approval=%s partitions=%d rows=%d%n",
+                event, runId, table, dryRun, approval == null ? "-" : approval, partitions, rows);
     }
 
     private void writeAudit(

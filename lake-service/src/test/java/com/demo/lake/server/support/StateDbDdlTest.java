@@ -5,6 +5,7 @@ import com.demo.lake.common.sql.SqlTemplate;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -12,13 +13,17 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /** 状态库 DDL 模板的守卫：模板漂移、表名与 Java 常量不一致都会在这里挂掉。 */
 class StateDbDdlTest {
 
+    /** 模板里唯一带占位符的是恢复重置模板的 ${now_ms}；统一渲染后再校验结构与语句切分。 */
+    private static final Map<String, String> TEMPLATE_VARS = Map.of("now_ms", "1700000000000");
+
     @Test
     void everyTemplateLoadsAndSplitsIntoStatements() {
         for (String resource : StateDbDdl.all()) {
             String script = SqlScript.readResource(resource);
             assertFalse(script.trim().isEmpty(), resource + " 为空");
-            assertFalse(SqlTemplate.hasUnresolved(script), resource + " 残留未解析占位符");
-            assertFalse(SqlScript.split(script).isEmpty(), resource + " 没有可执行语句");
+            String rendered = SqlTemplate.renderResource(resource, TEMPLATE_VARS);
+            assertFalse(SqlTemplate.hasUnresolved(rendered), resource + " 残留未解析占位符");
+            assertFalse(SqlScript.split(rendered).isEmpty(), resource + " 没有可执行语句");
         }
     }
 

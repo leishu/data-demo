@@ -145,7 +145,7 @@ bin/dev-batch.sh --job init
 bin/dev-batch.sh --job fixture-source --conf conf/platform.fixture.properties --days 7 --orders-per-day 2000
 bin/dev-batch.sh --job ingest --days 7 --conf conf/platform.fixture.properties
 bin/dev-batch.sh --job transform
-bin/dev-batch.sh --job maintain --retain-last 5
+bin/dev-batch.sh --job maintain                      # 默认只做安全压缩（rewrite_data_files / rewrite_manifests）
 bin/dev-batch.sh --job show
 ```
 
@@ -218,7 +218,8 @@ open http://localhost:8088/swagger-ui.html # 接口文档（OpenAPI 3 / Swagger 
 - **有版本级血缘与保留治理**。每个写数据的作业结束把 `run_id → table → snapshot_id` 写进 `ops.lineage_runs`（建表/维护不记），
   不改业务表结构；表级/列级血缘声明就写在 `sql/transform/*.sql` 头部的 `@lineage` 注释里，
   `LineageCatalogTest` 防止改了 SQL 忘改声明。`bin/dev-batch.sh --job retention` 默认 dry-run 列出待删分区，
-  加 `--execute` 才真删；前后都写 `ops.retention_audit`，治理页可查。库存表 `ops.data_readiness` 也在这条作业里
+  加 `--execute` 才真删；`--execute` 必须带 `--approval <ticket>` 并通过新鲜备份门（见「备份、恢复与容灾」）。
+  前后都写 `ops.retention_audit`（含审批号），治理页可查。库存表 `ops.data_readiness` 也在这条作业里
   按 `checked_ms` 只留最近 30 天（只删 `INVENTORY`，GATE 行不动；`platform.pipeline.readiness-retention-days` 可改）。
 - **API 需要鉴权**（demo 级）。`/api/**` 走 HTTP Basic：`viewer/viewer` 只读查询，
   `operator/operator` 额外能触发作业、看 actuator 指标和 `/api/config` 的内部拓扑；
@@ -256,7 +257,7 @@ open http://localhost:8088/swagger-ui.html # 接口文档（OpenAPI 3 / Swagger 
   且可带 `Idempotency-Key` 去重——抢占幂等键和写入 `QUEUED` 在同一事务里，同一 key 并发重复 POST
   也只会得到同一条运行记录。
 - **同一逻辑日能跑几次，由作业的运行语义决定**（`RunSemantics`，声明在 `LakeJobs.METAS`）：
-  只读巡检（`show` / `verify-sql`）、审计写入（`quality` / `readiness`）与幂等 DDL（`init`）
+  只读巡检（`show` / `verify-sql` / `restore-verify`）、审计写入（`quality` / `readiness`）与幂等 DDL（`init`）
   每次提交都是新记录，同一天可以跑多次；业务写入（`ingest` / `transform` / `evolve` / `maintain` /
   `retention` / `all`）同一逻辑日只有一条，重复提交返回原记录、失败原地重排。
   唯一约束落在 `(job, logical_date, run_kind, run_seq)` 上，`run_seq` 在提交锁内分配。
@@ -481,11 +482,12 @@ bin/stack.sh down        # 停服务与 infra，保留数据卷
 | `fixture-source` | 生成显式契约夹具（CLI 专用） | 测试替身，不是生产数据；需 `--allow-fixture` + 路径含 `fixtures/`，不进服务白名单；含 3% 重复单 + 10% 迟到，用于验重投收敛与按事件时间入分区 |
 | `transform` | ODS→DWD `MERGE`，DWD→ADS `INSERT OVERWRITE` | 两个入口用**同一个 `--days` 窗口**（默认 7）；只扫近 N 天分区、只更新变化的行。gold 若比 silver 宽一天就会每天全表重写，把所有分区的 `updated_at` 刷成同一时刻。每层写完后把本轮写过的业务日记进 `ops.layer_progress`（只插不改，所以首条记录就是首次完成时刻；`--logical-date` 回填不记） |
 | `evolve` | 加 `channel` 列并回填 | 纯元数据变更 + CoW 重写，用来演示 schema 演进 |
-| `maintain` | `rewrite_data_files` / `rewrite_manifests` / `expire_snapshots` | 建议按天调度 |
+| `maintain` | 默认只做安全压缩：`rewrite_data_files` / `rewrite_manifests`；`--cleanup` 才清过期快照 + 孤儿文件 | 建议按天调度；`--cleanup` 是破坏性操作，必须带 `--approval <ticket>` 并通过新鲜备份门（不通过退出码 4），阈值由 `platform.maintain.*` 配置，`orphan-retention-hours >= snapshot-retention-days * 24 + 24`（默认 7 天 / 10 个快照 / 240h） |
 | `show` | 快照、历史、分区布局、数据抽样 | 只读巡检 |
 | `verify-sql` | 用 Spark 执行 ad-hoc 脚本 | 跳过 `@trino-only` 语句，其余做最小方言适配 |
+| `restore-verify` | 恢复后只读校验（CLI 专用，不进 `--job all`） | `--manifest <path>`：先验同批次（`metadata_id/batch == backup_id`），再逐表比对 snapshot / 行数 / 分区数 / schema_hash 与指标口径（`gmv`）；一致退出 0，不一致退出 4；不写任何表 |
 | `quality` | 跑七项数据质量检查 | 日常按 `--days` 窗口逐日覆盖有数据的日子（`logical_date=D`），无数据日跳过；`gold_row_count` 保持全表口径（`NULL`）；ERROR 失败即作业 FAILED，`--inject-faults` 可注入脏数据 |
-| `retention` | 按保留期列/删旧分区 + 库存表清理 | 默认 dry-run，`--execute` 才真删；业务表按 `retentionDays`，`ops.data_readiness` 按 `checked_ms` 留 30 天（只删 `INVENTORY`）；前后写 `ops.retention_audit` |
+| `retention` | 按保留期列/删旧分区 + 库存表清理 | 默认 dry-run，`--execute` 才真删；`--execute` 必须带 `--approval <ticket>` 且新鲜备份门通过（不通过退出码 4）；业务表按 `retentionDays`，`ops.data_readiness` 按 `checked_ms` 留 30 天（只删 `INVENTORY`）；前后写 `ops.retention_audit`（含审批号） |
 | `readiness` | 单日调度闸门 | 只查 `--logical-date` 那一天，做分区/文件数/schema 抽样，写 `check_kind='GATE'` 行；结果供 `/api/batch/readiness/{job}` 查询 |
 | `readiness-scan` | 落地区库存扫描 | 扫 `--days`（默认 92）窗口内每天的 `dt=` 目录，每天写一行 `check_kind='INVENTORY'` 的库存（文件数/字节/到达时刻）；目录不存在也写行，不进 `--job all` |
 
@@ -499,6 +501,48 @@ bin/stack.sh down        # 停服务与 infra，保留数据卷
 作业名和页面文案只在 `platform-common` 的 `LakeJobs` 里定义一次：`BatchApp` 的注册键、`--job` 的取值、
 服务端 `lake.batch.allowed-jobs` 的默认白名单都取它；标题/描述/分组/是否仅命令行在 `LakeJobs.METAS`，
 由 `GET /api/config` 的 `batch.jobs` 下发给页面，前端只负责渲染。改名字时不会出现「页面还认、进程不认」的错位。
+
+## 备份、恢复与容灾
+
+> **快照不是备份**：Iceberg 快照和时间旅行跟 warehouse 在同一套 metadata/对象存储里，一起坏。
+> 灾难恢复靠独立备份桶 + `pg_dump`；完整恢复目标、恢复步骤与演练模板见
+> [`docs/BACKUP_RESTORE.md`](docs/BACKUP_RESTORE.md)，设计依据见 [`docs/G03_DESIGN.md`](docs/G03_DESIGN.md)。
+
+**恢复目标（最小实现）**：覆盖 HMS 元库 / 状态库（`lake_batch` + `lake_audit`）/ warehouse；
+RPO 24h、RTO 4h；**只支持同批次冷备份**（元数据与数据同一 `backup_id`，跨批次组合一律拒绝，退出码 4）；
+元数据 15–60 min 高频备份作为可选增强。
+
+```bash
+# 1) 冷备份（先 --dry-run 看计划；--scope metadata 只备元数据，15–60 min 一个点）
+bin/backup.sh --scope full --dry-run
+bin/backup.sh --scope full --target file:///tmp/lake-backup     # 产出 <backup_id>/manifest.json + sha256，原子发布
+bin/backup.sh --scope metadata --target file:///tmp/lake-backup
+
+# 2) 空环境恢复（--confirm 必填；恢复前先看 --dry-run 的清单）
+bin/restore.sh --backup <backup_id> --backup-root /tmp/lake-backup --target /tmp/lake-restore --confirm
+#    → pg_restore 状态库与 HMS 元库 → warehouse 对象回拷 → 状态重置 SQL（RUNNING/QUEUED 作废）
+#    → 可选 --start-service 只读启动，体检 /actuator/health 与 POST /api/batch/runs
+
+# 3) 恢复后只读校验：同批次 + 每表 snapshot_id / 行数 / 分区数 / schema_hash + 指标口径（gmv）
+bin/dev-batch.sh --job restore-verify --manifest /tmp/lake-backup/<backup_id>/manifest.json \
+  --conf conf/platform.restore.properties
+#    一致退出 0，不一致退出 4（BlockingJobException）
+
+# 4) 恢复演练记录写到 docs/drills/YYYY-MM-DD.md（模板见 docs/BACKUP_RESTORE.md）
+```
+
+**破坏性操作的最小防护门**（`RetentionJob` / `MaintainJob` / `stack.sh` / `infra.sh`）：
+
+- `maintain --cleanup`（清过期快照 + 孤儿文件）与 `retention --execute`（真删分区）必须带
+  `--approval <ticket>`，并通过**新鲜备份门**：`platform.backup.manifest-uri` 可读、
+  `now - finished_ms <= platform.backup.max-age-minutes`（默认 1440）、manifest `tables` 覆盖目标表、
+  `retention.legal_hold` 为 `false`；不通过统一抛 `BlockingJobException`（退出码 4）。
+- 只有 `platform.backup.allow-force=true` 且带 `--reason` 时 `--force` 才能越过门，并打 `AUDIT event=backup.gate.force`。
+- `--force` 审计写入 `ops.retention_audit.detail`（`approval=<ticket>`）；`maintain` / `retention` 的每次清理都打 `AUDIT` 日志。
+- `bin/stack.sh clean` / `bin/infra.sh clean` 必须显式 `--yes`（缺了 `exit 2`），`LAKE_ENV=prod` 直接禁用。
+- 配置模板：`conf/platform.restore.properties.example`（演练/恢复环境）。
+  `bin/dev-batch.sh --job maintain --cleanup --approval OPS-1234` 与
+  `bin/dev-batch.sh --job retention --execute --approval OPS-1234` 是受门控的两个入口。
 
 ## 即席查询脚本（`sql/adhoc/`）
 

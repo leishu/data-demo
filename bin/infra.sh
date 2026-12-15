@@ -8,7 +8,7 @@
 #   bin/infra.sh stop [svc]    # 停指定服务（如 stop trino），不带参数停全部
 #                                 # svc 取值：postgres / minio / hive-metastore / trino / adminer / prometheus / grafana
 #   bin/infra.sh down          # 停容器，保留数据卷
-#   bin/infra.sh clean         # 停容器并删数据卷（元数据、对象存储全清）
+#   bin/infra.sh clean --yes   # 停容器并删数据卷（元数据、对象存储全清；不带 --yes 不执行）
 #   bin/infra.sh ps            # 容器与健康状态
 #   bin/infra.sh logs [svc]    # 跟日志，默认全部
 #   bin/infra.sh doctor        # 端口 / HTTP / Trino 端到端检查
@@ -41,7 +41,7 @@ usage() {
   core              同 up（保留兼容：默认就不起 Trino）
   stop [服务...]    停容器（默认全部，与 up 对称），容器和数据卷都保留
   down              停容器，保留数据卷
-  clean             停容器并删除数据卷（不可恢复）
+  clean --yes       停容器并删除数据卷（不可恢复；不带 --yes 不执行）
   ps                容器与健康状态
   logs [服务...]    跟日志（默认全部）
   doctor            端口 / HTTP / 端到端检查（Trino 未起时自动跳过它那几项）
@@ -293,8 +293,24 @@ case "${cmd}" in
   stop)     cmd_stop "$@" ;;
   down)     need_docker; "${COMPOSE[@]}" "${PROFILES[@]}" down ;;
   clean)
+    confirmed=0
+    for arg in "$@"; do
+      case "${arg}" in
+        --yes) confirmed=1 ;;
+        *) warn "忽略未知参数：${arg}" ;;
+      esac
+    done
+    if [[ "${confirmed}" != "1" ]]; then
+      err "clean 会删除 pgdata / miniodata / trinodata / promdata / grafanadata 数据卷（不可恢复）。"
+      err "确认已有可用备份并要删除时请加 --yes（见 docs/BACKUP_RESTORE.md）。"
+      exit 2
+    fi
+    if [[ "${LAKE_ENV:-}" == "prod" ]]; then
+      err "生产环境禁用 infra.sh clean（LAKE_ENV=prod）"
+      exit 2
+    fi
     need_docker
-    warn "将删除 pgdata / miniodata / trinodata / promdata / grafanadata 数据卷"
+    warn "将删除 pgdata / miniodata / trinodata / promdata / grafanadata 数据卷（已确认 --yes）"
     "${COMPOSE[@]}" "${PROFILES[@]}" down -v
     ;;
   ps|status) need_docker; "${COMPOSE[@]}" "${PROFILES[@]}" ps ;;

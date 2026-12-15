@@ -41,7 +41,7 @@ lakehouse-demo/
 │       ├── RunRecordWriter.java           写终态到 ops.batch_runs
 │       ├── IngestSourceGuard.java          入湖来源模式（external / fixture）与落地路径校验
 │       ├── IngestSchemaGuard.java          入湖前 schema 契约：缺列/改类型拒绝，上游新列自动 ADD COLUMNS
-│       └── job/{InitJob, IngestJob, FixtureSourceJob, TransformJob, EvolveJob, MaintainJob, ShowJob, VerifySqlJob, QualityJob, RetentionJob, ReadinessJob, ReadinessScanJob}.java
+│       └── job/{InitJob, IngestJob, FixtureSourceJob, TransformJob, EvolveJob, MaintainJob, ShowJob, VerifySqlJob, RestoreVerifyJob, QualityJob, RetentionJob, ReadinessJob, ReadinessScanJob}.java
 │                                          IngestJob 只读外部落地目录（日常按 source_dt 水位线增量）；FixtureSourceJob 是显式测试替身，不进服务白名单；
 │                                          ReadinessJob 是单日调度闸门（GATE 行），ReadinessScanJob 扫窗口库存（INVENTORY 行），共用 ReadinessWriter 写 12 列
 ├── lake-adhoc/               即席查询：官方 trino-jdbc 薄封装 + ${var} 预处理 + 表格输出
@@ -159,6 +159,7 @@ mvn -pl lake-service -am package          # 必须 JDK 21
 | lake-service 行为 | `bin/test.sh -pl lake-service`（JDK 21）+ `bin/smoke.sh`；要打产物用 `bin/build.sh -pl lake-service -am` |
 | lake-ui 页面 | `npm --prefix lake-ui run build`；本地联调用 `npm --prefix lake-ui run dev`（5173，/api 代理 8088）或 `npm --prefix lake-ui run mock`（无后端时 4173） |
 | 新增/改名类或变量 | `mvn -B -ntp validate`（Checkstyle 命名 + 格式门禁，含注解独占一行）+ `bin/test.sh -pl lake-service`（ArchUnit）；规则见 [docs/NAMING.md](docs/NAMING.md) / [docs/CODING_STANDARDS.md](docs/CODING_STANDARDS.md) |
+| 备份/恢复脚本或门控（G03） | `bash -n bin/backup.sh bin/restore.sh` + `bin/backup.sh --scope full --dry-run` + `bin/restore.sh --backup <id> --backup-root <dir> --target <dir> --dry-run` + `bin/test.sh -pl spark-batch -Dtest=BackupManifestTest,BackupFreshnessGuardTest,MaintainJobTest,RetentionGateTest,RestoreVerifyJobTest` + `bin/test.sh -pl lake-service -Dtest=RestoreResetSqlTest,StateDbDdlTest`；台账与步骤见 [docs/BACKUP_RESTORE.md](docs/BACKUP_RESTORE.md) |
 
 ## 7. 相关文档指针（已存在）
 
@@ -167,6 +168,8 @@ mvn -pl lake-service -am package          # 必须 JDK 21
 - [docs/PRODUCTION_GAP.md](docs/PRODUCTION_GAP.md)：从 demo 到生产的差距分析（已覆盖能力 + P0/P1/P2 gap + 实施顺序）
 - [docs/G01_DESIGN.md](docs/G01_DESIGN.md)：G01 接入边界/ schema 契约/回填隔离的实施设计（已落地 + 未覆盖项）
 - [docs/G02_DESIGN.md](docs/G02_DESIGN.md)：G02 编排/依赖/失败恢复的实施设计（数据模型、退出码契约、PR 拆分）
+- [docs/G03_DESIGN.md](docs/G03_DESIGN.md)：G03 备份/恢复/容灾的实施设计（恢复单元、RPO/RTO、备份 manifest、HA 与演练）
+- [docs/BACKUP_RESTORE.md](docs/BACKUP_RESTORE.md)：G03 恢复目标与 runbook（RPO 24h / RTO 4h、同批次冷备份、`bin/backup.sh` / `bin/restore.sh`、`restore-verify`、破坏性操作防门、演练记录模板）
 - [docs/PIPELINE_CALENDAR_DESIGN.md](docs/PIPELINE_CALENDAR_DESIGN.md)：源数据到达与处理监控（日期 × 层）的设计（P0-1~P0-4 已实现：主轴 `dt`、独立页 `#/pipeline`、默认 14 日；含库存物化、KPI/时间轴/明细表口径、接口契约）
 - [docs/INGEST_CONTRACT.md](docs/INGEST_CONTRACT.md)：G01 入湖契约登记表 + 没上游数据时的夹具验收边界（external / fixture 两种来源语义）
 - [docs/NAMING.md](docs/NAMING.md)：类名后缀决策树 + 变量黑名单 + 命名门禁（AI 写类/变量前必读）

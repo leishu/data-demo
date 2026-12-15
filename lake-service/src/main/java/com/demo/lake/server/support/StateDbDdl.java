@@ -1,11 +1,13 @@
 package com.demo.lake.server.support;
 
 import com.demo.lake.common.sql.SqlScript;
+import com.demo.lake.common.sql.SqlTemplate;
 
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 
 /**
  * 状态库（H2 / Postgres 双兼容）的 DDL 装载器。
@@ -46,6 +48,7 @@ public final class StateDbDdl {
             "sql/state/45_batch_runs_drop_legacy_index.sql";
     private static final String PIPELINE_LOCKS = "sql/state/46_batch_pipeline_locks.sql";
     private static final String QUERY_TEXT = "sql/state/50_query_text.sql";
+    private static final String RESTORE_RESET = "sql/state/60_restore_reset.sql";
 
     private static final List<String> ALL = Collections.unmodifiableList(Arrays.asList(
             SCHEMA_BATCH, SCHEMA_AUDIT, SERVER_LOCKS,
@@ -56,7 +59,7 @@ public final class StateDbDdl {
             BATCH_RUNS_ADD_LOGICAL_DATE, BATCH_RUNS_ADD_RUN_KIND,
             BATCH_LOG_LINES, BATCH_RUNS_ADD_FAILURE_CLASS, BATCH_RUNS_LOGICAL_INDEX,
             BATCH_RUNS_ADD_RUN_SEQ, BATCH_RUNS_DROP_LEGACY_LOGICAL_INDEX,
-            PIPELINE_LOCKS, QUERY_TEXT));
+            PIPELINE_LOCKS, QUERY_TEXT, RESTORE_RESET));
 
     private StateDbDdl() {
     }
@@ -182,6 +185,19 @@ public final class StateDbDdl {
         return one(QUERY_TEXT);
     }
 
+    /**
+     * 恢复后临时态重置语句（G03.DESIGN §3.2.6 第 5 步），已把 {@code ${now_ms}} 渲染成给定毫秒时间戳。
+     *
+     * <p>执行顺序即模板顺序：先作废未完成运行，再清空/归零临时态表。</p>
+     */
+    public static List<String> restoreResetStatements(long nowMs) {
+        String rendered = SqlTemplate.renderResource(RESTORE_RESET, Map.of("now_ms", String.valueOf(nowMs)));
+        if (SqlTemplate.hasUnresolved(rendered)) {
+            throw new IllegalStateException("恢复重置模板残留未解析占位符: " + RESTORE_RESET);
+        }
+        return splitStatements(rendered);
+    }
+
     private static String one(String resource) {
         List<String> statements = statements(resource);
         if (statements.size() != 1) {
@@ -191,7 +207,11 @@ public final class StateDbDdl {
     }
 
     private static List<String> statements(String resource) {
-        List<String> statements = SqlScript.split(SqlScript.readResource(resource));
+        return splitStatements(SqlScript.readResource(resource));
+    }
+
+    private static List<String> splitStatements(String script) {
+        List<String> statements = SqlScript.split(script);
         // 去掉文件头注释：列定义片段要拼进 ALTER TABLE ... ADD COLUMN，不能带注释；
         // 其余语句也只返回纯 SQL，便于日志与跨库执行。
         List<String> clean = new ArrayList<>();
@@ -202,7 +222,7 @@ public final class StateDbDdl {
             }
         }
         if (clean.isEmpty()) {
-            throw new IllegalStateException("状态库 DDL 模板为空: " + resource);
+            throw new IllegalStateException("状态库 SQL 模板为空");
         }
         return clean;
     }

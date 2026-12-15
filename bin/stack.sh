@@ -5,7 +5,7 @@
 #       构建 jar -> 起 infra -> 用集群配置跑一遍 all -> 起 lake-service 容器 -> 等健康
 #       --monitoring 额外起 Prometheus(:9090) + Grafana(:3000)
 #   bin/stack.sh down            停服务与 infra（保留数据卷）
-#   bin/stack.sh clean           停服务与 infra 并删除数据卷
+#   bin/stack.sh clean --yes     停服务与 infra 并删除数据卷（必须显式 --yes；生产禁用）
 #   bin/stack.sh smoke           对已启动的栈跑端到端冒烟（容器模式批作业关闭）
 #   bin/stack.sh batch --job all 在宿主机跑批（容器内没有 Spark/Maven 运行时）
 #   bin/stack.sh logs [服务]     跟日志
@@ -33,7 +33,7 @@ usage() {
   up [--build] [--no-data] [--monitoring]
                             起全栈；--build 强制重建 jar，--no-data 跳过初始批处理，--monitoring 起监控栈
   down                      停服务与 infra，保留数据卷
-  clean                     停服务与 infra 并删除数据卷（不可恢复）
+  clean --yes               停服务与 infra 并删除数据卷（不可恢复；不带 --yes 不执行）
   smoke                     端到端冒烟（SMOKE_BATCH=0）
   batch --job ...           在宿主机跑批（默认追加 --conf conf/platform.stack.properties）
   build                     重新构建 lake-service jar
@@ -141,8 +141,24 @@ cmd_down() {
 }
 
 cmd_clean() {
+  local confirmed=0 arg
+  for arg in "$@"; do
+    case "${arg}" in
+      --yes) confirmed=1 ;;
+      *) warn "忽略未知参数：${arg}" ;;
+    esac
+  done
+  if [[ "${confirmed}" != "1" ]]; then
+    err "clean 会删除 Postgres / MinIO / Trino 数据卷（整栈数据不可恢复）。"
+    err "备份不是恢复手段：先按 docs/BACKUP_RESTORE.md 留好冷备份；确认要删请加 --yes。"
+    exit 2
+  fi
+  if [[ "${LAKE_ENV:-}" == "prod" ]]; then
+    err "生产环境禁用 stack.sh clean（LAKE_ENV=prod）"
+    exit 2
+  fi
   need_docker
-  warn "将删除 Postgres / MinIO / Trino 数据卷"
+  warn "将删除 Postgres / MinIO / Trino 数据卷（已确认 --yes）"
   bin/lake-service.sh stop >/dev/null 2>&1 || true
   "${COMPOSE[@]}" down -v
 }
@@ -168,7 +184,7 @@ shift || true
 case "${cmd}" in
   up)     cmd_up "$@" ;;
   down)   cmd_down ;;
-  clean)  cmd_clean ;;
+  clean)  cmd_clean "$@" ;;
   smoke)  cmd_smoke ;;
   batch)  cmd_batch "$@" ;;
   build)  bin/lake-service.sh build ;;

@@ -100,7 +100,12 @@
 
 #### G03 — 备份、恢复与容灾
 
-**现状（代码锚点）**：Iceberg 快照 + 时间旅行（`sql/adhoc/04_time_travel.sql`）、`MaintainJob` 的 `expire_snapshots`；状态库 DDL 在 `lake-service/src/main/resources/sql/state/`。没有任何跨集群备份、HA 或恢复演练。
+> 实施方案（设计稿）见 [G03_DESIGN.md](G03_DESIGN.md)：恢复单元、RPO/RTO、元数据/数据备份与恢复流程、HA、演练与误删防护。
+> 最小实现（§5.1）已落地五块：恢复目标与 runbook 见 [BACKUP_RESTORE.md](BACKUP_RESTORE.md)、冷备份 `bin/backup.sh`、
+> 恢复 `bin/restore.sh`、只读校验 `restore-verify` + 状态重置 SQL、`maintain --cleanup` / `retention --execute` / `stack.sh clean` 的审批与新鲜备份门。
+> 本文只保留「缺什么、验收信号是什么」，怎么落以设计稿为准。
+
+**现状（代码锚点）**：Iceberg 快照 + 时间旅行（`sql/adhoc/04_time_travel.sql`）、`MaintainJob` 的 `expire_snapshots`；状态库 DDL 在 `lake-service/src/main/resources/sql/state/`。最小闭环已有 `bin/backup.sh` / `bin/restore.sh` / `RestoreVerifyJob` / `sql/state/60_restore_reset.sql`（RPO 24h、RTO 4h、同批次冷备份）；跨区复制、组件 HA 与季度演练制度化尚未覆盖。
 
 **不做会怎样**：**快照不是备份**——同一个 catalog / 对象存储出问题，快照一起没。RPO/RTO 没定义，出事时才知道恢复不了。
 

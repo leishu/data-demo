@@ -1,5 +1,7 @@
 package com.demo.lake.server.support;
 
+import java.util.Set;
+
 /**
  * 状态库表名（lake_batch / lake_audit）的单一事实源。
  *
@@ -22,6 +24,21 @@ public final class StateDbTables {
     public static final String BATCH_COUNTERS = "lake_batch.batch_counters";
     public static final String PIPELINE_LOCKS = "lake_batch.batch_pipeline_locks";
     public static final String QUERY_TEXT = "lake_audit.query_text";
+
+    /**
+     * 恢复后必须归零的「临时态」表集合（G03.DESIGN §3.2.6 第 5 步）。
+     *
+     * <p>这是「哪些表恢复后要清」的单一判定依据：{@code sql/state/60_restore_reset.sql}
+     * 的清理语句与它双向相等（{@code RestoreResetSqlTest} 守卫），新增临时态表时
+     * 漏加进这里或漏改模板都会挂测试。</p>
+     *
+     * <p>不包含：{@link #BATCH_RUNS}（只 UPDATE 作废，不删）、{@link #BATCH_LOG_LINES}
+     * （排障日志保留）、{@link #IDEMPOTENCY}（幂等键保留，删了会丢外部映射与对账线索）、
+     * {@link #QUERY_TEXT}（审计原文保险箱保留）。</p>
+     */
+    public static final Set<String> EPHEMERAL = Set.of(
+            SERVER_LOCKS, QUERY_LEASES, QUERY_WINDOWS, QUERY_COUNTERS, QUERY_EVENTS,
+            BATCH_COUNTERS, PIPELINE_LOCKS);
 
     private StateDbTables() {
     }

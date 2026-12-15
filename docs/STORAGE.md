@@ -49,20 +49,38 @@ lifecycle 不知道某个 Parquet 文件是否还被快照引用，所以 `maint
 Iceberg 的 `remove_orphan_files`：只删「没有被任何有效快照引用」且早于阈值的文件。
 
 ```bash
-bin/dev-batch.sh --job maintain --orphan-retention-hours 168   # 默认 7 天
+# 安全压缩（默认）：只做 rewrite_data_files / rewrite_manifests，可以每天跑
+bin/dev-batch.sh --job maintain
+# 破坏性清理（过期快照 + 孤儿文件）：必须 --cleanup --approval，并过新鲜备份门
+bin/dev-batch.sh --job maintain --cleanup --approval OPS-1234 --orphan-retention-hours 240
 ```
 
 顺序很关键：**先 expire_snapshots，再 remove_orphan_files**，否则刚过期的快照引用的文件还不敢删。
-`maintain` 里已经是这个顺序。阈值给 7 天而不是 1 天，是为了避开「正在跑的写入 / 时间旅行查询」，
-给误操作和跨时区留缓冲。
+`maintain --cleanup` 里已经是这个顺序，清理前后各打一条 `AUDIT event=maintain.cleanup.plan/done`
+（带 `approval=` 与 `snapshot_older_than` / `orphan_older_than`）。阈值给足余量而不是 1 天，是为了避开
+「正在跑的写入 / 时间旅行查询」，给误操作和跨时区留缓冲。
+
+> 参数校验已落地（`MaintainJob.validateRetention`，不合法直接 `BlockingJobException` 退出码 4）：
+> `platform.maintain.snapshot-retention-days`（默认 7）、`platform.maintain.retain-last`（默认 10）、
+> `platform.maintain.orphan-retention-hours`（默认 240）必须满足
+> `orphan-retention-hours >= snapshot-retention-days * 24 + 24`（7 天窗口至少 192h），
+> 教学值 `--orphan-retention-hours 168` 会被直接拒绝，示例统一用 240。
+> **`--cleanup` 是破坏性操作**：必须带 `--approval <ticket>` 并通过新鲜备份门
+> （`platform.backup.manifest-uri` 可读且未超过 `platform.backup.max-age-minutes`），
+> 没审批 / 没新鲜备份都退出码 4，不会跑到 Spark 上删任何东西。见 [BACKUP_RESTORE.md](BACKUP_RESTORE.md)。
+
+> **本文讲的都是「快照保留」和「引用感知清理」，不是备份**。同一套 metadata / 对象存储出问题时，
+> 快照会一起没；灾难恢复要靠独立的备份桶 + `pg_dump`，见 [G03_DESIGN.md](G03_DESIGN.md) 与
+> [BACKUP_RESTORE.md](BACKUP_RESTORE.md)（RPO 24h / RTO 4h、同批次恢复、`restore-verify` 校验）。
+> 三者（快照保留 / 备份保留 / 业务保留）的区别和保留期下界在 G03_DESIGN §3.3.1、§3.3.2 里定。
 
 ## 4. 验证清单
 
 ```bash
 # 1. 表属性确实生效（Spark SQL）
 bin/dev-batch.sh --job verify-sql --sql-file sql/adhoc/01_daily_revenue.sql  # 正常查询即说明表可读
-# 或直接跑一次维护，看 remove_orphan_files 的输出列
-bin/dev-batch.sh --job maintain --orphan-retention-hours 168
+# 或直接跑一次维护（默认安全压缩；--cleanup 才做 expire_snapshots + remove_orphan_files，需 --approval）
+bin/dev-batch.sh --job maintain
 
 # 2. bucket 规则
 aws --endpoint-url http://localhost:9000 s3api get-bucket-lifecycle-configuration --bucket lake

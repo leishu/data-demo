@@ -51,6 +51,11 @@ class LakeJobsTest {
         assertFalse(verify.featured());
         assertEquals(JobMeta.OTHER, verify.group());
 
+        JobMeta restoreVerify = LakeJobs.visible(List.of(LakeJobs.RESTORE_VERIFY)).get(0);
+        assertTrue(restoreVerify.cliOnly(), "restore-verify 需要 --manifest，页面按钮置灰");
+        assertFalse(restoreVerify.featured());
+        assertEquals(JobMeta.OTHER, restoreVerify.group());
+
         JobMeta all = LakeJobs.visible(List.of(LakeJobs.ALL)).get(0);
         assertTrue(all.featured());
         assertFalse(all.cliOnly());
@@ -64,6 +69,7 @@ class LakeJobsTest {
     void 运行语义按作业能力声明() {
         assertEquals(RunSemantics.READ_ONLY, LakeJobs.semanticsOf(LakeJobs.SHOW));
         assertEquals(RunSemantics.READ_ONLY, LakeJobs.semanticsOf(LakeJobs.VERIFY_SQL));
+        assertEquals(RunSemantics.READ_ONLY, LakeJobs.semanticsOf(LakeJobs.RESTORE_VERIFY));
         assertEquals(RunSemantics.AUDIT_WRITE, LakeJobs.semanticsOf(LakeJobs.QUALITY));
         assertEquals(RunSemantics.AUDIT_WRITE, LakeJobs.semanticsOf(LakeJobs.READINESS));
         assertEquals(RunSemantics.AUDIT_WRITE, LakeJobs.semanticsOf(LakeJobs.READINESS_SCAN));
@@ -88,8 +94,8 @@ class LakeJobsTest {
                 LakeJobs.MAINTAIN, LakeJobs.EVOLVE, LakeJobs.RETENTION, LakeJobs.ALL)) {
             assertEquals(LakeJobs.ORDERS_PIPELINE, LakeJobs.lockKeyOf(job), job + " 必须持有 orders 租约");
         }
-        for (String job : List.of(LakeJobs.SHOW, LakeJobs.VERIFY_SQL, LakeJobs.READINESS, LakeJobs.READINESS_SCAN,
-                LakeJobs.FIXTURE_SOURCE, "unknown")) {
+        for (String job : List.of(LakeJobs.SHOW, LakeJobs.VERIFY_SQL, LakeJobs.RESTORE_VERIFY,
+                LakeJobs.READINESS, LakeJobs.READINESS_SCAN, LakeJobs.FIXTURE_SOURCE, "unknown")) {
             assertNull(LakeJobs.lockKeyOf(job), job + " 不写业务表，不应取锁");
         }
         assertNull(LakeJobs.lockKeyOf(null));

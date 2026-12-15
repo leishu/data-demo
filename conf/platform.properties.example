@@ -53,3 +53,29 @@ platform.spark.timezone=UTC
 platform.trino.host=localhost
 platform.trino.port=8080
 platform.trino.user=demo
+
+# ---- 备份与恢复（G03_DESIGN §3.2 / §3.6.4；完整步骤见 docs/BACKUP_RESTORE.md）----
+# 冷备份目标根目录：本地路径或 file://、s3://、s3a://；备份落 <target>/<backup_id>/，高频元数据点落 <target>/metadata-<ts>/
+# platform.backup.target-uri=file:///var/backups/lake
+# 高频元数据点/冷备份的 manifest 指针；Spark 侧破坏性作业的备份新鲜度门读它
+# 生产必须配置，否则 retention --execute / maintain --cleanup 会被拒绝（退出码 4）
+# platform.backup.manifest-uri=s3a://lake-backup/prod/latest.json
+# platform.backup.env=prod
+# 备份新鲜度门：超过这个时长视为不新鲜（建议等于或略小于 RPO 24h=1440min）
+platform.backup.max-age-minutes=1440
+# 哪些作业需要过备份门（逗号分隔）；本地演示用 --job all 的 maintain 只跑 --compact，不会被卡住
+platform.backup.require-for=maintain,retention
+# 是否允许 --force 绕过备份门（break-glass，生产默认 false）
+platform.backup.allow-force=false
+# pg_dump/psql 连接（冷备份与高频元数据点的 Postgres；密码优先用 PGPASSWORD）
+# platform.backup.pg.host=localhost
+# platform.backup.pg.port=5432
+# platform.backup.pg.db=metastore
+# platform.backup.pg.user=hive
+# platform.backup.pg.password=hive
+
+# ---- 表维护/保留（Spark 侧）----
+# 孤儿文件清理阈值必须 >= snapshot-retention-days * 24 + 24（7 天窗口至少 192h，示例统一 240）
+platform.maintain.snapshot-retention-days=7
+platform.maintain.retain-last=10
+platform.maintain.orphan-retention-hours=240

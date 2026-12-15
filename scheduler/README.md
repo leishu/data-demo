@@ -122,6 +122,7 @@ cd "$LAKEHOUSE_HOME"
    工作流 `lakehouse_maintain`：单独一个 `maintain` 任务，定时错开每日链；
    工作流 `lakehouse_inventory`：单独一个 `readiness-scan` 任务，每 6 小时一次（与 Airflow 的
    `lakehouse_inventory` 同义；**不要**并进每日链，库存是观测链路）。
+   备份是独立的 shell 任务（见下方「备份窗口」），**不要**并进每日链，也不要在备份过程中跑写入作业。
 4. 任务超时设成略大于 `--timeout`（默认 1800s），失败重试策略同上。
 
 `run_lake_job.sh` 接收三个参数：`$1=作业名`，`$2=业务日期`，`$3=运行类型(daily/backfill)`；
@@ -136,7 +137,21 @@ cd "$LAKEHOUSE_HOME"
 0 3 * * * cd /opt/lakehouse && bin/scheduled-batch.sh --job quality   --wait >> logs/scheduler.log 2>&1
 0 4 * * 0 cd /opt/lakehouse && bin/scheduled-batch.sh --job maintain  --wait >> logs/scheduler.log 2>&1
 0 */6 * * * cd /opt/lakehouse && bin/scheduled-batch.sh --job readiness-scan --wait --timeout 900 >> logs/scheduler.log 2>&1
+# G03 冷备份：每日 05:00 全量（RPO 24h），先备份后清理；05:30 可选元数据高频点（15–60 min 一次）
+0 5 * * * cd /opt/lakehouse && bin/backup.sh --scope full >> logs/backup.log 2>&1
+# 清理类作业必须排在新鲜备份之后（--cleanup / --execute 带 --approval 过备份门；没备份会退出码 4）
+30 5 * * 0 cd /opt/lakehouse && bin/dev-batch.sh --job maintain --cleanup --approval "$OPS_TICKET" >> logs/scheduler.log 2>&1
+0 6 * * 0 cd /opt/lakehouse && bin/dev-batch.sh --job retention --execute --approval "$OPS_TICKET" >> logs/scheduler.log 2>&1
 ```
+
+**备份窗口**（G03_DESIGN §3.2.3 / [docs/BACKUP_RESTORE.md](../docs/BACKUP_RESTORE.md)）：
+全量冷备份每天一次（`bin/backup.sh --scope full`，约数分钟，先暂停写入 → 检查无 `QUEUED`/`RUNNING` →
+`pg_dump` → `s3 sync`（不带 `--delete`）→ sha256 → 原子发布）；元数据高频点
+（`bin/backup.sh --scope metadata`，15–60 min 一次）是可选项，只备 Postgres 元数据点
+（`metadata-<ts>/`，`metadata_id = <ts>`，没有 `batch`/`tables`/`metrics`）；它不能替代自带同批次元数据点的冷备份。
+**先备份、后清理**：`maintain --cleanup` / `retention --execute` 都受新鲜备份门控，
+备份失败（manifest 过期或未覆盖目标表）时它们会以退出码 4 被阻断，调度器应把这次失败当作「先修备份」的信号，
+而不是绕过去。`bin/backup.sh` 自带暂停门，跑批窗口重叠时会直接失败，请让 cron 时间错开写入作业。
 （文档 §5.2.1 给的是 `--no-wait` 版本：crontab 没有地方放退出码。这里重定向了日志、能看出结果，
 所以用 `--wait`；没有日志落地的环境就换 `--no-wait`，别让 cron 邮件成为唯一线索。）
 
