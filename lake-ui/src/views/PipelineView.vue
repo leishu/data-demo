@@ -255,7 +255,7 @@ function doneTitle(row) {
   }
   if (row.doneBasis === 'EARLIEST_WRITE') {
     return `${row.doneLayer} 最早留存写入：没有首次完成记账，由 silver 旧行保留的 min(updated_at) 推断`
-      + '（MERGE 只更新有变化的行，没被碰过的旧行留着首次写入时刻）；弱于记账，不是最近重算的时间'
+      + '（MERGE 只更新有变化的行，没被碰过的旧行留着首次写入时刻；只有一种 updated_at 时也表示只写过一次）；弱于记账，不是最近重算的时间'
   }
   return `${row.doneLayer} 最近写入：这一天没有首次完成记账（记账启用前就已处理完的日子），`
     + '这里只能给 max(updated_at)，含后来重算的时间'
@@ -604,7 +604,32 @@ function cellTime(cell) {
     if (cell.lastIngestMs === null || cell.lastIngestMs === undefined) return '未入湖'
     return cell.rounds > 1 ? `入湖 ×${cell.rounds} 批` : '入湖'
   }
-  return writeBasisLabel(cell.lastWriteBasis)
+  // 本列口径是「次数 · 首末 · 相对到达」：第一行只给次数，口径（首次完成 / 推断 / 最近写入）
+  // 放 tooltip 与图例，不能挤占第一行——那会让同列四层没法横向读。
+  if (cell.rounds > 1) return `写入 ×${cell.rounds} 次`
+  return '写入'
+}
+
+/** 时间列第一行对 DWD/ADS 的口径说明（挂在 title 上，不占正文）。 */
+function cellTimeTitle(cell) {
+  if (!cell || (cell.layer !== 'DWD' && cell.layer !== 'ADS')) return ''
+  if (cell.lastWriteBasis === 'FIRST_DONE') {
+    return cell.layer === 'DWD'
+      ? `DWD 有首次完成记账（ops.layer_progress）：完成时刻 ${fmtMinute(cell.lastUpdatedMs)}；`
+        + '首末列取 silver 留存写入的最早/最近时刻（MERGE 保留没被更新过的旧行，首可能早于完成）；'
+        + '×N 次是 silver 里留存的不同 updated_at 数，只是写入次数的下限'
+      : `ADS 有首次完成记账（ops.layer_progress）：首 = 首次完成，近 = 最近一次覆盖写；`
+        + '×N 是可观测到的写入时刻数（首次完成与最近覆盖写不同为 2、相同为 1），'
+        + 'gold 是 INSERT OVERWRITE，中间次数已被覆盖抹掉，N 只是下限'
+  }
+  if (cell.lastWriteBasis === 'EARLIEST_WRITE') {
+    return `${cell.layer} 无首次完成记账：首由 silver 留存旧行的 min(updated_at) 推断（MERGE 只更新有变化的行），弱于记账；`
+      + `×N 次是 silver 里留存的不同 updated_at 数，只是写入次数的下限`
+  }
+  if (cell.lastWriteBasis === 'LAST_WRITE') {
+    return `${cell.layer} 无首次完成记账：ADS 是 INSERT OVERWRITE 覆盖写，只剩 max(updated_at)，按 1 次算`
+  }
+  return ''
 }
 
 /**
@@ -652,9 +677,11 @@ function cellTimeNote(cell) {
     if (lagDays === 0) return '业务日当天到达'
     return `早于业务日 ${Math.abs(lagDays)}d`
   }
-  // 「相对到达」要跟时间列第一行展示的那个时刻一致（也就是 basis 对应的时刻），
-  // 不能拿最近写入来算：DWD 12-14 显示最早留存写入 10:38，却写「首次到达后 1d 0h」会自相矛盾
-  const ms = cell.layer === 'ODS' ? cell.lastIngestMs : (cell.lastUpdatedMs ?? cell.lastTimeMs)
+  // 「相对到达」要跟时间列「首」展示的那个时刻一致（没有首时用口径对应的时刻），
+  // 不能拿最近写入来算：DWD 12-14 显示首 10:38，却写「首次到达后 1d 0h」会自相矛盾
+  const ms = cell.layer === 'ODS'
+    ? cell.lastIngestMs
+    : (cell.firstTimeMs ?? cell.lastUpdatedMs ?? cell.lastTimeMs)
   if (arrivedMs == null || ms == null) return ''
   const diff = Number(ms) - Number(arrivedMs)
   if (diff >= 0) return `首次到达后 ${fmtLag(diff)}`
@@ -1824,7 +1851,7 @@ watch(
           </el-table-column>
           <el-table-column label="时间（次数 · 首末 · 相对到达）" width="212">
             <template #default="{ row }">
-              <div class="mono">{{ cellTime(row) }}</div>
+              <div class="mono" :title="cellTimeTitle(row)">{{ cellTime(row) }}</div>
               <div class="faint note mono">{{ cellTimeRange(row) }}</div>
               <div class="faint note">{{ cellTimeNote(row) }}</div>
             </template>
@@ -1834,11 +1861,14 @@ watch(
         <div class="faint note time-legend">
           同一天的数据可能被投递多次、也被处理多次，所以这一列先给「几次」再给「首末」：
           LANDING 的 ×N 是看到过 N 批不同文件（同一批被扫多次只算一次），ODS 的 ×N 是 bronze 里 N 个 run；
-          DWD/ADS 数不出处理次数，只能给「首次完成 / 最早留存写入 / 最近写入」这几个口径——
-          有首次完成记账就用首次完成；DWD（silver）用 MERGE，没被碰过的旧行保留首次写入的
-          updated_at，没有记账且首末不同可用旧行推断「最早留存写入」（弱于记账，标为推断）；
-          ADS（gold）是 INSERT OVERWRITE 全量覆盖，没有记账就只能看「最近写入」（含后来重算）。
-          最后一行是相对「首次到达」的位置，基准与第一行展示的时刻一致——
+          DWD 的 ×N 是 silver 里留存的不同 updated_at 个数（MERGE 只更新有变化的行，没被碰过的旧行保留
+          当时写入的 updated_at；完全没改动任何行的 run 不留痕，所以这是写入次数的下限）；
+          ADS（gold）是 INSERT OVERWRITE 全量覆盖，表里只剩最近一次写入时刻，但能对照首次完成记账与最近覆盖写：
+          两者时刻不同就是 ×2 次、相同或没记账就是 1 次（中间次数已被覆盖抹掉，只能是下限）。
+          「首」是这一层这天最早留下的写入时刻：有首次完成记账时 DWD 仍取 silver 留存旧行的
+          min(updated_at)（可能早于首次完成，说明更早一轮就写过），ADS 没有旧行可取、用首次完成；
+          DWD 无记账时也由 min(updated_at) 推断（弱于记账，鼠标悬停第一行有说明）；
+          ADS 无记账时只能给最近写入。最后一行是相对「首次到达」的位置，基准是「首」展示的时刻——
           「早于首次到达」说明这层的这一天来自更早一轮处理，不是本次投递的结果；同一天重投过时
           基准仍是第一次到达，不会因为最近一次重投把等待时间抹掉。
         </div>

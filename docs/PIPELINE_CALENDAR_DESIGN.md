@@ -388,7 +388,7 @@ gold 由 `status <> 'CANCELLED'` 排除，差额落在恒等式 1 里，不进 `
 | `basis` | 页面写 | 能承诺什么 |
 |---|---|---|
 | `FIRST_DONE` | 完成时间 | 这天几点跑完、端到端用了多久（真实延迟） |
-| `EARLIEST_WRITE` | 最早留存写入 | 仅 DWD（silver）：无记账时由留存旧行的 `min(updated_at)` 推断的首次写入；弱于记账，页面标「推断」；ADS 是覆盖写，推断不出 |
+| `EARLIEST_WRITE` | 最早留存写入 | 仅 DWD（silver）：无记账时由 `min(updated_at)` 推断的最早写入（`min == max` 也取它，可能只写过一次）；弱于记账，页面标「推断」；ADS 是覆盖写，推断不出 |
 | `LAST_WRITE` | 最近写入 | 最后一次有人写它是几点（含后来重算的时间） |
 | `null` | — | 这一天什么都读不到，不编时刻 |
 
@@ -792,7 +792,7 @@ V9b 回填了历史 `source_dt`、手工补过数——任何一条发生在汇�
   `arrivedMs` 聚成「到达批次」——同一批被扫 N 次只算一批，扫描次数退成一列（§7.2）；
 - `layerWrites[]`：DWD/ADS 的写入痕迹（`layer/basis/atMs/runId`），每层至多两条——首次完成（带 `runId`；
   DWD 无记账时可退回 `EARLIEST_WRITE` 推断，`runId=null`）与 `LAST_WRITE`。`silver` 走 MERGE，未被碰过的旧行
-  保留当时 `updated_at`，所以 `min < max` 时能推断最早留存写入；`gold` 走 INSERT OVERWRITE 全量刷新，
+  保留当时 `updated_at`，所以 `min(updated_at)` 即最早留存写入（`min == max` 时也可能只写过一次）；`gold` 走 INSERT OVERWRITE 全量刷新，
   只能看最近一次。任一层都列不出中间每一次处理，接口不拿作业运行记录冒充；
 - `nextAction`：一句话 + 可复制的命令文本（如 `bin/dev-batch.sh --job ingest --backfill --logical-date 2026-12-01`）。
   只给文本，**不在页面触发作业**。触发是 `BATCH` 角色 + 队列/租约的既有路径，页面再走一遍等于
@@ -1022,9 +1022,9 @@ FROM %s WHERE logical_date BETWEEN ? AND ? ORDER BY checked_ms;
 `updated_at` 反推不出来。有了记账之后：
 
 - 有记账的日子 → 列头「完成时间」，值来自 `completion.doneMs`，`basis = FIRST_DONE`；
-- 启用记账之前处理完的日子：DWD 若 `min(updated_at) < max(updated_at)`（旧行保留着首次写入时刻），
-  用 `min(updated_at)` 作最早留存写入、`basis = EARLIEST_WRITE` 并在悬停里注明是推断；ADS 只能给
-  `max(updated_at)`，`basis = LAST_WRITE`，同一列渲染成灰字写「最近写入」。
+- 启用记账之前处理完的日子：DWD 只要 silver 有行就用 `min(updated_at)` 作最早留存写入、
+  `basis = EARLIEST_WRITE` 并在悬停里注明是推断（`min == max` 时也取它，可能只写过一次，不再落回
+  「最近写入」）；ADS 只能给 `max(updated_at)`，`basis = LAST_WRITE`，同一列渲染成灰字写「最近写入」。
 
 两句话看着只差一个词，但它们对下游是两个不同的承诺：前者能算真实端到端延迟，后者只能说明
 "最后一次有人写它是几点"。把两者渲染成同一列同一句话，就是那张「整列都是 12-14 10:38」的看板
@@ -1043,7 +1043,7 @@ FROM %s WHERE logical_date BETWEEN ? AND ? ORDER BY checked_ms;
 
 | 行 | 内容 | 来源 |
 |---|---|---|
-| 1 | `到达 ×N 次` / `入湖 ×N 批` / `首次完成` / `最早留存写入` / `最近写入` | `cells[].rounds` + `lastWriteBasis` |
+| 1 | `到达 ×N 批` / `入湖 ×N 批` / `写入 ×N 次`（只写过一次 / 数不出次数时只写 `写入`） | `cells[].rounds` |
 | 2 | `首 12-09 13:57 · 近 12-11 11:03`（只到过一次/写过一次时只给一个时刻） | `firstTimeMs` / `lastTimeMs` |
 | 3 | `首次到达后 36m` / `早于首次到达 2d 23h（更早一轮处理）` / `D+6 才到` | 相对 `landing.firstTimeMs`（没有时退回 `arrivedMs`） |
 
@@ -1051,11 +1051,18 @@ FROM %s WHERE logical_date BETWEEN ? AND ? ORDER BY checked_ms;
   同一批文件被扫多次 `arrived_ms` 不变、真重投（文件 mtime 变了）才 +1。它数的是「看到过几批不同文件」，
   不是扫描次数。
 - **ODS 的 N** 是入湖账的 `batch_cnt`（`count(DISTINCT run_id)`）。
-- **DWD/ADS 数不出次数**：`rounds` 给 `null`，绝不拿 1 冒充。它们只给 `firstTimeMs`（首次完成记账；
-  DWD 无记账时为最早留存写入推断）与 `lastTimeMs`（`max(updated_at)`，含后来重算）。
+- **DWD 的 N** 是 silver 里 `count(DISTINCT updated_at)`：MERGE 只更新有变化的行，每次有改动的 run
+  会留下一类 `updated_at`（没被碰过的旧行保留当时的时刻）；完全没改动任何行的 run 不留痕，
+  所以它是「留存写入次数」的下限。
+- **ADS 的 N** 是能观测到的写入时刻数：gold 是 INSERT OVERWRITE 全量刷新，表里只剩最后一次写入时刻，
+  但可对照 `ops.layer_progress` 的首次完成记账——两者时刻不同为 2（如 12-14 首次完成 13:28、最近覆盖写
+  12-15 11:30），相同或没有记账为 1。中间次数已被覆盖抹掉，所以同样只是下限。
+- 口径不占第一行，放 tooltip 与图例：DWD/ADS 的 `lastWriteBasis`（`FIRST_DONE` / `EARLIEST_WRITE` /
+  `LAST_WRITE`）说明「首」是从哪来的——有记账用首次完成；DWD 无记账时 `min(updated_at)` 作最早写入
+  （标 `EARLIEST_WRITE`，弱于记账）；ADS 无记账时只能给 `LAST_WRITE`。
 - `cells[].lastWriteBasis` 让 DWD 与 ADS **各自**带口径（`FIRST_DONE` / `EARLIEST_WRITE` / `LAST_WRITE`），
   前端不再靠 `completion.layer` 猜另一层是哪种来源；`cells[].lastUpdatedMs` 仍是「口径对应的时刻」——
-  有记账就是首次完成时刻，DWD 无记账且 `min < max` 就是最早留存写入，否则才是 `max(updated_at)`；
+  有记账就是首次完成时刻，DWD 无记账时取 `min(updated_at)`（即使 `min == max`）作最早留存写入，ADS 无记账时取 `max(updated_at)`；
   `firstTimeMs` / `lastTimeMs` 把两者拆开给。
 
 「可展开看分区级明细」→ 单源单分区下展开的是**该日 run + DQ 明细 + 三张层明细子表**，
@@ -1453,8 +1460,8 @@ P1 第一条依赖本设计的口径：水位线本身就是"上游最新一天"
 | 15 | ODS 格的取数前提 | **入湖账与对账分开判**：入湖账读不到才整格 unknown；只有对账读不到时照给 `ingestRows`/`batches`，业务日口径置 null、状态降 `UNKNOWN`（§4.2） | 两条查询都成功才给数：一次对账失败就让「文件/批次」列整列变横线，而这两组数本来就来自两条查询 |
 | 16 | 历史日的首次完成 | **不补**：启用记账前处理完的日子走 `EARLIEST_WRITE`（仅 DWD 有旧行可推断）或 `LAST_WRITE`（灰字标注） | 回填一轮：回填写下的只是「今天」，会让 12-01 那行显示「首次完成 12-14」，比留空更假；而且这些天的首条记录早被全表重算覆盖，Iceberg 快照也已过期，反推不出来 |
 | 17 | 没有对账口径时的显示 | **`DayView.reconcile` 给 `null`**：查询失败或该日无事件归属时页面说「没有对账数据」，结论句同步分叉；缺层时两个恒等式显示 `—`（§4.4） | 给全 0 对象：`0` 残差读起来像「已经对平」；且抽屉说「没有对账数据」而结论说「对账无残差」，同一天两句话自相矛盾 |
-| 18 | 抽屉时间列怎么写 | **每格两行「口径 + 相对到达」，`cells[].lastWriteBasis` 逐层给口径**（§7.2） | 只写裸时刻：四层混着到达 / 入湖 / 落库，横向读必然得出「DWD 早于到达」的倒挂结论，读者只能怀疑程序算错了 |
-| 19 | 时间列怎么表达「投了多次、处理多次」 | **每格三行：次数 · 首末 · 相对到达**（§7.2）。LANDING 按 `arrived_ms` 去重计数、ODS 按 `run_id` 计数；DWD/ADS 数不出次数，`rounds` 给 `null` | 只写一个时刻（无论取首次还是最近）：12-04 的 bronze 入了 4 批、最早与最晚差三天多，一列一个时刻会把它读成「只来过一次」。给 DWD/ADS 编一个「1 次」：覆盖写只留最后一次痕迹，那个 1 是假的 |
+| 18 | 抽屉时间列怎么写 | **每格三行「次数 · 首末 · 相对到达」，口径（`cells[].lastWriteBasis`）放 tooltip 与图例，不占第一行**（§7.2） | 只写裸时刻：四层混着到达 / 入湖 / 落库，横向读必然得出「DWD 早于到达」的倒挂结论，读者只能怀疑程序算错了；第一行写「首次完成 / 最早留存写入 / 最近写入」这类口径词：同列 LANDING/ODS 第一行都是次数，DWD/ADS 变成口径名就没法横向读了 |
+| 19 | 时间列怎么表达「投了多次、处理多次」 | **每格三行：次数 · 首末 · 相对到达**（§7.2）。LANDING 按 `arrived_ms` 去重计数、ODS 按 `run_id` 计数；DWD 用 silver 的 `count(DISTINCT updated_at)`（留存写入次数，下限）；ADS 用首次完成与最近覆盖写两个时刻是否不同数出 1/2 次（下限） | 只写一个时刻（无论取首次还是最近）：12-04 的 bronze 入了 4 批、最早与最晚差三天多，一列一个时刻会把它读成「只来过一次」。给 ADS 把所有写入精确数次：覆盖写只留最后一次痕迹，中间次数不可知，只能按可见时刻给下限 |
 | 20 | 明细子表给到什么粒度 | **到达批次按 `arrived_ms` 聚成「一批一行」（时刻是文件 mtime，扫描次数只占一列）、入湖记录给全部 run；写入记录给首次完成 / 最早留存写入 / 最近写入至多两条，并写明为什么**（§7.2） | 铺扫描行：同一批文件被扫 5 次就有 5 行，读者会把它数成 5 批到达；`run_id` 是扫描批次，摆在「到达」表里只会引导人去追一个和投递无关的作业。用 `ops.batch_runs` 的 transform 运行凑「处理次数」同样错：`command` 不带窗口，一次运行覆盖多天。给 DWD/ADS 造 N 条假事件比只有两条更误导 |
 
 决定 11 的边界要记清：演进**只影响此后写入的文件**，历史文件的旧 spec 不会被读侧惩罚（Iceberg 按

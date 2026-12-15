@@ -77,8 +77,10 @@ class PipelineCalendarServiceTest {
         assertEquals(1170L, ods.distinctOrders());
         CellView dwd = day.cells().get(2);
         assertEquals(1170L, dwd.rows());
+        assertEquals(1, dwd.rounds(), "silver 里只有一种 updated_at → 写入次数 1");
         CellView ads = day.cells().get(3);
         assertEquals(1162L, ads.orderCnt());
+        assertEquals(1, ads.rounds(), "ADS 无记账时只有 max(updated_at) 一个时刻 → 1 次");
         assertEquals(new BigDecimal("128000.00"), ads.gmv());
 
         assertEquals(1170L, day.reconcile().expected());
@@ -671,11 +673,12 @@ class PipelineCalendarServiceTest {
         assertFalse(view.landingScans().get(2).repeat(), "arrived_ms 变了才是真重投");
         assertEquals("scan-3", view.landingScans().get(2).runId());
 
-        // 写入记录：这一天没有首次完成记账，DWD / ADS 各只有 max(updated_at) 一条，且不能编一个 run
+        // 写入记录：这一天没有首次完成记账，DWD 由 silver 的 min(updated_at) 给最早留存写入，
+        // ADS 只能给 max(updated_at)；两者都不能编一个 run
         assertEquals(2, view.layerWrites().size());
         PipelineDayView.PipelineLayerWriteView dwdWrite = view.layerWrites().getFirst();
         assertEquals("DWD", dwdWrite.layer());
-        assertEquals("LAST_WRITE", dwdWrite.basis());
+        assertEquals("EARLIEST_WRITE", dwdWrite.basis());
         assertNull(dwdWrite.runId(), "覆盖写不记 run，不能拿最近写入编一个");
         assertEquals(arrivedMs(DATE) + 4 * 60 * 60 * 1000L, dwdWrite.atMs());
         assertEquals("ADS", view.layerWrites().get(1).layer());
@@ -692,7 +695,7 @@ class PipelineCalendarServiceTest {
         long lastWriteMs = arrivedMs(DATE) + 4 * 60 * 60 * 1000L;
         long earliestMs = lastWriteMs - 3 * 60 * 60 * 1000L;
         queryFake.respond(4, result(List.of(Arrays.asList(DAY, "1170", "8", "128000.00",
-                String.valueOf(lastWriteMs), String.valueOf(earliestMs)))));
+                String.valueOf(lastWriteMs), String.valueOf(earliestMs), "2"))));
 
         DayView day = service(queryFake, new LakeProperties(), NOW, 0, 0)
                 .calendar(DATE, DATE, "orders", null).days().getFirst();
@@ -702,6 +705,7 @@ class PipelineCalendarServiceTest {
         assertEquals(earliestMs, dwd.lastUpdatedMs());
         assertEquals(earliestMs, dwd.firstTimeMs());
         assertEquals(lastWriteMs, dwd.lastTimeMs());
+        assertEquals(2, dwd.rounds(), "silver 留存两种 updated_at → 写入次数 2");
         // 延迟按最早留存写入算，不能再把等待时间算成一整天
         long firstArrivalMs = arrivedMs(DATE) - 3L * 24 * 60 * 60 * 1000;
         assertEquals(earliestMs - firstArrivalMs, day.latency().arriveToDwdMs());
@@ -710,8 +714,47 @@ class PipelineCalendarServiceTest {
     }
 
     @Test
-    void dwdSingleWriteOnlyStaysLastWriteBecauseMinEqualsMax() {
-        // min == max 说明只有一种 updated_at，推断不出「首次」，不能把唯一时刻标成最早写入
+    void dwdKeepsEarliestRetainedWriteWhenProgressExists() {
+        // 12-15 现场：silver 里 12-15 的行 12-14 就写过（旧行保留当时 updated_at），
+        // 12-15 修复后首次完成记账 11:15。首末列与写入次数（distinct updated_at=2）要一致：
+        // 首 = 留存最早写入（早于首次完成），近 = 最近写入；写入记录里首次完成只有一条，不重复记 LAST_WRITE。
+        FakeQueries queryFake = completeDayQueries();
+        long earliestMs = arrivedMs(DATE) - 24 * 60 * 60 * 1000L;
+        long doneMs = arrivedMs(DATE) + 20 * 60 * 1000L;
+        queryFake.respond(4, result(List.of(Arrays.asList(DAY, "1170", "8", "128000.00",
+                String.valueOf(doneMs), String.valueOf(earliestMs), "2"))));
+        queryFake.respond(8, result(List.of(Arrays.asList(DAY, "DWD", String.valueOf(doneMs), "run-dwd-first"))));
+        queryFake.respond(13, result(List.of(Arrays.asList(DAY, "DWD", String.valueOf(doneMs), "run-dwd-first"))));
+
+        DayView day = service(queryFake, new LakeProperties(), NOW, 0, 0)
+                .calendar(DATE, DATE, "orders", null).days().getFirst();
+
+        CellView dwd = day.cells().get(2);
+        assertEquals("FIRST_DONE", dwd.lastWriteBasis());
+        assertEquals(doneMs, dwd.lastUpdatedMs());
+        assertEquals(earliestMs, dwd.firstTimeMs());
+        assertEquals(doneMs, dwd.lastTimeMs());
+        assertEquals(2, dwd.rounds());
+        assertEquals(doneMs, day.completion().doneMs(), "完成时间仍是首次完成记账，不被旧行拉早");
+
+        FakeQueries dayFake = completeDayQueries();
+        dayFake.respond(4, result(List.of(Arrays.asList(DAY, "1170", "8", "128000.00",
+                String.valueOf(doneMs), String.valueOf(earliestMs), "2"))));
+        dayFake.respond(8, result(List.of(Arrays.asList(DAY, "DWD", String.valueOf(doneMs), "run-dwd-first"))));
+        dayFake.respond(13, result(List.of(Arrays.asList(DAY, "DWD", String.valueOf(doneMs), "run-dwd-first"))));
+        PipelineDayView view = service(dayFake, new LakeProperties(), NOW, 0, 0).day(DATE, "orders");
+        List<PipelineDayView.PipelineLayerWriteView> dwdWrites = view.layerWrites().stream()
+                .filter(write -> "DWD".equals(write.layer()))
+                .toList();
+        assertEquals(1, dwdWrites.size(), "首次完成与最近写入同一时刻，只列一条");
+        assertEquals("FIRST_DONE", dwdWrites.getFirst().basis());
+        assertEquals(doneMs, dwdWrites.getFirst().atMs());
+    }
+
+    @Test
+    void dwdSingleWriteStillReportsEarliestRetainedWrite() {
+        // min == max：这一天只有一种 updated_at，也照实标最早留存写入（可能只写过一次），
+        // 不再落回「最近写入」；ADS 覆盖写仍只能看最近写入
         FakeQueries queryFake = completeDayQueries();
         long onlyMs = arrivedMs(DATE) + 4 * 60 * 60 * 1000L;
         queryFake.respond(4, result(List.of(Arrays.asList(DAY, "1170", "8", "128000.00",
@@ -720,8 +763,9 @@ class PipelineCalendarServiceTest {
         DayView day = service(queryFake, new LakeProperties(), NOW, 0, 0)
                 .calendar(DATE, DATE, "orders", null).days().getFirst();
 
-        assertEquals("LAST_WRITE", day.cells().get(2).lastWriteBasis());
-        assertNull(day.cells().get(2).firstTimeMs());
+        assertEquals("EARLIEST_WRITE", day.cells().get(2).lastWriteBasis());
+        assertEquals(onlyMs, day.cells().get(2).firstTimeMs());
+        assertEquals(onlyMs, day.cells().get(2).lastTimeMs());
     }
 
     @Test
@@ -833,7 +877,7 @@ class PipelineCalendarServiceTest {
         DayView withoutProgress = service(completeDayQueries(), new LakeProperties(), NOW, 0, 0)
                 .calendar(DATE, DATE, "orders", null).days().getFirst();
         assertEquals(arrivedMs(DATE) + 4 * 60 * 60 * 1000L, withoutProgress.cells().get(2).lastUpdatedMs());
-        assertEquals("LAST_WRITE", withoutProgress.cells().get(2).lastWriteBasis());
+        assertEquals("EARLIEST_WRITE", withoutProgress.cells().get(2).lastWriteBasis());
         assertEquals("LAST_WRITE", withoutProgress.cells().get(3).lastWriteBasis());
     }
 
@@ -914,6 +958,8 @@ class PipelineCalendarServiceTest {
         assertEquals("ADS", day.completion().layer());
         assertEquals(PipelineCalendarView.CompletionView.FIRST_DONE, day.completion().basis());
         assertEquals(adsFirstDone, day.completion().doneMs());
+        assertEquals(2, day.cells().get(3).rounds(),
+                "ADS 首次完成 30m 与最近写入 4h15m 不同 → 能看到的写入时刻 2 个");
         // 起点是首次到达（夹具里比最近到达早 3 天），不是最近一次重投的到达时刻
         long firstArrivalOffset = 3L * 24 * 60 * 60 * 1000;
         assertEquals(firstArrivalOffset + 20 * 60 * 1000L, day.latency().arriveToDwdMs());
@@ -947,7 +993,7 @@ class PipelineCalendarServiceTest {
                 "ingest-1"))));
         queryFake.respond(3, result(List.of(Arrays.asList(DAY, "1180", "1170", "1170", "1170", "0", "0"))));
         queryFake.respond(4, result(List.of(Arrays.asList(DAY, "1170", "8", "128000.00",
-                String.valueOf(processedMs)))));
+                String.valueOf(processedMs), String.valueOf(processedMs), "1"))));
         queryFake.respond(5, result(List.of(Arrays.asList(DAY, "42", "1162", "128000.00",
                 String.valueOf(processedMs + 15 * 60 * 1000)))));
         queryFake.respond(6, result(List.of(Arrays.asList(DAY, "run-1", "transform", "FAILED", "3", "RETRYABLE",

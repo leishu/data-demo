@@ -210,7 +210,8 @@ public class PipelineCalendarService {
                    sum(CASE WHEN status = 'CANCELLED' THEN 1 ELSE 0 END) AS cancelled,
                    sum(CASE WHEN status <> 'CANCELLED' THEN amount ELSE CAST(0 AS DECIMAL(12,2)) END) AS silver_gmv,
                    CAST(to_unixtime(max(updated_at)) * 1000 AS BIGINT) AS last_updated_ms,
-                   CAST(to_unixtime(min(updated_at)) * 1000 AS BIGINT) AS first_updated_ms
+                   CAST(to_unixtime(min(updated_at)) * 1000 AS BIGINT) AS first_updated_ms,
+                   count(DISTINCT updated_at) AS write_rounds
             FROM %s
             WHERE dt BETWEEN ? AND ?
             GROUP BY dt
@@ -873,20 +874,27 @@ public class PipelineCalendarService {
                 rows);
         Long lastWriteMs = silverRow == null ? null : nullableLong(silverRow, 4);
         Long earliestWriteMs = silverRow == null ? null : nullableLong(silverRow, 5);
+        // 写入次数：silver 用 MERGE 只更新有变化的行，每次会改动的 run 留下一种 updated_at，
+        // 所以不同 updated_at 的个数是「留存写入次数」的下限（完全没改动任何行的 run 不留痕）。
+        // 数不出时给 null，不编一个 1；ADS 是 INSERT OVERWRITE 覆盖写，数不出（见 adsCell）。
+        Long writeRounds = silverRow == null ? null : nullableLong(silverRow, 6);
         // silver 走 MERGE，只更新有变化的行：没被迟到数据碰过的旧行保留首次写入时的
-        // updated_at，所以 min(updated_at) < max(updated_at) 时能把「最早留存写入」反推出来。
-        // 它弱于记账（首次那批行若全被后续更新覆盖就推不准），所以单独标 EARLIEST_WRITE，
+        // updated_at，所以 min(updated_at) 就是这一天现存最早的一次写入。
+        // 只有一种 updated_at 时 min == max，也照实标最早留存写入（可能只写过一次），
+        // 不再写成「最近写入」——那会让同一天四层里 DWD 的标签跟 ADS 的首次完成对不上。
+        // 它仍弱于记账（更早的行若全被后续更新覆盖就推不准），所以单独标 EARLIEST_WRITE，
         // 不冒充 FIRST_DONE；ADS 是 INSERT OVERWRITE 全量刷新，min == max，用不上这条。
-        boolean inferEarliest = firstDoneMs == null
-                && earliestWriteMs != null && lastWriteMs != null
-                && earliestWriteMs < lastWriteMs;
+        boolean inferEarliest = firstDoneMs == null && earliestWriteMs != null;
         Long shownMs;
         String basis;
         Long firstTimeMs;
         if (firstDoneMs != null) {
             shownMs = firstDoneMs;
             basis = CompletionView.FIRST_DONE;
-            firstTimeMs = firstDoneMs;
+            // 首 = 本层最早留下的写入时刻：silver MERGE 保留未被更新过的旧行，
+            // 所以 min(updated_at) 可能早于首次完成记账（比如 12-15 的行 12-14 就写进来过），
+            // 首末列与写入次数（distinct updated_at）必须用同一套留存痕迹，不能一个说 2 次一个只给一个时刻。
+            firstTimeMs = earliestWriteMs != null ? Math.min(firstDoneMs, earliestWriteMs) : firstDoneMs;
         } else if (inferEarliest) {
             shownMs = earliestWriteMs;
             basis = CompletionView.EARLIEST_WRITE;
@@ -908,7 +916,7 @@ public class PipelineCalendarService {
                 basis,
                 firstTimeMs,
                 lastWriteMs,
-                null);
+                writeRounds == null ? null : writeRounds.intValue());
     }
 
     private static CellView adsCell(
@@ -941,6 +949,12 @@ public class PipelineCalendarService {
                 : (lastWriteMs == null ? null : CompletionView.LAST_WRITE);
         BigDecimal gmv = goldRow == null ? BigDecimal.ZERO : decimalValue(goldRow);
         long orderCnt = goldRow == null ? 0 : longValue(goldRow, 2);
+        // ADS 是 INSERT OVERWRITE 覆盖写，表里只剩最近一次的 updated_at，中间历史没有；
+        // 能看到的写入时刻只有「首次完成记账」与「最近写入」两个：不同就是 2 次，相同或没记账就是 1 次。
+        // 这是可观测次数的下限，不能说成精确处理次数，但至少与首末列/其它层的 ×N 对齐。
+        Integer adsRounds = lastWriteMs == null
+                ? null
+                : (firstDoneMs != null && !firstDoneMs.equals(lastWriteMs) ? 2 : 1);
         return new CellView(
                 PipelineLayer.ADS,
                 status,
@@ -954,7 +968,7 @@ public class PipelineCalendarService {
                 basis,
                 firstDoneMs,
                 lastWriteMs,
-                null);
+                adsRounds);
     }
 
     /**
@@ -1420,12 +1434,19 @@ public class PipelineCalendarService {
                 String basis = cell.lastWriteBasis() == null
                         ? CompletionView.FIRST_DONE
                         : cell.lastWriteBasis();
-                String runId = CompletionView.FIRST_DONE.equals(basis)
-                        ? firstRunIds.get(cell.layer().name())
-                        : null;
-                writes.add(new PipelineLayerWriteView(cell.layer().name(), basis, first, runId));
-            }
-            if (last != null && (first == null || !last.equals(first))) {
+                String runId = null;
+                if (CompletionView.FIRST_DONE.equals(basis)) {
+                    runId = firstRunIds.get(cell.layer().name());
+                }
+                // atMs 用口径对应的时刻（首次完成 / 最早留存写入）：firstTimeMs 是留存痕迹的最早时刻，
+                // 有首次完成记账时可能更早（旧行）；last 与口径时刻相同就不再重复记一条。
+                Long atMs = cell.lastUpdatedMs() == null ? first : cell.lastUpdatedMs();
+                writes.add(new PipelineLayerWriteView(cell.layer().name(), basis, atMs, runId));
+                if (last != null && !last.equals(atMs)) {
+                    writes.add(new PipelineLayerWriteView(
+                            cell.layer().name(), CompletionView.LAST_WRITE, last, null));
+                }
+            } else if (last != null) {
                 writes.add(new PipelineLayerWriteView(
                         cell.layer().name(), CompletionView.LAST_WRITE, last, null));
             }

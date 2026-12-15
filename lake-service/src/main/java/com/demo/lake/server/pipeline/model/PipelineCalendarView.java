@@ -202,9 +202,10 @@ public record PipelineCalendarView(
             /** 本层「最近一次」的时刻：到达 / 入湖 / 写入，含重投与重算。 */
             Long lastTimeMs,
             /**
-             * 可数的次数：LANDING = 看到过几批不同文件（按 arrived_ms 去重）、ODS = 入了几批。
-             * DWD/ADS 无法精确数次（silver 旧行能保留不同写入时刻，但不保证每次都在），
-             * 给 null 而不是编一个 1。
+             * 可数的次数：LANDING = 看到过几批不同文件（按 arrived_ms 去重）、ODS = 入了几批、
+             * DWD = silver 里留存的不同 updated_at 个数（MERGE 只更新变化行，是写入次数的下限）、
+             * ADS = gold 能看到的写入时刻个数（首次完成记账与最近覆盖写不同为 2，相同/无记账为 1；
+             * 中间次数被 INSERT OVERWRITE 抹掉，所以也只是下限）。
              */
             Integer rounds) {
 
