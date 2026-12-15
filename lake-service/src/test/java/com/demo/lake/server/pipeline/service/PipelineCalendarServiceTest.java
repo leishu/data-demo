@@ -822,7 +822,8 @@ class PipelineCalendarServiceTest {
     void dwdKeepsEarliestRetainedWriteWhenProgressExists() {
         // 12-15 现场：silver 里 12-15 的行 12-14 就写过（旧行保留当时 updated_at），
         // 12-15 修复后首次完成记账 11:15。首末列与写入次数（distinct updated_at=2）要一致：
-        // 首 = 留存最早写入（早于首次完成），近 = 最近写入；写入记录里首次完成只有一条，不重复记 LAST_WRITE。
+        // 首 = 留存最早写入（早于首次完成），近 = 最近写入。写入记录必须能解释这个 ×2：
+        // 一条「最早留存写入」+ 一条「首次完成」，不能只给一条却写着写入 2 次。
         FakeQueries queryFake = completeDayQueries();
         long earliestMs = arrivedMs(DATE) - 24 * 60 * 60 * 1000L;
         long doneMs = arrivedMs(DATE) + 20 * 60 * 1000L;
@@ -851,9 +852,12 @@ class PipelineCalendarServiceTest {
         List<PipelineDayView.PipelineLayerWriteView> dwdWrites = view.layerWrites().stream()
                 .filter(write -> "DWD".equals(write.layer()))
                 .toList();
-        assertEquals(1, dwdWrites.size(), "首次完成与最近写入同一时刻，只列一条");
-        assertEquals("FIRST_DONE", dwdWrites.getFirst().basis());
-        assertEquals(doneMs, dwdWrites.getFirst().atMs());
+        assertEquals(2, dwdWrites.size(), "写入 ×2 次就要能列出两条：最早留存写入 + 首次完成");
+        assertEquals("EARLIEST_WRITE", dwdWrites.get(0).basis());
+        assertEquals(earliestMs, dwdWrites.get(0).atMs());
+        assertEquals("FIRST_DONE", dwdWrites.get(1).basis());
+        assertEquals(doneMs, dwdWrites.get(1).atMs());
+        assertEquals("run-dwd-first", dwdWrites.get(1).runId(), "首次完成要带得出它的 run_id");
     }
 
     @Test

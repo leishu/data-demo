@@ -1543,27 +1543,30 @@ public class PipelineCalendarService {
             if (cell.layer() != PipelineLayer.DWD && cell.layer() != PipelineLayer.ADS) {
                 continue;
             }
+            String layer = cell.layer().name();
+            String basis = cell.lastWriteBasis();
+            Long basisMs = cell.lastUpdatedMs();
             Long first = cell.firstTimeMs();
             Long last = cell.lastTimeMs();
-            if (first != null) {
-                String basis = cell.lastWriteBasis() == null
-                        ? CompletionView.FIRST_DONE
-                        : cell.lastWriteBasis();
-                String runId = null;
-                if (CompletionView.FIRST_DONE.equals(basis)) {
-                    runId = firstRunIds.get(cell.layer().name());
-                }
-                // atMs 用口径对应的时刻（首次完成 / 最早留存写入）：firstTimeMs 是留存痕迹的最早时刻，
-                // 有首次完成记账时可能更早（旧行）；last 与口径时刻相同就不再重复记一条。
-                Long atMs = cell.lastUpdatedMs() == null ? first : cell.lastUpdatedMs();
-                writes.add(new PipelineLayerWriteView(cell.layer().name(), basis, atMs, runId));
-                if (last != null && !last.equals(atMs)) {
-                    writes.add(new PipelineLayerWriteView(
-                            cell.layer().name(), CompletionView.LAST_WRITE, last, null));
-                }
-            } else if (last != null) {
+            // 一张子表必须能解释格上的「写入 ×N 次」与「首末」：格上给几个时刻，这里就列几条
+            // （同刻去重）——1) 留存痕迹的最早一条、2) 口径对应的时刻、3) 最近一次。
+            // 早先只用 lastUpdatedMs + lastTimeMs 两条，于是「首 12-14 / 最近 12-15」而
+            // layerWrites 只有一条，读者会以为页面算错了（§7.2）。
+            java.util.Set<Long> seen = new java.util.HashSet<>();
+            if (first != null && !first.equals(basisMs) && seen.add(first)) {
+                // 比首次完成更早的旧行痕迹：DWD 的 MERGE 会保留没被更新过的行，只可能是「最早留存写入」
+                writes.add(new PipelineLayerWriteView(layer, CompletionView.EARLIEST_WRITE, first, null));
+            }
+            if (basisMs != null && seen.add(basisMs)) {
+                String rowBasis = basis == null ? CompletionView.FIRST_DONE : basis;
                 writes.add(new PipelineLayerWriteView(
-                        cell.layer().name(), CompletionView.LAST_WRITE, last, null));
+                        layer,
+                        rowBasis,
+                        basisMs,
+                        CompletionView.FIRST_DONE.equals(rowBasis) ? firstRunIds.get(layer) : null));
+            }
+            if (last != null && seen.add(last)) {
+                writes.add(new PipelineLayerWriteView(layer, CompletionView.LAST_WRITE, last, null));
             }
         }
         writes.sort(java.util.Comparator

@@ -1,59 +1,97 @@
 package com.demo.lake.server.pipeline.model;
 
-import java.time.LocalDate;
-import java.util.List;
-
 import com.demo.lake.server.pipeline.model.PipelineCalendarView.CellView;
 import com.demo.lake.server.pipeline.model.PipelineCalendarView.CompletionView;
 import com.demo.lake.server.pipeline.model.PipelineCalendarView.LatencyView;
+import io.swagger.v3.oas.annotations.media.Schema;
+
+import java.time.LocalDate;
+import java.util.List;
 
 /** GET /api/pipeline/days/{date} 的单日详情；只给文本，不触发作业。 */
+@Schema(name = "PipelineDayView",
+        description = "单日抽屉：四层完整字段 + 运行/DQ/入湖批次/库存扫描/写入痕迹 + 一条可复制的后续命令（只读，每次现查不进缓存）")
 public record PipelineDayView(
+        @Schema(description = "业务日 dt（UTC 日标签）")
         LocalDate date,
+        @Schema(description = "逻辑源名，如 orders")
         String source,
+        @Schema(description = "四层完整字段，顺序 LANDING→ODS→DWD→ADS；与日历同一天同一口径"
+                + "（对账事件窗口往后看穿 7 天，避免把搬日算成漏处理）")
         List<CellView> cells,
+        @Schema(description = "端到端耗时：首次到达 → 首次完成；口径见 completion.basis")
         LatencyView latency,
+        @Schema(description = "该 logical_date 的运行明细；durationMs 只在这里出现，不能按它算某层耗时")
         List<PipelineRunView> runs,
+        @Schema(description = "该日的质量检查明细：每个检查项只留最近一次观测，所以条数等于日历的 dq.checks")
         List<PipelineDqCheckView> dq,
+        @Schema(description = "按 run_id 分组的入湖明细（一个 run 一批）；行数之和等于 ODS 入湖行数")
         List<PipelineBronzeBatchView> bronzeBatches,
-        /* bronze 中 `source_dt IS NULL` 的迁移前历史行数：不并进任何一天，抽屉单独列出；读不到入湖账时为 null */
+        @Schema(description = "bronze 中 source_dt IS NULL 的迁移前历史行数：不并进任何一天，也不计入上面的入湖量；"
+                + "入湖账读不到时为 null（不是 0）")
         Long unattributedBronzeRows,
+        @Schema(description = "一句话结论 + 可复制的命令文本；只给文本，页面不触发作业。有层 UNKNOWN 时不给回填命令")
         String nextAction,
+        @Schema(description = "完成时刻及口径（FIRST_DONE / EARLIEST_WRITE / LAST_WRITE）")
         CompletionView completion,
-        /* LANDING 的库存扫描原始行（一次扫描一行）；页面按 `arrivedMs` 聚成到达批次，`runId` 属扫描作业 */
+        @Schema(description = "该日的全部库存扫描行（append-only，一次扫描一行）；页面按 arrivedMs 聚成到达批次")
         List<PipelineLandingScanView> landingScans,
-        /* DWD/ADS 的写入痕迹：首次完成（或 DWD 最早留存写入）+ 最近写入 */
+        @Schema(description = "DWD/ADS 的写入痕迹：最早留存写入 / 首次完成 / 最近写入（按实际存在的时刻去重，每层至多三条）；"
+                + "格上的「写入 ×N 次」与「首末」必须能在这张表里逐条对上")
         List<PipelineLayerWriteView> layerWrites) {
 
     /** 单日运行明细；durationMs 只在这里出现，不能按 logical_date 冒充某层完成耗时。 */
+    @Schema(description = "一条运行记录；logical_date 是运行日，不是被写的那一天")
     public record PipelineRunView(
+            @Schema(description = "运行 ID，可与 ops.batch_runs / 日志对齐")
             String runId,
+            @Schema(description = "作业名，如 ingest / transform / quality")
             String job,
+            @Schema(description = "终态 SUCCEEDED / FAILED / SKIPPED …（ops.batch_runs 只落终态）")
             String status,
+            @Schema(description = "进程退出码；用于区分 RETRYABLE（3）等分级")
             Integer exitCode,
+            @Schema(description = "失败分级（RETRYABLE / FATAL …）；成功时为 null")
             String failureClass,
+            @Schema(description = "作业耗时（毫秒）；一次运行可能覆盖多天，不能拿来当某一天的耗时")
             Long durationMs,
+            @Schema(description = "开始时刻（epoch 毫秒）")
             Long startedMs,
+            @Schema(description = "结束时刻（epoch 毫秒）")
             Long finishedMs,
+            @Schema(description = "失败摘要或关键输出")
             String message) {
     }
 
     /** 单日 DQ 明细；observed / threshold 为越大越差的实测与阈值。 */
+    @Schema(description = "一条质量检查（每项只保留最近一次观测）")
     public record PipelineDqCheckView(
+            @Schema(description = "检查项名，如 silver_unique")
             String check,
+            @Schema(description = "ERROR / WARN")
             String severity,
+            @Schema(description = "实测值，越大越差；读不到时为 null")
             Double observed,
+            @Schema(description = "允许上限")
             Double threshold,
+            @Schema(description = "observed <= threshold；任一侧为 null 时为 false（不把「没读到」当通过）")
             boolean passed,
+            @Schema(description = "失败证据：重复订单号 / 异常行示例")
             String detail,
+            @Schema(description = "产生这条检查的运行 ID（日常 quality 的运行记录挂在运行日，可能不在上面的 runs[] 里）")
             String runId) {
     }
 
     /** bronze 按 run_id 分组的入湖明细；不提供文件级清单。 */
+    @Schema(description = "一次 ingest 的入湖量：bronze 是纯追加，重投不覆盖，所以这是完整记录")
     public record PipelineBronzeBatchView(
+            @Schema(description = "写入这批的 ingest run_id")
             String runId,
+            @Schema(description = "这批写入的行数")
             long rows,
+            @Schema(description = "这批最早的行时刻（ISO-8601）")
             String firstIngest,
+            @Schema(description = "这批最晚的行时刻；同一 run 内必然与 firstIngest 相同（CURRENT_TIMESTAMP 在一条 SQL 内是常量）")
             String lastIngest) {
     }
 
@@ -63,14 +101,23 @@ public record PipelineDayView(
      * @param repeat 与前面某行是同一批文件（{@code arrived_ms} 相同），只是又扫了一遍；
      *               真重投是 {@code repeat=false} 且 {@code arrivedMs} 变了
      */
+    @Schema(description = "一次库存扫描（一次扫描一行）：到达事实的原始证据，页面按 arrivedMs 聚成批次")
     public record PipelineLandingScanView(
+            @Schema(description = "扫描时刻（epoch 毫秒）；抽屉按它排序")
             Long checkedMs,
+            @Schema(description = "这次扫描看到的到达时刻（_SUCCESS 的 mtime，缺失时取最新 parquet 的 mtime）")
             Long arrivedMs,
+            @Schema(description = "这次扫描看到的 parquet 文件数（递归）；读失败时为 0")
             Long files,
+            @Schema(description = "字节数之和（到达量）；读失败时为 null，不冒充「上游无数据」")
             Long bytes,
+            @Schema(description = "这次扫描是否就绪；读失败时为 false")
             Boolean ready,
+            @Schema(description = "未就绪原因：落地分区不存在 / 文件数不足 / 读取落地区失败")
             String reason,
+            @Schema(description = "写这一行的 readiness-scan 批次（是扫描作业，不是投递方）")
             String runId,
+            @Schema(description = "与前面某行同一批文件（arrivedMs 相同）只是又扫了一遍；真重投为 false")
             boolean repeat) {
     }
 
@@ -80,10 +127,15 @@ public record PipelineDayView(
      * @param basis {@code FIRST_DONE}（有记账）/ {@code EARLIEST_WRITE}（DWD 无记账时
      *              silver 旧行的 {@code min(updated_at)} 推断）/ {@code LAST_WRITE}（{@code max(updated_at)}）
      */
+    @Schema(description = "一层的一次可见写入；中间次数被 MERGE/INSERT OVERWRITE 合并，只能给最早留存 / 首次完成 / 最近写入三条以内")
     public record PipelineLayerWriteView(
+            @Schema(description = "层 DWD / ADS")
             String layer,
+            @Schema(description = "FIRST_DONE 首次完成记账 / EARLIEST_WRITE 最早留存写入（仅 DWD）/ LAST_WRITE 最近写入")
             String basis,
+            @Schema(description = "该口径对应的时刻（epoch 毫秒）")
             Long atMs,
+            @Schema(description = "首次完成时的运行 ID；推断或最近写入时为 null")
             String runId) {
     }
 }

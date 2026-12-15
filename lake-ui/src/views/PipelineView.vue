@@ -305,6 +305,18 @@ const overdueDays = computed(() => rows.value.filter((row) => isOverdue(row)))
 const drawerOpen = computed(() => Boolean(drawerDate.value))
 const drawerDay = computed(() => rows.value.find((row) => row.date === drawerDate.value) || null)
 const drawerTitle = computed(() => (drawerDate.value ? `${drawerDate.value} 明细` : '单日明细'))
+/**
+ * 抽屉头部的状态标签：详情回来以后按**详情自己的** cells 归约。
+ * 矩阵行来自 120s 缓存、单日详情每次现查（§6.4），两处混用会出现
+ * 「头部写完成、下面四层表写着 UNKNOWN」这种同一个抽屉里两套结论的情况。
+ */
+const drawerStatus = computed(() => {
+  if (detail.value?.cells?.length) {
+    const merged = { ...(drawerDay.value || {}), cells: detail.value.cells }
+    return { overall: overallStatus(merged), label: statusLabel(merged) }
+  }
+  return drawerDay.value ? { overall: drawerDay.value.overall, label: drawerDay.value.statusLabel } : null
+})
 
 const filteredRows = computed(() => rows.value.filter((row) => matchesFilter(row)))
 
@@ -1309,7 +1321,6 @@ watch(
         <button
           type="button"
           class="kpi"
-          :class="{ active: statusFilter === 'all' }"
           title="今日到达按 arrived_ms 归集，日界是北京时间的 00:00（不是 UTC 日界）；arrivedBytes 是这些业务日目录的当前大小之和，不是今日新增字节。环比只按字节算，行数重投会翻倍。"
           @click="setFilter('all')"
         >
@@ -1327,7 +1338,6 @@ watch(
         <button
           type="button"
           class="kpi"
-          :class="{ active: statusFilter === 'all' }"
           title="覆盖业务日 = 今天到达的批次覆盖了几个业务日。单源单分区下平时为 1，大于 1 说明发生了迟到批次，它不是日常指标。"
           @click="setFilter('all')"
         >
@@ -1836,8 +1846,8 @@ watch(
       <template v-else-if="detail">
         <div class="drawer-top">
           <el-tag size="small" effect="plain">{{ detail.source }}</el-tag>
-          <el-tag v-if="drawerDay" size="small" :type="statusType(drawerDay.overall)" effect="light">
-            {{ drawerDay.statusLabel }}
+          <el-tag v-if="drawerStatus" size="small" :type="statusType(drawerStatus.overall)" effect="light">
+            {{ drawerStatus.label }}
           </el-tag>
           <el-tag v-if="drawerDay?.future" size="small" type="info" effect="plain">未来日期</el-tag>
           <el-tag v-if="isOverdue(drawerDay)" size="small" type="danger" effect="light">应到未到</el-tag>
@@ -1907,15 +1917,15 @@ watch(
           这一天没有对账数据：对账查询失败，或该日窗口内没有事件归属——不是「对账干净」。
         </div>
         <div class="faint note recon-note">
-          灰=正常现象（迟到、搬日、重复事件）；红=要动手：`staleMissing` 与恒等式 1/2 残差。对账窗口右边界多取一天（to + 1）。
+          灰=正常现象（迟到、搬日、重复事件）；红=要动手：`staleMissing` 与恒等式 1/2 残差。对账窗口右边界多取一天（覆盖到 to+1 那天：右端是排他上界 `to+2`）。
         </div>
 
         <div class="section-title">端到端延迟</div>
         <div class="latency-line">
           <span class="faint">到达 → DWD</span>
-          <b class="mono">{{ drawerDay?.latency?.arriveToDwdMs !== null ? fmtDuration(drawerDay?.latency?.arriveToDwdMs) : '—' }}</b>
+          <b class="mono">{{ (drawerDay?.latency?.arriveToDwdMs ?? null) !== null ? fmtDuration(drawerDay.latency.arriveToDwdMs) : '—' }}</b>
           <span class="faint">到达 → ADS</span>
-          <b class="mono">{{ drawerDay?.latency?.arriveToAdsMs !== null ? fmtDuration(drawerDay?.latency?.arriveToAdsMs) : '—' }}</b>
+          <b class="mono">{{ (drawerDay?.latency?.arriveToAdsMs ?? null) !== null ? fmtDuration(drawerDay.latency.arriveToAdsMs) : '—' }}</b>
           <span class="faint note">{{
             drawerDay?.completion?.basis === 'FIRST_DONE'
               ? '数据派生（首次完成记账 − 首次到达），是真实端到端延迟，不是作业耗时'
