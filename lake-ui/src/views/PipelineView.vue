@@ -652,7 +652,9 @@ function cellTimeNote(cell) {
     if (lagDays === 0) return '业务日当天到达'
     return `早于业务日 ${Math.abs(lagDays)}d`
   }
-  const ms = cell.layer === 'ODS' ? cell.lastIngestMs : (cell.lastTimeMs ?? cell.lastUpdatedMs)
+  // 「相对到达」要跟时间列第一行展示的那个时刻一致（也就是 basis 对应的时刻），
+  // 不能拿最近写入来算：DWD 12-14 显示最早留存写入 10:38，却写「首次到达后 1d 0h」会自相矛盾
+  const ms = cell.layer === 'ODS' ? cell.lastIngestMs : (cell.lastUpdatedMs ?? cell.lastTimeMs)
   if (arrivedMs == null || ms == null) return ''
   const diff = Number(ms) - Number(arrivedMs)
   if (diff >= 0) return `首次到达后 ${fmtLag(diff)}`
@@ -1832,8 +1834,11 @@ watch(
         <div class="faint note time-legend">
           同一天的数据可能被投递多次、也被处理多次，所以这一列先给「几次」再给「首末」：
           LANDING 的 ×N 是看到过 N 批不同文件（同一批被扫多次只算一次），ODS 的 ×N 是 bronze 里 N 个 run；
-          DWD/ADS 只留最后一次覆盖写的痕迹，数不出次数，因此只给「首次完成 / 最近写入」两个时刻
-          （有首次完成记账才是首次，否则是含重算的最近写入）。最后一行是相对「首次到达」的位置——
+          DWD/ADS 数不出处理次数，只能给「首次完成 / 最早留存写入 / 最近写入」这几个口径——
+          有首次完成记账就用首次完成；DWD（silver）用 MERGE，没被碰过的旧行保留首次写入的
+          updated_at，没有记账且首末不同可用旧行推断「最早留存写入」（弱于记账，标为推断）；
+          ADS（gold）是 INSERT OVERWRITE 全量覆盖，没有记账就只能看「最近写入」（含后来重算）。
+          最后一行是相对「首次到达」的位置，基准与第一行展示的时刻一致——
           「早于首次到达」说明这层的这一天来自更早一轮处理，不是本次投递的结果；同一天重投过时
           基准仍是第一次到达，不会因为最近一次重投把等待时间抹掉。
         </div>
