@@ -108,6 +108,16 @@ public class IngestJob implements LakeJob {
         List<LocalDate> window = backfill
                 ? List.of(logicalDate)
                 : dailyWindow(watermark, today, explicitDays);
+        // 水位线只保证「新增日期」不会漏，管不到「旧日期被重投」：上游重新落了 dt=2026-12-14 的文件
+        // （mtime 晚于该日上次入湖时刻）时，max(source_dt) 已经到 15，窗口里根本不会出现 14。
+        // 显式 --days 本来就会覆盖到最近 N 天，不需要再探测；回填走独立幂等路径，也不参与。
+        List<LocalDate> redelivered = List.of();
+        if (!backfill && explicitDays == null && watermark != null) {
+            redelivered = redeliveredDays(spark, platformConfig, sourceUri, watermark, today);
+            if (!redelivered.isEmpty()) {
+                window = withDays(window, redelivered);
+            }
+        }
 
         String runId = RunIds.resolve(args);
         System.out.println("[ingest] 模式=" + mode + " 格式=" + format + " 外部落地目录=" + sourceUri);
@@ -118,10 +128,15 @@ public class IngestJob implements LakeJob {
             System.out.println("[ingest] 读取窗口: 最近 " + explicitDays + " 个 UTC 自然日（--days 显式指定，优先于水位线）");
         } else if (window.isEmpty()) {
             System.out.println("[ingest] 读取窗口: bronze 水位线 source_dt=" + watermark
-                    + " 已覆盖今天(UTC) " + today + "，无新增落地日；按成功跳过（不是没数据）");
+                    + " 已覆盖今天(UTC) " + today + "，且没有重投落地日；按成功跳过（不是没数据）");
         } else {
+            if (!redelivered.isEmpty()) {
+                System.out.println("[ingest] 检测到重投落地日（落地文件 mtime 晚于该日上次入湖）: "
+                        + redelivered + "，随本次增量窗口一起重读");
+            }
             System.out.println("[ingest] 读取窗口: " + window.get(0) + " ~ " + window.get(window.size() - 1)
-                    + "（" + window.size() + " 天，bronze 水位线 source_dt=" + watermark + " 之后）");
+                    + "（" + window.size() + " 天，bronze 水位线 source_dt=" + watermark
+                    + " 之后 + 重投日）");
         }
         if (!backfill && window.isEmpty()) {
             return; // 已追平水位线：没有新落地日可读，重复调度不应报错（勾选「重跑全链路」时尤其重要）
@@ -452,6 +467,143 @@ public class IngestJob implements LakeJob {
             days.add(today.minusDays(offset));
         }
         return days;
+    }
+
+    /** 合并两个日期列表并去重排序（基础窗口 + 重投日）。 */
+    static List<LocalDate> withDays(List<LocalDate> window, List<LocalDate> extra) {
+        java.util.TreeSet<LocalDate> merged = new java.util.TreeSet<>(window);
+        merged.addAll(extra);
+        return new ArrayList<>(merged);
+    }
+
+    /**
+     * 重投落地日 = 落地目录到达时刻仍晚于该日最近一次入湖时刻的日期。
+     *
+     * <p>只返回不晚于水位线/今天的日期：水位线之后的新日期本来就在日常窗口里。
+     * 到达时刻沿用 readiness-scan 的口径（有 `_SUCCESS` 用它的 mtime，否则用最新 parquet 的 mtime），
+     * 保证与页面 LANDING 看到的「到达批次」是同一个事实，不另起一套判断。</p>
+     */
+    static List<LocalDate> redeliveredDays(
+            Map<LocalDate, Long> landingArrivedMs,
+            Map<LocalDate, Long> lastIngestMs,
+            LocalDate watermark,
+            LocalDate today) {
+        List<LocalDate> result = new ArrayList<>();
+        for (Map.Entry<LocalDate, Long> entry : landingArrivedMs.entrySet()) {
+            LocalDate day = entry.getKey();
+            Long arrived = entry.getValue();
+            if (arrived == null || day.isAfter(today) || day.isAfter(watermark)) {
+                continue;
+            }
+            Long lastIngest = lastIngestMs.get(day);
+            if (lastIngest == null || arrived > lastIngest) {
+                result.add(day);
+            }
+        }
+        Collections.sort(result);
+        return result;
+    }
+
+    /** 读每个 source_dt 最近一次入湖时刻（epoch ms），用于识别重投的旧落地日。 */
+    private Map<LocalDate, Long> readLastIngestMs(
+            SparkSession spark,
+            PlatformConfig platformConfig) {
+        TableRef bronze = TableRef.of(platformConfig, LakeTables.BRONZE_ORDERS);
+        Map<LocalDate, Long> lastIngest = new LinkedHashMap<>();
+        if (!spark.catalog().tableExists(bronze.fqn())) {
+            return lastIngest;
+        }
+        List<String> columns = Arrays.asList(spark.table(bronze.fqn()).columns());
+        if (!columns.contains("source_dt") || !columns.contains("ingest_time")) {
+            return lastIngest;
+        }
+        String sql = "SELECT source_dt, max(ingest_time) AS last_ingest FROM " + bronze.fqn()
+                + " WHERE source_dt IS NOT NULL GROUP BY source_dt";
+        for (Row row : spark.sql(sql).collectAsList()) {
+            if (row.isNullAt(0)) {
+                continue;
+            }
+            long lastMs = row.isNullAt(1) ? 0L : row.getTimestamp(1).getTime();
+            lastIngest.put(row.getDate(0).toLocalDate(), lastMs);
+        }
+        return lastIngest;
+    }
+
+    /**
+     * 扫描落地区每个 {@code dt=} 目录的到达时刻（epoch ms）。
+     * 只关心不晚于水位线/今天的目录，避免为未来或无关目录白列文件。
+     */
+    private Map<LocalDate, Long> readLandingArrivalMs(
+            SparkSession spark,
+            String sourceUri,
+            LocalDate watermark,
+            LocalDate today) throws IOException {
+        Path root = new Path(hadoopUri(sourceUri));
+        FileSystem fileSystem = root.getFileSystem(spark.sparkContext().hadoopConfiguration());
+        Map<LocalDate, Long> arrivals = new LinkedHashMap<>();
+        if (!fileSystem.exists(root) || !fileSystem.getFileStatus(root).isDirectory()) {
+            return arrivals;
+        }
+        for (FileStatus status : fileSystem.listStatus(root)) {
+            if (!status.isDirectory()) {
+                continue;
+            }
+            LocalDate day = parseDtDirectory(status.getPath().getName());
+            if (day == null || day.isAfter(today) || day.isAfter(watermark)) {
+                continue;
+            }
+            Long arrived = landingArrivalMs(fileSystem, status.getPath());
+            if (arrived != null) {
+                arrivals.put(day, arrived);
+            }
+        }
+        return arrivals;
+    }
+
+    private List<LocalDate> redeliveredDays(
+            SparkSession spark,
+            PlatformConfig platformConfig,
+            String sourceUri,
+            LocalDate watermark,
+            LocalDate today) throws IOException {
+        Map<LocalDate, Long> lastIngest = readLastIngestMs(spark, platformConfig);
+        Map<LocalDate, Long> arrivals = readLandingArrivalMs(spark, sourceUri, watermark, today);
+        return redeliveredDays(arrivals, lastIngest, watermark, today);
+    }
+
+    private static LocalDate parseDtDirectory(String name) {
+        if (!name.startsWith(DT_PREFIX)) {
+            return null;
+        }
+        try {
+            return LocalDate.parse(name.substring(DT_PREFIX.length()));
+        } catch (java.time.format.DateTimeParseException e) {
+            return null;
+        }
+    }
+
+    /** 到达时刻与 readiness-scan 同口径：`_SUCCESS` mtime 优先，否则最新 parquet 的 mtime。 */
+    private static Long landingArrivalMs(
+            FileSystem fileSystem,
+            Path directory) throws IOException {
+        Path marker = new Path(directory, "_SUCCESS");
+        try {
+            if (fileSystem.exists(marker)) {
+                return fileSystem.getFileStatus(marker).getModificationTime();
+            }
+        } catch (IOException ignored) {
+            // 读 _SUCCESS 元数据失败时退回 parquet mtime，与 readiness-scan 的降级一致
+        }
+        long newest = -1L;
+        RemoteIterator<LocatedFileStatus> iterator = fileSystem.listFiles(directory, true);
+        while (iterator.hasNext()) {
+            FileStatus status = iterator.next();
+            String fileName = status.getPath().getName();
+            if (status.isFile() && fileName.endsWith(PARQUET_SUFFIX) && !fileName.startsWith("_")) {
+                newest = Math.max(newest, status.getModificationTime());
+            }
+        }
+        return newest < 0L ? null : newest;
     }
 
     /**

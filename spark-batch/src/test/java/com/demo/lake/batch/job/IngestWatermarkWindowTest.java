@@ -52,4 +52,39 @@ class IngestWatermarkWindowTest {
                 () -> IngestJob.dailyWindow(null, TODAY, 0));
         assertTrue(error.getMessage().contains("--days 必须大于 0"), error.getMessage());
     }
+
+    @Test
+    void redeliveredOlderDayWithNewerMtimeIsIncluded() {
+        LocalDate watermark = TODAY;
+        LocalDate redelivered = TODAY.minusDays(1);
+        LocalDate alreadyIngested = TODAY.minusDays(2);
+        java.util.Map<LocalDate, Long> arrivals = new java.util.LinkedHashMap<>();
+        arrivals.put(redelivered, 2_000L);
+        arrivals.put(alreadyIngested, 100L);
+        java.util.Map<LocalDate, Long> lastIngest = new java.util.LinkedHashMap<>();
+        lastIngest.put(redelivered, 1_000L); // 文件晚于上次入湖 → 重投
+        lastIngest.put(alreadyIngested, 500L); // 文件早于上次入湖 → 不是重投
+        assertEquals(List.of(redelivered),
+                IngestJob.redeliveredDays(arrivals, lastIngest, watermark, TODAY));
+    }
+
+    @Test
+    void redeliveredIgnoresFutureDaysAndNewerThanWatermark() {
+        java.util.Map<LocalDate, Long> arrivals = new java.util.LinkedHashMap<>();
+        arrivals.put(TODAY.plusDays(1), 9_000L);
+        java.util.Map<LocalDate, Long> lastIngest = new java.util.LinkedHashMap<>();
+        assertTrue(IngestJob.redeliveredDays(arrivals, lastIngest, TODAY, TODAY).isEmpty());
+        // 水位线之后的新日期由日常窗口负责，重投探测不重复收
+        arrivals.clear();
+        arrivals.put(TODAY, 9_000L);
+        assertTrue(IngestJob.redeliveredDays(arrivals, lastIngest, TODAY.minusDays(1), TODAY).isEmpty());
+    }
+
+    @Test
+    void withDaysMergesAndSortsWithoutDuplicates() {
+        List<LocalDate> merged = IngestJob.withDays(
+                List.of(TODAY.minusDays(1), TODAY),
+                List.of(TODAY.minusDays(3), TODAY.minusDays(1)));
+        assertEquals(List.of(TODAY.minusDays(3), TODAY.minusDays(1), TODAY), merged);
+    }
 }

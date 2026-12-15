@@ -90,6 +90,25 @@ class LayerProgressWriterTest {
         assertEquals("run-first", rows.get(0).getString(1), "首条记录不能被后一轮改写");
     }
 
+    @Test
+    void 本轮之前已存在的业务日不算首次完成() {
+        // 12-07 在记账启用前就已经写过了（本轮之前已有行），今天被迟到数据重写：
+        // 不能记成「今天首次完成」，留给服务端退回最近写入；12-08 是本轮第一次出现，才记账。
+        LocalDate oldDay = LocalDate.parse("2026-12-07");
+        LocalDate newDay = LocalDate.parse("2026-12-08");
+        insertSilver("o4", oldDay.toString(), "2026-12-12 03:00:00");
+        insertSilver("o5", newDay.toString(), "2026-12-12 03:00:00");
+
+        LayerProgressWriter.record(spark, platformConfig, "run-late", LayerProgressWriter.LAYER_DWD,
+                silver, oldDay, newDay, Instant.parse("2026-12-12T00:00:00Z"), java.util.Set.of(oldDay));
+
+        List<Row> rows = spark.sql("SELECT logical_date FROM " + progress.fqn()
+                + " WHERE layer = 'DWD' AND logical_date IN (DATE '2026-12-07', DATE '2026-12-08')"
+                + " ORDER BY logical_date").collectAsList();
+        assertEquals(1, rows.size(), "已存在过的老日子不能被记成今天首次完成: " + rows);
+        assertEquals(newDay, rows.get(0).getDate(0).toLocalDate());
+    }
+
     /** 记账是旁路：老仓库还没跑过 init 时这张表不存在，作业必须照常跑完。 */
     @Test
     void 记账表不存在时只提示不抛错() {

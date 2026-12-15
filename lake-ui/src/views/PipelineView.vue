@@ -628,7 +628,9 @@ function cellTimeRange(cell) {
 function cellTimeNote(cell) {
   const day = drawerDay.value
   if (!cell || !day) return ''
-  const arrivedMs = day.landing?.arrivedMs ?? null
+  // 相对到达一律以「首次到达」为基准：同一天重投过时 arrivedMs 已变成最近一次到达，
+  // 拿它做基准会把「12-14 到、12-15 才处理」算成「到达后 29m」，抹掉了一整天的等待。
+  const arrivedMs = day.landing?.firstTimeMs ?? day.landing?.arrivedMs ?? null
   if (cell.layer === 'LANDING') {
     if (arrivedMs == null) return ''
     const lagDays = Math.round((utcDayStart(arrivedMs) - Date.parse(`${day.date}T00:00:00Z`)) / 86400000)
@@ -639,8 +641,8 @@ function cellTimeNote(cell) {
   const ms = cell.layer === 'ODS' ? cell.lastIngestMs : (cell.lastTimeMs ?? cell.lastUpdatedMs)
   if (arrivedMs == null || ms == null) return ''
   const diff = Number(ms) - Number(arrivedMs)
-  if (diff >= 0) return `到达后 ${fmtLag(diff)}`
-  return `早于到达 ${fmtLag(diff)}（更早一轮处理）`
+  if (diff >= 0) return `首次到达后 ${fmtLag(diff)}`
+  return `早于首次到达 ${fmtLag(diff)}（更早一轮处理）`
 }
 
 function runHref(runId) {
@@ -1816,8 +1818,9 @@ watch(
           同一天的数据可能被投递多次、也被处理多次，所以这一列先给「几次」再给「首末」：
           LANDING 的 ×N 是看到过 N 批不同文件（同一批被扫多次只算一次），ODS 的 ×N 是 bronze 里 N 个 run；
           DWD/ADS 只留最后一次覆盖写的痕迹，数不出次数，因此只给「首次完成 / 最近写入」两个时刻
-          （有首次完成记账才是首次，否则是含重算的最近写入）。最后一行是相对「到达」的位置——
-          「早于到达」说明这层的这一天来自更早一轮处理，不是本次投递的结果。
+          （有首次完成记账才是首次，否则是含重算的最近写入）。最后一行是相对「首次到达」的位置——
+          「早于首次到达」说明这层的这一天来自更早一轮处理，不是本次投递的结果；同一天重投过时
+          基准仍是第一次到达，不会因为最近一次重投把等待时间抹掉。
         </div>
 
         <div class="section-title">跨层对账</div>
@@ -1842,8 +1845,8 @@ watch(
           <b class="mono">{{ drawerDay?.latency?.arriveToAdsMs !== null ? fmtDuration(drawerDay?.latency?.arriveToAdsMs) : '—' }}</b>
           <span class="faint note">{{
             drawerDay?.completion?.basis === 'FIRST_DONE'
-              ? '数据派生（首次完成记账 − arrived_ms），是真实端到端延迟，不是作业耗时'
-              : '数据派生（silver/gold 的 max(updated_at) − arrived_ms）：这一天没有首次完成记账，含后来重算的时间'
+              ? '数据派生（首次完成记账 − 首次到达），是真实端到端延迟，不是作业耗时'
+              : '数据派生（silver/gold 的 max(updated_at) − 首次到达）：这一天没有首次完成记账，含后来重算的时间'
           }}</span>
         </div>
 

@@ -368,8 +368,11 @@ gold 由 `status <> 'CANCELLED'` 排除，差额落在恒等式 1 里，不进 `
 | `first_run_id` | 首次写完成它的 `run_id`，与 `ops.batch_runs` 对齐 |
 | `recorded_ms` | 记这一刻账的时间；与 `first_done_ms` 不同（老日期是启用后才补上的） |
 
-写侧三条纪律（`LayerProgressWriter`）：
+写侧纪律（`LayerProgressWriter`）：
 
+0. **只记本轮之前本层没有行的日期**：本轮写入前先快照目标层窗口内已有的 `dt`；已经存在的日子
+   不是首次完成（典型：记账启用前就已处理完的老日子，今天因迟到数据被重写），跳过记账。
+   否则会把「重写」伪造成「12-15 首次完成」，端到端延迟跟着算成一个假的小值。
 1. **只记本轮真写过的日期**：写完一层后回查 `max(updated_at) per dt`，只把
    `updated_at >= 本轮写操作开始时刻` 的日子当候选。窗口里没被本轮写到的分区还挂着上一轮的时刻，
    拿它记账等于把「上次跑完」当成「这次跑完」。
@@ -388,12 +391,10 @@ gold 由 `status <> 'CANCELLED'` 排除，差额落在恒等式 1 里，不进 `
 | `LAST_WRITE` | 最近写入 | 最后一次有人写它是几点（含后来重算的时间） |
 | `null` | — | 这一天什么都读不到，不编时刻 |
 
-**这张表的价值是「从启用之日起准确」，不是「补齐历史」。** 启用后的**第一次**日常运行会给窗口里的
-每个业务日各补一条首条记录，值都是那次运行的时刻——它们只能读成「启用后第一次观测到它被写完」，
-不是历史首次完成（这些日子的 `updated_at` 早被历次全表重算覆盖，Iceberg 快照也随 `--retain-last 5`
-过期，反推不出来）。此后窗口每滚一天，新进来的一天就记到它自己的首次完成时刻；连续滚满 `days` 天之后，
-窗口内的记录全部等于真实首次完成，而更早的日子（记账前就已跑完、之后不再进窗口）永远没有记录，
-只能走 `LAST_WRITE` 分支，页面灰字标「最近写入」。
+**这张表的价值是「从启用之日起准确」，不是「补齐历史」。** 已存在的窗口业务日不会在迟到重写时被
+补记成「今天完成」——它们停在 `LAST_WRITE` 分支，页面灰字标「最近写入」。此后窗口每滚一天，
+新进来的一天就记到它自己的首次完成时刻；连续滚满 `days` 天之后，窗口内的记录全部等于真实首次完成，
+而更早的日子（记账前就已跑完、之后不再进窗口）永远没有记录，只能走 `LAST_WRITE` 分支。
 
 硬凑比留空更糟：给 12-01 补一条「今天完成」，会让那一行的耗时显示成十几天——比没有这个数更容易误导。
 
@@ -740,8 +741,11 @@ V9b 回填了历史 `source_dt`、手工补过数——任何一条发生在汇�
 - `kpi.running` 是**此刻在跑的作业数**（服务状态库里的 `QUEUED`/`RUNNING`），既不是"处理中的业务日"，
   也不来自湖表——`ops.batch_runs` 只落终态（DDL 注释就是为了防止进程被 kill 后留永久 `RUNNING`）。
   前端把它渲染成一行文字而不是一块切片，避免被读成"占比"。
-- `latency` 用**数据派生**的完成时刻算（silver/gold 的 `max(updated_at) − arrived_ms`），不用运行记录：
+- `latency` 用**数据派生**的完成时刻算（silver/gold 的 `max(updated_at) − 首次到达`），不用运行记录：
   一次日常 `transform` 覆盖 7 天，`batch_runs` 的 `logical_date` 只有一个，按它算延迟必然张冠李戴。
+  起点是**首次到达** `landing.firstTimeMs`（没有时退回 `arrivedMs`），与页面「到达时间」列同一口径；
+  同一天重投过时 `arrivedMs` 已变成最近一次到达的时刻，拿它当起点会把「12-14 到、12-15 才处理」
+  算成「到达后 29m」。最近一次到达只用于到达时间列副行与今日到达归集。
   这条口径成立的前提是**日常 `silver→gold` 与 bronze→silver 用同一个 `days` 窗口**（§7.2）：
   只要 gold 比 silver 宽一天，每天都会把全部分区重写一遍，`max(updated_at)` 全等于本次运行时刻，
   「延迟」就退化成「重算距今多久」。
@@ -1036,7 +1040,7 @@ FROM %s WHERE logical_date BETWEEN ? AND ? ORDER BY checked_ms;
 |---|---|---|
 | 1 | `到达 ×N 次` / `入湖 ×N 批` / `首次完成` / `最近写入` | `cells[].rounds` + `lastWriteBasis` |
 | 2 | `首 12-09 13:57 · 近 12-11 11:03`（只到过一次/写过一次时只给一个时刻） | `firstTimeMs` / `lastTimeMs` |
-| 3 | `到达后 36m` / `早于到达 2d 23h（更早一轮处理）` / `D+6 才到` | 相对 `landing.arrivedMs` |
+| 3 | `首次到达后 36m` / `早于首次到达 2d 23h（更早一轮处理）` / `D+6 才到` | 相对 `landing.firstTimeMs`（没有时退回 `arrivedMs`） |
 
 - **LANDING 的 N** 是 `count(DISTINCT arrived_ms)`：`ops.data_readiness` 是纯 append，每次扫描一行，
   同一批文件被扫多次 `arrived_ms` 不变、真重投（文件 mtime 变了）才 +1。它数的是「看到过几批不同文件」，
@@ -1317,6 +1321,9 @@ FROM %s WHERE logical_date BETWEEN ? AND ? ORDER BY checked_ms;
    下游 `NO_DATA`，不出现红格（除了到了期限后的 `overdue` 红点）；
 2. 有目录但 bronze 没入 → LANDING `OK`、ODS `MISSING`，抽屉给出 `ingest --backfill` 命令；
 3. 同一夹具重投两次 → ODS 格 `batches=2`，行数翻倍但颜色、`bytes`、环比都不变；
+   水位线追平后仍要能发现重投：日常 `ingest` 会对到达时刻（`_SUCCESS` mtime，否则最新 parquet mtime）
+   晚于该日最近 `ingest_time` 的旧日期重读（`IngestJob.redeliveredDays`），否则旧日期被重投会被
+   `max(source_dt)` 静默跳过，页面停在「到达 2 批 · 入湖 1 批」；显式 `--days` / `--backfill` 不参与探测；
 4. 制造一条 `ingest_time` 晚于 `T(D)` 的事件 → `lateMissing>0`，宽限期内只灰不黄；把
    `reconcile-grace-days` 配成 `0` 再跑 → 变黄并给回填命令；
 5. 跑一次失败的回填 → 该日 run 红点，但已有数据的状态不被改写；

@@ -1056,7 +1056,13 @@ public class PipelineCalendarService {
     }
 
     /**
-     * 到达 → DWD / ADS 的耗时，终点优先取首次完成记账。
+     * 到达 → DWD / ADS 的耗时，起点取<b>首次到达</b>（没有首次时退回 {@code arrivedMs}），
+     * 终点优先取首次完成记账。
+     *
+     * <p>同一天重投过时 {@code arrivedMs} 会变成最近一次到达的时刻；拿它算延迟会把
+     * 「首日到达、隔天才处理」的账算成「最近一次重投后 29 分钟就处理完了」。
+     * 延迟的口径是「数据最早什么时候到、什么时候处理完」，所以起点必须是首次到达——
+     * 与页面上「到达时间」列展示的口径一致。最近一次到达只用于到达时间列的副行/今日到达归集。</p>
      *
      * <p>{@code dwdFirstDoneMs} / {@code adsFirstDoneMs} 为 null 时退回该层的 {@code max(updated_at)}：
      * 这是「最近写入」，含后来重算的时间，所以字段值本身没错，只是口径更弱——由
@@ -1068,7 +1074,7 @@ public class PipelineCalendarService {
             CellView ads,
             Long dwdFirstDoneMs,
             Long adsFirstDoneMs) {
-        Long arrivedMs = landing.arrivedMs();
+        Long arrivedMs = landing.firstTimeMs() == null ? landing.arrivedMs() : landing.firstTimeMs();
         Long dwdDoneMs = dwdFirstDoneMs == null ? dwd.lastUpdatedMs() : dwdFirstDoneMs;
         Long adsDoneMs = adsFirstDoneMs == null ? ads.lastUpdatedMs() : adsFirstDoneMs;
         Long arriveToDwdMs = durationSinceArrival(arrivedMs, dwdDoneMs);

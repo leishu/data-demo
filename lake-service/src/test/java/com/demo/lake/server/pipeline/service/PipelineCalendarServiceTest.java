@@ -641,9 +641,10 @@ class PipelineCalendarServiceTest {
         assertEquals(DATE, view.date());
         assertEquals("orders", view.source());
         assertEquals(4, view.cells().size());
-        // 抽屉也要给 latency（§6.2）：到达 → DWD/ADS 的数据派生耗时，不是作业耗时
-        assertEquals(4 * 60 * 60 * 1000L, view.latency().arriveToDwdMs());
-        assertEquals(4 * 60 * 60 * 1000L + 15 * 60 * 1000L, view.latency().arriveToAdsMs());
+        // 抽屉也要给 latency（§6.2）：到达 → DWD/ADS 的数据派生耗时，起点是首次到达（比最近到达早 3 天）
+        long firstArrivalOffset = 3L * 24 * 60 * 60 * 1000;
+        assertEquals(firstArrivalOffset + 4 * 60 * 60 * 1000L, view.latency().arriveToDwdMs());
+        assertEquals(firstArrivalOffset + 4 * 60 * 60 * 1000L + 15 * 60 * 1000L, view.latency().arriveToAdsMs());
         assertEquals(1, view.runs().size());
         PipelineDayView.PipelineRunView run = view.runs().getFirst();
         assertEquals("run-1", run.runId());
@@ -851,8 +852,10 @@ class PipelineCalendarServiceTest {
         assertEquals("ADS", day.completion().layer());
         assertEquals(PipelineCalendarView.CompletionView.FIRST_DONE, day.completion().basis());
         assertEquals(adsFirstDone, day.completion().doneMs());
-        assertEquals(20 * 60 * 1000L, day.latency().arriveToDwdMs());
-        assertEquals(30 * 60 * 1000L, day.latency().arriveToAdsMs());
+        // 起点是首次到达（夹具里比最近到达早 3 天），不是最近一次重投的到达时刻
+        long firstArrivalOffset = 3L * 24 * 60 * 60 * 1000;
+        assertEquals(firstArrivalOffset + 20 * 60 * 1000L, day.latency().arriveToDwdMs());
+        assertEquals(firstArrivalOffset + 30 * 60 * 1000L, day.latency().arriveToAdsMs());
     }
 
     /** 没有记账（启用记账之前的日子）时退回最近写入，并如实标 LAST_WRITE，不冒充「首次完成」。 */

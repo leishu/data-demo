@@ -67,6 +67,7 @@ public class TransformJob implements LakeJob {
         // 记账判据是「updated_at >= 本轮开始时刻」：必须在本轮写之前取，不能取 after。
         Instant silverSince = Instant.now();
         long silverBefore = spark.table(silver.fqn()).count();
+        java.util.Set<LocalDate> existingSilverDays = existingDays(spark, silver, windowStart, windowTo);
         System.out.println("[transform] MERGE bronze -> silver（去重 + upsert）");
         String mergeSql = range == null
                 ? TransformSql.mergeBronzeIntoSilver(platformConfig, days)
@@ -74,7 +75,7 @@ public class TransformJob implements LakeJob {
         spark.sql(mergeSql);
         if (recordProgress) {
             LayerProgressWriter.record(spark, platformConfig, runId, LayerProgressWriter.LAYER_DWD,
-                    silver, windowStart, windowTo, silverSince);
+                    silver, windowStart, windowTo, silverSince, existingSilverDays);
         }
 
         long silverAfter = spark.table(silver.fqn()).count();
@@ -89,6 +90,7 @@ public class TransformJob implements LakeJob {
         System.out.println("[transform] INSERT OVERWRITE silver -> gold（按天/商户/品类聚合，"
                 + (range == null ? "最近 " + days + " 天" : "逻辑日 " + range.start()) + "）");
         Instant goldSince = Instant.now();
+        java.util.Set<LocalDate> existingGoldDays = existingDays(spark, gold, windowStart, windowTo);
         if (range == null) {
             spark.sql(TransformSql.rebuildGold(platformConfig, days));
         } else {
@@ -105,7 +107,7 @@ public class TransformJob implements LakeJob {
         }
         if (recordProgress) {
             LayerProgressWriter.record(spark, platformConfig, runId, LayerProgressWriter.LAYER_ADS,
-                    gold, windowStart, windowTo, goldSince);
+                    gold, windowStart, windowTo, goldSince, existingGoldDays);
         }
 
         System.out.println("[transform] gold 明细 Top 10（按 GMV）：");
@@ -113,5 +115,22 @@ public class TransformJob implements LakeJob {
 
         System.out.println("[transform] gold 每日大盘：");
         spark.sql(String.format(GOLD_DAILY_SQL, gold.fqn())).show(false);
+    }
+
+    /** 本轮写入之前，目标层窗口内已经存在行（或分区）的业务日。 */
+    private static java.util.Set<LocalDate> existingDays(
+            SparkSession spark,
+            TableRef table,
+            LocalDate from,
+            LocalDate to) {
+        java.util.Set<LocalDate> days = new java.util.HashSet<>();
+        String sql = String.format("SELECT DISTINCT dt FROM %s WHERE dt BETWEEN DATE '%s' AND DATE '%s'",
+                table.fqn(), from, to);
+        for (org.apache.spark.sql.Row row : spark.sql(sql).collectAsList()) {
+            if (!row.isNullAt(0)) {
+                days.add(row.getDate(0).toLocalDate());
+            }
+        }
+        return days;
     }
 }

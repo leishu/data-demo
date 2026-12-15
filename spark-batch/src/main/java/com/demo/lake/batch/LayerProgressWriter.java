@@ -67,15 +67,9 @@ public final class LayerProgressWriter {
     }
 
     /**
-     * 记一层本轮写过的业务日。
+     * 记一层本轮写过的业务日（调用方没有提前快照既有日期时使用；等价于没有已存在的日子）。
      *
-     * @param layer  层名（{@link #LAYER_DWD} / {@link #LAYER_ADS}）
-     * @param source 刚写完的业务表（silver / gold）
-     * @param from   本轮窗口起点（含）
-     * @param to     本轮窗口终点（含）。写侧只能记「已经发生的业务日」：日常转换不带事件时间上界，
-     *               夹具里若存在明天的数据，`gold` 会真的写出 `dt = 明天` 的分区；把那天也记成
-     *               「已完成」，等它真正到来时延迟会算成负数
-     * @param since  本轮写操作的开始时刻；早于它的 {@code updated_at} 说明这天没被本轮写到
+     * @see #record(SparkSession, PlatformConfig, String, String, TableRef, LocalDate, LocalDate, Instant, java.util.Set)
      */
     public static void record(
             SparkSession spark,
@@ -86,6 +80,33 @@ public final class LayerProgressWriter {
             LocalDate from,
             LocalDate to,
             Instant since) {
+        record(spark, platformConfig, runId, layer, source, from, to, since, java.util.Set.of());
+    }
+
+    /**
+     * 记一层本轮写过的业务日。
+     *
+     * @param layer  层名（{@link #LAYER_DWD} / {@link #LAYER_ADS}）
+     * @param source 刚写完的业务表（silver / gold）
+     * @param from   本轮窗口起点（含）
+     * @param to     本轮窗口终点（含）。写侧只能记「已经发生的业务日」：日常转换不带事件时间上界，
+     *               夹具里若存在明天的数据，`gold` 会真的写出 `dt = 明天` 的分区；把那天也记成
+     *               「已完成」，等它真正到来时延迟会算成负数
+     * @param since  本轮写操作的开始时刻；早于它的 {@code updated_at} 说明这天没被本轮写到
+     * @param existingDaysBefore 本轮写入之前该层已经存在的业务日集合。这些日子不是本轮首次完成
+     *               （典型：记账启用前就已处理完的老日子，今天因迟到数据被重写）；跳过记账，
+     *               让服务端退回「最近写入」而不是伪造一个「今天首次完成」
+     */
+    public static void record(
+            SparkSession spark,
+            PlatformConfig platformConfig,
+            String runId,
+            String layer,
+            TableRef source,
+            LocalDate from,
+            LocalDate to,
+            Instant since,
+            java.util.Set<LocalDate> existingDaysBefore) {
         TableRef target = TableRef.of(platformConfig.catalogName(), LakeTables.OPS_SCHEMA, LakeTables.LAYER_PROGRESS);
         if (!spark.catalog().tableExists(target.fqn())) {
             System.out.println("[progress] " + target.fqn() + " 不存在，跳过记账（跑一次 --job init 建表）");
@@ -107,8 +128,12 @@ public final class LayerProgressWriter {
             if (doneMs < sinceMs) {
                 continue; // 不是本轮写的：这一天保留原来的记账
             }
+            LocalDate day = row.getDate(0).toLocalDate();
+            if (existingDaysBefore != null && existingDaysBefore.contains(day)) {
+                continue; // 本轮之前这一层就有这一天的行：这是重写，不是首次完成
+            }
             candidates.add(RowFactory.create(
-                    java.sql.Date.valueOf(row.getDate(0).toLocalDate()),
+                    java.sql.Date.valueOf(day),
                     layer,
                     doneMs,
                     runId,
