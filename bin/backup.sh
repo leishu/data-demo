@@ -397,9 +397,21 @@ log "暂停门通过（QUEUED/RUNNING = 0）"
 SOURCE_INVENTORY_FILES=""
 SOURCE_INVENTORY_BYTES=""
 if [[ "${SOURCE_IS_REMOTE}" == "1" ]]; then
-  SOURCE_SUMMARY="$(aws_s3 s3 ls --recursive --summarize "${SOURCE_S3}" 2>/dev/null | tail -2 || true)"
-  SOURCE_INVENTORY_FILES="$(printf '%s\n' "${SOURCE_SUMMARY}" | awk '/Total Objects:/ {print $3}')"
-  SOURCE_INVENTORY_BYTES="$(printf '%s\n' "${SOURCE_SUMMARY}" | awk '/Total Size:/ {print $3}')"
+  # 用 ls --recursive 自行统计并跳过以 / 结尾的目录标记对象（MinIO/控制台会生成
+  # warehouse/lake.db/ 这类 0 字节目录占位；aws s3 sync 不会把它们复制成文件，直接比
+  # ls --summarize 的 Total Objects 会把目录占位算进去导致完整性校验误报）
+  SOURCE_LIST="$(aws_s3 s3 ls --recursive "${SOURCE_S3}" 2>/dev/null || true)"
+  read -r SOURCE_INVENTORY_FILES SOURCE_INVENTORY_BYTES < <(
+    printf '%s\n' "${SOURCE_LIST}" | awk '
+      NF >= 4 {
+        size = $3
+        key = $4
+        for (i = 5; i <= NF; i++) key = key " " $i
+        if (key ~ /\/$/) next
+        files++; bytes += size
+      }
+      END { printf "%d %d\n", files, bytes }'
+  )
 else
   read -r SOURCE_INVENTORY_FILES SOURCE_INVENTORY_BYTES < <(
     find "${SOURCE_LOCAL}" -type f -printf '%s\n' \
