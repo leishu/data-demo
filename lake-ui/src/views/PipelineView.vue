@@ -201,6 +201,19 @@ const rows = computed(() =>
   })
 )
 
+/**
+ * 数据日期列的副标题：source_dt（投递日）；与业务日 dt 不齐时标黄，不把两个口径混成一个日期。
+ * 服务端给的是「当天事件占比最高的投递日」（众数），不是最早的那个：每天都有几条早到事件
+ * 落在前一天的投递目录里，按「最早」取会让每一天都标黄。
+ */
+function sourceDtTitle(row) {
+  if (!row?.sourceDt) return ''
+  if (row.sourceDt !== row.date) {
+    return `投递日 source_dt=${row.sourceDt} 与业务日 dt=${row.date} 不齐：这一天的 bronze 事件主要来自另一天的投递目录`
+  }
+  return `投递日 source_dt=${row.sourceDt}（与业务日 dt=${row.date} 一致）`
+}
+
 function arrivalFirstMs(row) {
   return row?.landing?.firstTimeMs ?? row?.landing?.arrivedMs ?? null
 }
@@ -1670,13 +1683,23 @@ watch(
           empty-text="没有匹配的业务日"
           @row-click="openRow"
         >
-          <el-table-column prop="date" label="数据日期" width="104" sortable>
+          <el-table-column prop="date" label="数据日期" width="132" sortable>
             <template #default="{ row }">
-              <span class="date-cell">
-                <span class="mono">{{ row.date }}</span>
-                <el-tag v-if="row.future" size="small" type="info" effect="plain" class="inline-tag">未来</el-tag>
-                <span v-if="isOverdue(row)" class="overdue-dot" title="应到未到：到了期限仍不满足">●</span>
-              </span>
+              <div class="date-cell">
+                <span class="date-main">
+                  <span class="mono">{{ row.date }}</span>
+                  <el-tag v-if="row.future" size="small" type="info" effect="plain" class="inline-tag">未来</el-tag>
+                  <span v-if="isOverdue(row)" class="overdue-dot" title="应到未到：到了期限仍不满足">●</span>
+                </span>
+                <span
+                  v-if="row.sourceDt"
+                  class="date-sub mono"
+                  :class="{ 'mismatch-text': row.sourceDt !== row.date }"
+                  :title="sourceDtTitle(row)"
+                >
+                  投递 {{ row.sourceDt }}
+                </span>
+              </div>
             </template>
           </el-table-column>
 
@@ -2015,6 +2038,15 @@ watch(
           </el-table-column>
         </el-table>
         <div v-else class="faint note">该日没有 bronze 行（或者还没跑过 ingest）</div>
+        <div v-if="detail.unattributedBronzeRows > 0" class="unattributed-block">
+          <el-alert
+            type="warning"
+            :closable="false"
+            show-icon
+            :title="`未归属 ${fmtNum(detail.unattributedBronzeRows)} 行`"
+            description="bronze 里 source_dt IS NULL 的迁移前历史行：无法从 source_file 解析出投递目录，不知道属于哪一天；不并进任何业务日，也不计入上面的入湖批次与当日入湖量。"
+          />
+        </div>
         <div v-if="detail.bronzeBatches?.length" class="faint note">
           一次 ingest 是单条 INSERT，`ingest_time` 用 `CURRENT_TIMESTAMP()`，整条 SQL 写出的所有行都是同一个时刻，
           所以同一 run 的「首次入湖」与「最后入湖」必然相等，页面只显示一个。重投看上面的「运行」列：
@@ -2613,8 +2645,26 @@ watch(
 
 .date-cell {
   position: relative;
-  display: inline-block;
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-start;
   white-space: nowrap;
+  line-height: 1.35;
+}
+
+.date-main {
+  position: relative;
+  display: inline-block;
+}
+
+.date-sub {
+  font-size: 10.5px;
+  line-height: 1.25;
+  color: var(--faint);
+}
+
+.date-sub.mismatch-text {
+  color: var(--warn);
 }
 
 .overdue-dot {
@@ -2634,6 +2684,10 @@ watch(
 .arrival-sub {
   line-height: 1.35;
   white-space: nowrap;
+}
+
+.unattributed-block {
+  margin-top: 8px;
 }
 
 .batch-breakdown {

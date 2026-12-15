@@ -122,6 +122,11 @@ public record PipelineCalendarView(
     /** 一个业务日；cells 固定 LANDING/ODS/DWD/ADS 顺序。 */
     public record DayView(
             LocalDate date,
+            /**
+             * 这一天 bronze 事件来源的投递日（`source_dt`）旁注；正常与业务日 `date` 一致，
+             * 对不齐时页面标黄。该日没有事件或对账查询不可用时为 null。
+             */
+            LocalDate sourceDt,
             boolean future,
             boolean expected,
             boolean overdue,

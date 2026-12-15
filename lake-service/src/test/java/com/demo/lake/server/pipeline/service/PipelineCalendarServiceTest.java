@@ -57,6 +57,7 @@ class PipelineCalendarServiceTest {
                 day.cells().stream().map(CellView::layer).toList());
         assertTrue(day.cells().stream().allMatch(cell -> cell.status() == PipelineStatus.OK), day.toString());
         assertTrue(PipelineStatus.allOk(day.cells().stream().map(CellView::status).toList()));
+        assertEquals(DATE, day.sourceDt(), "投递日旁注等于业务日时对齐");
 
         CellView landing = day.cells().getFirst();
         assertEquals(96L, landing.files());
@@ -97,6 +98,24 @@ class PipelineCalendarServiceTest {
         assertEquals("ERROR", day.dq().status());
         assertEquals(1, day.dq().failed());
         assertEquals(3, view.kpi().running());
+    }
+
+    /**
+     * 投递日旁注来自 SQL 的「主导投递日」（{@code max_by(source_dt, n)}），业务日与它不齐时
+     * 保留原值供页面标黄。SQL 侧为什么不能用 {@code min} 见
+     * {@code queryParametersBindDatesAndReconciliationScansOneExtraDay}。
+     */
+    @Test
+    void dayCarriesSourceDtFromTheDeliveryDateOfThatBusinessDaysEvents() {
+        FakeQueries queryFake = emptyQueries();
+        LocalDate deliveredNextDay = DATE.plusDays(1);
+        queryFake.respond(3, result(List.of(Arrays.asList(
+                DAY, "1", "1", "1", "1", "0", "0", deliveredNextDay.toString()))));
+
+        DayView day = service(queryFake, new LakeProperties(), NOW, 0, 0)
+                .calendar(DATE, DATE, "orders", null).days().getFirst();
+
+        assertEquals(deliveredNextDay, day.sourceDt(), "业务日与投递日对不齐时保留 source_dt 供页面标黄");
     }
 
     @Test
@@ -552,6 +571,26 @@ class PipelineCalendarServiceTest {
     }
 
     @Test
+    void singleDayBypassesCacheInBothDirections() {
+        // §6.2 / §6.4：抽屉不进缓存，每次现查——既不命中矩阵的缓存，也不把自己的结果喂给矩阵
+        FakeQueries queryFake = completeDayQueries();
+        LakeProperties properties = new LakeProperties();
+        properties.getPipeline().setCacheSeconds(120);
+        PipelineCalendarService service = service(queryFake, properties, NOW, 0, 0);
+
+        service.calendar(DATE, DATE, "orders", "BIZ_DATE");
+        assertEquals(9, queryFake.queryCount);
+
+        service.day(DATE, "orders");
+        assertEquals(23, queryFake.queryCount, "抽屉不能复用上一步矩阵缓存，9 条日历查询 + 5 条自有查询现查");
+        service.day(DATE, "orders");
+        assertEquals(37, queryFake.queryCount, "再次打开抽屉仍要现查");
+
+        service.calendar(DATE, DATE, "orders", "BIZ_DATE");
+        assertEquals(37, queryFake.queryCount, "抽屉的结果不写缓存，矩阵仍命中原缓存");
+    }
+
+    @Test
     void incompleteViewIsNotCachedSoTheNextRequestSeesTheRealData() {
         // 一次瞬时失败（Trino 取消、浏览器 abort 打断 JDBC）如果被钉住整整一个 TTL，
         // 页面会在两分钟里一直显示「这一层整列没有批次」，而点开单日抽屉又是好的（抽屉每次现查）。
@@ -684,6 +723,28 @@ class PipelineCalendarServiceTest {
         assertEquals("ADS", view.layerWrites().get(1).layer());
         assertNotNull(view.nextAction());
         assertFalse(view.nextAction().contains("POST /api/batch"), view.nextAction());
+    }
+
+    @Test
+    void singleDayReportsUnattributedBronzeRowsSeparately() {
+        FakeQueries queryFake = completeDayQueries();
+        queryFake.respond(2, result(List.of(
+                Arrays.asList(DAY, "1200", "1",
+                        String.valueOf(arrivedMs(DATE) + 30 * 60 * 1000),
+                        String.valueOf(arrivedMs(DATE) + 30 * 60 * 1000), "ingest-1"),
+                Arrays.asList(null, "7", "2", "1000", "2000", "old-run"))));
+
+        PipelineDayView view = service(queryFake, new LakeProperties(), NOW, 0, 0).day(DATE, "orders");
+
+        assertEquals(7L, view.unattributedBronzeRows(), "source_dt IS NULL 的迁移前行单独给出，不并进任何一天");
+        assertEquals(1200L, view.cells().get(1).ingestRows(), "当日入湖量只算 source_dt=D 的行，不含未归属行");
+        assertEquals(1L, view.cells().get(1).batches());
+
+        // 入湖账读不到时不能把「不知道」伪造成 0
+        FakeQueries failed = completeDayQueries();
+        failed.failedQueries = Set.of(2);
+        PipelineDayView unavailable = service(failed, new LakeProperties(), NOW, 0, 0).day(DATE, "orders");
+        assertNull(unavailable.unattributedBronzeRows(), "入湖账读不到 → null，不是 0");
     }
 
     @Test
@@ -936,6 +997,15 @@ class PipelineCalendarServiceTest {
         // 库存读取一律按 check_kind='INVENTORY'，不与闸门行（GATE / VARCHAR NULL）混读
         assertTrue(queryFake.sql.getFirst().contains("check_kind = 'INVENTORY'"), queryFake.sql.getFirst());
         assertTrue(queryFake.sql.get(1).contains("check_kind = 'INVENTORY'"), queryFake.sql.get(1));
+        // 入湖账不能把 source_dt IS NULL 的未归属历史行一起过滤掉；对账查询带回业务日对应的投递日
+        assertTrue(queryFake.sql.get(2).contains("source_dt IS NULL"), queryFake.sql.get(2));
+        // 投递日取「当天事件占比最高的那个」而不是 min：真实数据里每一天都有 4–8 条早到事件落在
+        // 前一天的投递目录（实测 12-12 的主批在 source_dt=12-12，但 source_dt=12-11 也有 4 条
+        // 事件时间属于 12-12），min 会稳定得到 D-1，页面每天都会标黄。
+        assertTrue(renderedReconcileSql.contains("max_by(source_dt, n)"), renderedReconcileSql);
+        assertFalse(renderedReconcileSql.contains("min(source_dt)"), renderedReconcileSql);
+        // max_by 在最大计数那一行的 value 为 NULL 时整列返回 NULL，所以历史无投递日的行必须先排除
+        assertTrue(renderedReconcileSql.contains("source_dt IS NOT NULL"), renderedReconcileSql);
     }
 
     /**
@@ -991,7 +1061,7 @@ class PipelineCalendarServiceTest {
         queryFake.respond(2, result(List.of(Arrays.asList(DAY, "1200", "1",
                 String.valueOf(arrivedMs + 30 * 60 * 1000), String.valueOf(arrivedMs + 30 * 60 * 1000),
                 "ingest-1"))));
-        queryFake.respond(3, result(List.of(Arrays.asList(DAY, "1180", "1170", "1170", "1170", "0", "0"))));
+        queryFake.respond(3, result(List.of(Arrays.asList(DAY, "1180", "1170", "1170", "1170", "0", "0", DAY))));
         queryFake.respond(4, result(List.of(Arrays.asList(DAY, "1170", "8", "128000.00",
                 String.valueOf(processedMs), String.valueOf(processedMs), "1"))));
         queryFake.respond(5, result(List.of(Arrays.asList(DAY, "42", "1162", "128000.00",

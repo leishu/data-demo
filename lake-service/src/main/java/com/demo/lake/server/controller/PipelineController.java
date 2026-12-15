@@ -37,7 +37,7 @@ public class PipelineController {
     public record CalendarRequest(
             @Schema(description = "起始业务日 YYYY-MM-DD；矩阵缺省=to-13，月历缺省=to 所在月 1 日")
             LocalDate from,
-            @Schema(description = "结束业务日 YYYY-MM-DD；缺省=UTC 今天")
+            @Schema(description = "结束业务日 YYYY-MM-DD；缺省=展示时区今天（默认北京时间）")
             LocalDate to,
             @Schema(description = "源名；缺省取 lake.batch.ingest-source 目录名")
             String source,

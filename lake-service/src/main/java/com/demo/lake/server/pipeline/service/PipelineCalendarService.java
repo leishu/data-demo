@@ -150,6 +150,10 @@ public class PipelineCalendarService {
             ORDER BY period
             """;
 
+    /**
+     * 入湖账按投递日（{@code source_dt}）汇总；窗口内的行按日期进矩阵，{@code source_dt IS NULL}
+     * 的历史行不能被 BETWEEN 过滤掉——它在抽屉里单独列为「未归属 N 行」，不并进任何一天（§12.9）。
+     */
     private static final String ODS_SOURCE_DT_SQL = """
             SELECT source_dt AS dt,
                    row_cnt AS ingest_rows,
@@ -158,13 +162,24 @@ public class PipelineCalendarService {
                    CAST(to_unixtime(last_ingest) * 1000 AS BIGINT) AS last_ingest_ms,
                    last_run_id
             FROM (%s) AS accounting
-            WHERE source_dt BETWEEN ? AND ?
-            ORDER BY source_dt
+            WHERE source_dt IS NULL OR source_dt BETWEEN ? AND ?
+            ORDER BY source_dt NULLS LAST
             """;
 
+    /**
+     * 业务日口径 + 跨层对账 + 该业务日的事件来源投递日（{@code source_dt} 旁注，§7.2）。
+     *
+     * <p>{@code source_dt} 取本日事件里<b>占比最高</b>的那个投递日（众数），不是 {@code min}：
+     * 每一天都会混进几条「早到」事件（落在前一天的投递目录里），真实夹具上是每天 4–8 条，
+     * 而 {@code min} 会稳定取到 {@code D-1}，让页面每一天都标黄——正好是这条旁注要避免的噪声。
+     * 众数在「整批数据来自另一天的投递目录」（真正对不齐）时仍会翻到那一天，信号不丢。</p>
+     *
+     * <p>{@code source_dt IS NOT NULL}：迁移前的历史行没有投递日，而 Trino 的 {@code max_by}
+     * 遇到最大计数对应的 value 为 NULL 时整列返回 NULL，会把正常一天也标成「无投递日」。</p>
+     */
     private static final String RECONCILE_SQL = """
             WITH ev AS (
-              SELECT order_id, event_time, ingest_time, CAST(event_time AS DATE) AS dt
+              SELECT order_id, event_time, ingest_time, source_dt, CAST(event_time AS DATE) AS dt
               FROM %s
               WHERE event_time >= CAST(? AS TIMESTAMP) AND event_time < CAST(? AS TIMESTAMP)
             ),
@@ -179,6 +194,15 @@ public class PipelineCalendarService {
               FROM ev
               WHERE dt BETWEEN ? AND ?
               GROUP BY dt
+            ),
+            delivered AS (
+              SELECT dt, source_dt, count(*) AS n
+              FROM ev
+              WHERE source_dt IS NOT NULL
+              GROUP BY dt, source_dt
+            ),
+            dominant AS (
+              SELECT dt, max_by(source_dt, n) AS source_dt FROM delivered GROUP BY dt
             ),
             joined AS (
               SELECT l.dt, l.order_id, l.ingest_time, t.last_processed, s.order_id AS silver_order
@@ -197,10 +221,12 @@ public class PipelineCalendarService {
                             THEN 1 ELSE 0 END) AS late_missing,
                    sum(CASE WHEN j.silver_order IS NULL
                              AND j.last_processed IS NOT NULL AND j.ingest_time <= j.last_processed
-                            THEN 1 ELSE 0 END) AS stale_missing
+                            THEN 1 ELSE 0 END) AS stale_missing,
+                   d.source_dt
             FROM biz b
             LEFT JOIN joined j ON j.dt = b.dt
-            GROUP BY 1, 2, 3
+            LEFT JOIN dominant d ON d.dt = b.dt
+            GROUP BY b.dt, b.biz_rows, b.distinct_orders, d.source_dt
             ORDER BY 1
             """;
 
@@ -379,8 +405,11 @@ public class PipelineCalendarService {
             String sourceRaw) {
         LocalDate date = dateRaw;
         String source = source(sourceRaw);
-        PipelineCalendarView calendar = calendar(date, date, source,
-                PipelineAxis.BIZ_DATE.name(), PipelineView.MATRIX.name(), List.of());
+        // §6.2 / §6.4：抽屉不进缓存，每次现查。这里直接 load 而不走 cached：既不读也不写缓存，
+        // 也不与矩阵的 in-flight 合并，否则新鲜度仍被 120s TTL 绑住。
+        CacheKey key = new CacheKey(source, date, date, PipelineAxis.BIZ_DATE, PipelineView.MATRIX);
+        LoadedCalendar loaded = load(key);
+        PipelineCalendarView calendar = loaded.view();
         DayView day = calendar.days().getFirst();
         List<PipelineRunView> runs = queryRuns(date).rows().stream()
                 .map(PipelineCalendarService::toRunView)
@@ -405,6 +434,7 @@ public class PipelineCalendarService {
                 runs,
                 dq,
                 batches,
+                loaded.unattributedBronzeRows(),
                 nextAction(date, day),
                 day.completion(),
                 landingScans,
@@ -428,7 +458,7 @@ public class PipelineCalendarService {
                 proposed.complete(checked.value());
                 return checked.value();
             }
-            PipelineCalendarView loaded = load(key);
+            PipelineCalendarView loaded = load(key).view();
             long cachedAtNanos = System.nanoTime();
             if (cacheable(loaded)) {
                 pruneCache(cachedAtNanos, cacheTtlNanos());
@@ -505,7 +535,7 @@ public class PipelineCalendarService {
         }
     }
 
-    private PipelineCalendarView load(CacheKey key) {
+    private LoadedCalendar load(CacheKey key) {
         Instant now = clock.instant();
         long staleAfterMs = readinessTtlMinutes() * 60_000L;
         // §4.3 / §4.5：库存「新鲜」的判据是 checked_ms 落在 2 × readiness-ttl 之内（默认 6 小时），
@@ -564,6 +594,8 @@ public class PipelineCalendarService {
 
         Map<LocalDate, List<String>> landingByDate = byDate(landing.rows());
         Map<LocalDate, List<String>> odsSourceDtByDate = byDate(odsSourceDt.rows());
+        // source_dt 为 NULL 的迁移前历史行不归任何一天，抽屉单列（§12.9）；入湖账读不到时为 null
+        Long unattributedBronzeRows = unattributedBronzeRows(odsSourceDt);
         Map<LocalDate, List<String>> reconcileByDate = byDate(reconcile.rows());
         Map<LocalDate, List<String>> silverByDate = byDate(silver.rows());
         Map<LocalDate, List<String>> goldByDate = byDate(gold.rows());
@@ -586,6 +618,9 @@ public class PipelineCalendarService {
             List<String> reconcileRow = reconcileByDate.get(date);
             List<String> silverRow = silverByDate.get(date);
             List<String> goldRow = goldByDate.get(date);
+            LocalDate sourceDt = reconcile.available() && reconcileRow != null
+                    ? parseOutputDate(text(reconcileRow, 7))
+                    : null;
             List<List<String>> dayRuns = runsByDate.getOrDefault(date, List.of());
             List<List<String>> dayDq = dqByDate.getOrDefault(date, List.of());
             List<List<String>> dayProgress = progressByDate.getOrDefault(date, List.of());
@@ -628,6 +663,7 @@ public class PipelineCalendarService {
             boolean overdue = expected && inventoryFresh && landingNeedsAttention;
             days.add(new DayView(
                     date,
+                    sourceDt,
                     future,
                     expected,
                     overdue,
@@ -647,7 +683,7 @@ public class PipelineCalendarService {
         }
 
         KpiView kpi = kpi(days, todayArrived, runStateStoreCounts(), scan(landing, staleCutoffMs), key.axis());
-        return new PipelineCalendarView(
+        PipelineCalendarView view = new PipelineCalendarView(
                 key.source(),
                 key.from(),
                 key.to(),
@@ -657,6 +693,22 @@ public class PipelineCalendarService {
                 kpi,
                 List.copyOf(days),
                 calendarView(days, key.from(), key.to()));
+        return new LoadedCalendar(view, unattributedBronzeRows);
+    }
+
+    /** 入湖账里 {@code source_dt IS NULL} 的历史行数；入湖账读不到时返回 null（不伪造成 0）。 */
+    private static Long unattributedBronzeRows(QueryOutcome odsSourceDt) {
+        if (!odsSourceDt.available()) {
+            return null;
+        }
+        long rows = 0;
+        for (List<String> row : odsSourceDt.rows()) {
+            String sourceDt = text(row, 0);
+            if (sourceDt == null || sourceDt.isBlank()) {
+                rows += longValue(row, 1);
+            }
+        }
+        return rows;
     }
 
     /**
@@ -1752,6 +1804,10 @@ public class PipelineCalendarService {
     }
 
     private record QueryOutcome(boolean available, List<List<String>> rows) {
+    }
+
+    /** 一次 load 的产物：对外的矩阵视图 + 只给单日抽屉用的旁注事实。 */
+    private record LoadedCalendar(PipelineCalendarView view, Long unattributedBronzeRows) {
     }
 
     private record RunningCounts(int queued, int running) {

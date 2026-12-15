@@ -16,6 +16,8 @@ public record PipelineDayView(
         List<PipelineRunView> runs,
         List<PipelineDqCheckView> dq,
         List<PipelineBronzeBatchView> bronzeBatches,
+        /** bronze 中 `source_dt IS NULL` 的迁移前历史行数：不并进任何一天，抽屉单独列出；读不到入湖账时为 null */
+        Long unattributedBronzeRows,
         String nextAction,
         CompletionView completion,
         /** LANDING 的库存扫描原始行（一次扫描一行）；页面按 `arrivedMs` 聚成到达批次，`runId` 属扫描作业 */

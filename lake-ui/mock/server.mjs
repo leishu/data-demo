@@ -372,6 +372,8 @@ function mockPipelineDay(date, index, scanMs) {
     : { doneMs: adsDone, layer: 'ADS', basis: 'FIRST_DONE' }
   return {
     date,
+    // 投递日旁注：正常等于业务日；reingest 形状造出与业务日对不齐的投递日，用来验标黄
+    sourceDt: shape === 'reingest' ? shiftDate(date, 1) : date,
     future,
     expected: !future,
     overdue,
@@ -567,6 +569,7 @@ function buildPipelineDay(rawDate, source) {
       { check: 'silver_unique_order_id', severity: 'ERROR', observed: 0, threshold: 0, passed: true, detail: '0 dup', runId },
       { check: 'gold_net_revenue_consistency', severity: 'ERROR', observed: 0, threshold: 0, passed: !day.run.failed, detail: day.run.failed ? '3 rows diff' : '0 diff', runId }
     ],
+    unattributedBronzeRows: day.overall === 'PARTIAL' ? 7 : 0,
     bronzeBatches:
       day.cells[1].lastIngestMs === null
         ? []

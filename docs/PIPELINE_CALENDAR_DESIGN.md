@@ -534,7 +534,8 @@ ALTER TABLE ${catalog}.ops.data_readiness ADD COLUMNS (
   返回的是 `data/fixtures/orders` 或 `s3a://lake/landing/orders` 这一层），`ReadinessJob` 现在就是
   `new Path(root, "dt=" + date)`。写成 `sourceUri/*/dt=.../` 会扫到 0 个目录——上一版这里是错的。
   多源靠 `--source` / `platform.readiness.sources.*` 切换，不靠通配符。
-- 只认严格日期格式的目录名；其它目录忽略并打一行日志（不静默，避免"目录名写错就永远看不见"）。
+- 扫描不枚举根目录：按窗口逐日直接拼 `root/dt=YYYY-MM-DD` 路径（`ReadinessScanJob.scanDay`），
+  不存在"需要识别/忽略的其它目录名"——多出来的无关目录自然不会被读到，也不需要打忽略日志。
 - 每个目录一行：`file_count` = 非 `_` 开头的 `.parquet` 文件数；`bytes` = 这些文件的 `getLen()` 之和；
   `ready` = 目录存在且 `file_count >= platform.readiness.min-files`；`reason` 只在 `ready=false` 时写。
 - `arrived_ms`：目录下有 `_SUCCESS` 取它的 mtime，`arrival_basis='SUCCESS_MARKER'`；
@@ -678,6 +679,7 @@ V9b 回填了历史 `source_dt`、手工补过数——任何一条发生在汇�
   "days": [
     {
       "date": "2026-12-10",
+      "sourceDt": "2026-12-10",
       "future": false,
       "expected": true,
       "overdue": false,
@@ -734,6 +736,11 @@ V9b 回填了历史 `source_dt`、手工补过数——任何一条发生在汇�
 - `arrivalBasis`：**直读 `ops.data_readiness.arrival_basis`**（`SUCCESS_MARKER` / `FILE_MTIME` /
   `null`），不从 `reason` 派生——就绪日的 `reason` 是空的，派不出来（§5.3）。前端在 `FILE_MTIME`
   时给"到达时间仅供参考"，不要让人拿它做考核。
+- `days[].sourceDt`：这一天的 bronze 事件**占比最高**的投递日（众数，`max_by(source_dt, n)`）。
+  正常等于 `date`；只有整批数据来自别的投递目录时才不齐，页面标黄。**不能用 `min(source_dt)`**：
+  每天都有几条「早到」事件落在前一天的投递目录里（真实夹具上每天 4–8 条），`min` 会稳定取到
+  `D-1`，让每一天都标黄；而迟到事件（10%）不改变众数，所以这条旁注不会天天报警。
+  该日没有事件、或对账查询不可用时为 `null`（前端不画副标题）。
 - `kpi.range` 的五个计数是**这一天的整体状态**，不是某一层的状态，且**必须满足
   `done + partial + missing + noData + unknown == bizDates`**：`done` = 四层全 `OK`；
   `missing` = 任一层 `MISSING`；`partial` = 无 `MISSING` 但任一层 `PARTIAL`；`noData` = 全 `NO_DATA`；
@@ -790,6 +797,9 @@ V9b 回填了历史 `source_dt`、手工补过数——任何一条发生在汇�
   `data_readiness` 是 append-only，所以这是到达事实的**原始证据**；`repeat=true` 表示与前面某行
   是同一批文件（`arrived_ms` 相同）只是又扫了一遍。接口给原始扫描行（一次扫描一行），页面再按
   `arrivedMs` 聚成「到达批次」——同一批被扫 N 次只算一批，扫描次数退成一列（§7.2）；
+- `unattributedBronzeRows`：bronze 里 `source_dt IS NULL` 的迁移前历史行数（§12 风险 9）。
+  这些行无法归属到任何一天，所以不进 `cells[].ingestRows`、也不计入批次，抽屉里单独列一条；
+  入湖账读不到时为 `null`（不是 `0`——「不知道」不能读成「没有」）；
 - `layerWrites[]`：DWD/ADS 的写入痕迹（`layer/basis/atMs/runId`），每层至多两条——首次完成（带 `runId`；
   DWD 无记账时可退回 `EARLIEST_WRITE` 推断，`runId=null`）与 `LAST_WRITE`。`silver` 走 MERGE，未被碰过的旧行
   保留当时 `updated_at`，所以 `min(updated_at)` 即最早留存写入（`min == max` 时也可能只写过一次）；`gold` 走 INSERT OVERWRITE 全量刷新，
@@ -1000,7 +1010,7 @@ FROM %s WHERE logical_date BETWEEN ? AND ? ORDER BY checked_ms;
 
 | 列 | 来源 | 说明 |
 |---|---|---|
-| 数据日期 | `dt` | 主键；`source_dt` 作为副标题（对不齐时标黄） |
+| 数据日期 | `dt` | 主键；`days[].sourceDt`（当天事件**占比最高**的投递日，不是最早的那个）作为副标题，对不齐时标黄 |
 | 到达时间 | `LANDING.firstTimeMs`（首次到达，`first_arrived_ms`）+ `arrivalBasis` | 多个到达批次时主值给首次到达，副行写「共 N 批 · 近 lastTimeMs」；`_SUCCESS` 的 mtime；`FILE_MTIME` 时标"参考"（§5.3） |
 | 到达量 | `LANDING.bytes` / `files` | **不是行数**。行数只有入湖后才有，那是 `ingestRows`，重投会翻倍 |
 | ~~分区数~~ → **文件/批次** | `files` + `landing.rounds`（到达批次）+ `ods.batches`（入湖批次） | 单源单分区下"分区数"恒为 1，没有信息量；批次数才有。**两个批次必须分开写**：到达批次是落地库存按 `arrived_ms` 去重的批数（同一批被扫多次算 1 批，>1 = 重投过），入湖批次是 bronze 里该 `source_dt` 的 ingest run 数。两者不等是常态：到了还没处理（到达 1 · 入湖 0）、重投了但只 ingest 过第一批（到达 2 · 入湖 1）；只写一个「批次」会让人把入湖账误读成到达次数。`files` 与 `rounds` 来自库存扫描，`batches` 来自入湖账，对账查询失败不影响它们（§4.2）。`0 / 1` 是合法组合——落地目录没到过（0 文件），但 bronze 里有这一天历史回填的那一批 |
