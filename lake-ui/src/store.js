@@ -1,5 +1,6 @@
 import { reactive } from 'vue'
 import { api, fetchHealth } from './api'
+import { configureDisplayZone } from './utils'
 
 export const store = reactive({
   config: null,
@@ -18,6 +19,8 @@ export async function loadConfig(force = false) {
   store.loadingConfig = true
   try {
     store.config = await api.config()
+    // 展示时区只认后端下发的那一份（/api/config 的 display 段），前端不留第二份偏移量
+    configureDisplayZone(store.config?.display?.zone, store.config?.display?.offsetMinutes)
     store.configError = null
   } catch (e) {
     store.configError = e

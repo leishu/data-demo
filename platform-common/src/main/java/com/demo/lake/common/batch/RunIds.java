@@ -1,10 +1,10 @@
 package com.demo.lake.common.batch;
 
 import com.demo.lake.common.cli.Args;
+import com.demo.lake.common.config.PlatformConfig;
 import lombok.experimental.UtilityClass;
 
 import java.time.Instant;
-import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.UUID;
 
@@ -15,11 +15,14 @@ import java.util.UUID;
  * 被 lake-service 拉起时用服务端注入的 ID，{@code ops.batch_runs} 与 bronze 数据行里的
  * run_id 才会指向同一个批次。</p>
  *
- * <p>自编时形如 {@code run-2026-11-19-13-45-9a1aad3f9c2b}（时间部分按 {@code uuuu-MM-dd-HH-mm} 格式化，
- * 使用 JVM 本地时区，与页面开始/结束时间（浏览器本地）同源，让人看到的 ID 时间和行上的开始时间一致）：
+ * <p>自编时形如 {@code run-2026-11-19-13-45-9a1aad3f9c2b}（时间部分按 {@code uuuu-MM-dd-HH-mm} 格式化）：
  * 分钟级时间戳只是给人看的，唯一性靠后面 12 位十六进制随机后缀（48 位熵，同一分钟内多次运行也不会撞）。
  * 服务端与 spark-batch 共用 {@link #generate()}，保证两边生成的 ID 格式一致。
- * epoch 毫秒（{@code ops.batch_runs.started_ms}）本身没有时区，解析和显示各自以绝对时刻为准。</p>
+ * {@code ops.batch_runs.started_ms} 才是权威时刻，ID 上的时间不参与任何判断。</p>
+ *
+ * <p><b>时间部分用展示时区</b>（{@link PlatformConfig#DEFAULT_DISPLAY_ZONE}，默认北京），不用
+ * {@code ZoneId.systemDefault()}：作业跑在 UTC 的容器里是常态，跟页面渲染的北京时刻差 8 小时，
+ * 值班对单子时人会以为批次跑错了时段。口径见 {@code docs/TIME_SEMANTICS.md}。</p>
  */
 @UtilityClass
 public final class RunIds {
@@ -30,9 +33,9 @@ public final class RunIds {
     /** 命令行参数名；BatchApp 解析后会回填到 Args，作业侧直接读同一个键 */
     public static final String ARG = "run-id";
 
-    /** run id 的时间部分精确到分钟；用 JVM 本地时区，让 ID 上的时间与页面显示的开始时间一致 */
+    /** run id 的时间部分精确到分钟；用展示时区，让 ID 上的时间与页面显示的开始时间同源 */
     private static final DateTimeFormatter TIME =
-            DateTimeFormatter.ofPattern("uuuu-MM-dd-HH-mm").withZone(ZoneId.systemDefault());
+            DateTimeFormatter.ofPattern("uuuu-MM-dd-HH-mm").withZone(PlatformConfig.DEFAULT_DISPLAY_ZONE);
 
     /** 随机后缀取 UUID 的前 12 位十六进制（48 位熵）；太短会让同一分钟内的批量生成撞 ID */
     private static final int SUFFIX_HEX_LENGTH = 12;

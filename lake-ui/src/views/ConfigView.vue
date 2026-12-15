@@ -122,6 +122,13 @@ onMounted(reload)
               {{ cfg.query?.allowWrites ? 'true（SQL 守卫放开）' : 'false（只读）' }}
             </el-tag>
           </el-descriptions-item>
+          <el-descriptions-item v-if="cfg.display" label="展示时区">
+            <span class="mono">{{ cfg.display.zone }}</span>
+            <span class="faint note block">
+              时刻渲染与「今天」日界用它（偏移 {{ cfg.display.offsetMinutes }} 分钟）；
+              业务日 / 分区仍是 UTC 日（见 docs/TIME_SEMANTICS.md）
+            </span>
+          </el-descriptions-item>
         </el-descriptions>
         <span v-if="!cfg.trinoUrl" class="faint note">
           连接地址与连接池只有 BATCH / OPS 角色可见；查询上限对所有账号开放

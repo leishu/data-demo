@@ -1,12 +1,12 @@
 package com.demo.lake.common.batch;
 
 import com.demo.lake.common.cli.Args;
+import com.demo.lake.common.config.PlatformConfig;
 import org.junit.jupiter.api.Test;
 
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDateTime;
-import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.HashSet;
 import java.util.Set;
@@ -20,15 +20,32 @@ class RunIdsTest {
     private static final DateTimeFormatter TIME = DateTimeFormatter.ofPattern("uuuu-MM-dd-HH-mm");
 
     @Test
-    void generate生成符合格式且时间接近当前本地时间() {
+    void generate生成符合格式且时间落在展示时区() {
         String id = RunIds.generate();
         assertTrue(id.matches("run-\\d{4}-\\d{2}-\\d{2}-\\d{2}-\\d{2}-[0-9a-f]{12}"),
                 "ID 形状不对: " + id);
-        // 用 JVM 本地时区解析 ID 里的分钟级时间戳：回归到 UTC 会离当前本地时间差几小时，这里抓住
+        // 必须是展示时区（默认北京），不是 JVM 默认时区：在 UTC 容器里跑测试也要通过，
+        // 否则 ID 上的时间与页面显示的开始时间差 8 小时（TIME_SEMANTICS.md 规则 6）
         Instant idTime = LocalDateTime.parse(id.substring(4, 20), TIME)
-                .atZone(ZoneId.systemDefault()).toInstant();
+                .atZone(PlatformConfig.DEFAULT_DISPLAY_ZONE).toInstant();
         assertTrue(Duration.between(idTime, Instant.now()).abs().compareTo(Duration.ofMinutes(2)) <= 0,
-                "ID 时间偏离当前本地时间过远: " + idTime);
+                "ID 时间偏离展示时区当前时刻过远: " + idTime);
+    }
+
+    @Test
+    void generate不受JVM默认时区影响() {
+        // 把 JVM 默认时区拧到 UTC-8 也不能漂：时间部分只认展示时区
+        java.util.TimeZone original = java.util.TimeZone.getDefault();
+        try {
+            java.util.TimeZone.setDefault(java.util.TimeZone.getTimeZone("Etc/GMT+8"));
+            String id = RunIds.generate();
+            Instant idTime = LocalDateTime.parse(id.substring(4, 20), TIME)
+                    .atZone(PlatformConfig.DEFAULT_DISPLAY_ZONE).toInstant();
+            assertTrue(Duration.between(idTime, Instant.now()).abs().compareTo(Duration.ofMinutes(2)) <= 0,
+                    "ID 时间跟着 JVM 默认时区漂了: " + idTime);
+        } finally {
+            java.util.TimeZone.setDefault(original);
+        }
     }
 
     @Test

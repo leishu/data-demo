@@ -134,6 +134,13 @@ public RunsView list(int limit, String logicalDate) {
 }
 ```
 
+## 2.4 时间与时区：按 TIME_SEMANTICS.md
+
+- **存储与计算只用 UTC**：不写 `LocalDate.now()` / `LocalDateTime.now()` / `ZoneId.systemDefault()` / `SimpleDateFormat` / `Calendar.getInstance`。要「今天」就 `LocalDate.now(ZoneOffset.UTC)`；要「展示时区今天」就 `LocalDate.now(clock.withZone(PlatformConfig.displayZone()))`。
+- **JDBC 边界传无时区值**：`LocalDate` / `LocalDateTime` / `java.sql.Date`，不传 `java.sql.Timestamp` / `Instant` / `java.util.Date`（Trino JDBC 会用 JVM 默认时区把它们转成字面量，窗口整体偏 8 小时）。读时刻用 `toInstant()`，不用 `Timestamp.toString()`。
+- **时区常量单一来源**：`PlatformConfig.DEFAULT_DISPLAY_ZONE`（可配 `platform.display.timezone`）→ `/api/config` 的 `display` 段 → 前端 `utils.js` 的 `displayZone`。禁止在页面/服务里再写 `+08:00`。
+- 六条硬规则、边界速查表与反例见 [TIME_SEMANTICS.md](TIME_SEMANTICS.md)；门禁：`bin/test.sh -pl platform-common -Dtest=TimeSemanticsGuardTest`。
+
 ## 3. 一行一条语句
 
 - **一行只写一条语句**：分号后直接换行，不要把两条语句挤在同一行；`for` 三段式例外。

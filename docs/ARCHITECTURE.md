@@ -33,6 +33,9 @@ Iceberg 是存储/表格式层（format-version=2）；catalog：本地为 hadoo
 
 ## 2. 时间模型（权威口径）
 
+> 完整口径（六条硬规则、边界类型白名单、反例、机器门禁）见 [TIME_SEMANTICS.md](TIME_SEMANTICS.md)。
+> 本节只讲数据侧（湖表）怎么存，展示侧怎么画不看这里。
+
 - 会话时区钉死为 UTC：`spark.sql.session.timeZone=UTC`（PlatformConfig 的 sparkConf 生成）。
 - **运行/元数据时间的权威表示是 epoch 毫秒**（`bigint`），编进 schema，不靠会话时区解释：`ops.batch_runs` 的 `started_ms/finished_ms`、`ops.dq_results.checked_ms`、`ops.lineage_runs.recorded_ms`、`ops.layer_progress.first_done_ms` 都是绝对时刻，由 JVM 侧（`Instant.toEpochMilli()` / `System.currentTimeMillis()`）写入（`unix_millis` 只出现在 V1b 迁移里，用来把旧的 `started_at/finished_at` 墙钟回填成 epoch）。
 - 业务表的 `event_time` 仍是 `TIMESTAMP`，靠上一条的 UTC 会话时区保证解释唯一。

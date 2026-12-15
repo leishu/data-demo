@@ -158,6 +158,9 @@ const config = {
     'formatVersion=2 writeMode=copy-on-write hiveUri=- s3Auth=-',
   catalog: CATALOG,
   database: DATABASE,
+  // 展示时区：与服务端 /api/config 的 display 段同形（TIME_SEMANTICS.md 规则 6）。
+  // 前端的时刻渲染、日期控件锚点都从这里来，mock 下也要给
+  display: { zone: 'Asia/Shanghai', offsetMinutes: 480 },
   warehouse: '/home/leishu/IdeaProjects/data-demo/warehouse',
   writeMode: 'copy-on-write',
   trinoUrl: 'jdbc:trino://127.0.0.1:8080/iceberg/lake',

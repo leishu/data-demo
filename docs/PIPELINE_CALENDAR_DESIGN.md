@@ -351,10 +351,13 @@ gold 由 `status <> 'CANCELLED'` 排除，差额落在恒等式 1 里，不进 `
 **到期期限不变。** `platform.pipeline.arrival-deadline-hour` 仍然按 UTC 小时配（默认 `6`），
 判定用绝对时刻；页面把它显示成北京时间 14:00。换算只发生在渲染层，改时绝不参与判定。
 
-**实现必须成对。** 服务端 `PipelineCalendarService.DISPLAY_ZONE`（`Asia/Shanghai`）与前端
-`lake-ui/src/utils.js` 的 `DISPLAY_TZ_OFFSET_MS` 是同一个决定的两半：只改一边，到达时刻会落在
-相邻那一天的柱子上（柱子按北京日归集、tooltip 写着 UTC 或反之）。中国大陆 1991 年后无夏令时，
-固定 `+08:00` 即可，不依赖 Intl 的时区数据库。
+**单一来源（已落地）。** 展示时区只有一处定义：`PlatformConfig.DEFAULT_DISPLAY_ZONE`
+（`Asia/Shanghai`，可配 `platform.display.timezone`）。服务端`PipelineCalendarService`
+从 `PlatformConfig.displayZone()` 取它算日界，`RunIds` 取它算 id 的时间部分，
+`GET /api/config` 的 `display` 段（`zone` / `offsetMinutes`）把它下发给前端，
+`lake-ui/src/utils.js` 的 `displayZone` 只负责接住，不再自己写 `+08:00`。
+以前那张「服务端 `DISPLAY_ZONE` 与前端 `DISPLAY_TZ_OFFSET_MS` 必须成对改」的约定已经取消——
+两处各写一个数字就是柱子错位那类最难查的 bug。口径见 [TIME_SEMANTICS.md](TIME_SEMANTICS.md) 规则 6。
 
 ### 4.7 首次完成记账：`ops.layer_progress`
 
@@ -1437,9 +1440,11 @@ P1 第一条依赖本设计的口径：水位线本身就是"上游最新一天"
    抽屉里单列"未归属 N 行"，不并进任何一天。
 10. **时区两套、缺一不可**：**数据侧**全部按 UTC（`platform.spark.timezone` 默认 UTC）——分区
     `dt`/`source_dt`、业务日、到期期限；改这个等于改契约，必须同步本文与 `ARCHITECTURE.md`
-    （与 G02 §3.1 同一约定）。**展示侧**按北京时间（`DISPLAY_ZONE` / `utils.DISPLAY_TZ_OFFSET_MS`，
-    §4.6）：时刻、缺省窗口的「今天」、`kpi.today` 与 `arrivalDays` 的日界。两处口径不同是**故意的**，
-    但它们各自都必须只有一份——服务端与前端各改一半，会让到达时刻落在相邻那一天的柱子上。
+    （与 G02 §3.1 同一约定）。**展示侧**按展示时区（默认北京；唯一来源是
+    `PlatformConfig.DEFAULT_DISPLAY_ZONE` → `/api/config` 的 `display` 段 → 前端 `utils.displayZone`，
+    §4.6 与 [TIME_SEMANTICS.md](TIME_SEMANTICS.md) 规则 6）：时刻、缺省窗口的「今天」、`kpi.today`
+    与 `arrivalDays` 的日界。两处口径不同是**故意的**，但展示侧只能有一份偏移量——
+    服务端与前端各写一个 `+08:00`，会让到达时刻落在相邻那一天的柱子上。
     `future` 留在 UTC：北京 08:00 前，北京时间的今天这一天的业务日还没开始（§4.6）。
 11. **对账窗口右边界**：`to + 1` 天的缓冲区只能挡住"次日事件已到"的情况；如果上游的事件时间
     乱序超过一天（旧事件补投），最后两天的 `staleMissing` 会有噪声。这是事件时间本身的性质，

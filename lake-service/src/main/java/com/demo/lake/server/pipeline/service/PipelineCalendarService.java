@@ -88,14 +88,15 @@ public class PipelineCalendarService {
      *
      * <p><b>不改数据契约</b>：湖表分区 {@code dt}/{@code source_dt}、业务日、到期期限仍是 UTC
      * （{@code platform.spark.timezone=UTC}、{@code arrival-deadline-hour} 按 UTC 小时配）。
+     * 取值来自 {@link PlatformConfig#displayZone()}（默认 {@code Asia/Shanghai}），全仓只有那一个定义。
      * 「业务日 D」覆盖北京时间 D 08:00 → D+1 08:00，所以 {@code future} 仍按 UTC 今天判：
      * 北京 08:00 前，北京时间今天这一天的业务日事实上还没开始，标「未来」比标「未扫描」诚实
      * （后者会被计入「有缺口」，每天凌晨造一次假告警）。见 {@code PIPELINE_CALENDAR_DESIGN.md} §12.10。</p>
      *
-     * <p>前端 {@code lake-ui/src/utils.js} 的 {@code DISPLAY_TZ_OFFSET_MS} 必须与这里一致，
-     * 否则页面显示的到达时刻会落在错的到达日柱子上。</p>
+     * <p>前端不再自己硬编码偏移量：{@code GET /api/config} 的 {@code display.offsetMinutes}
+     * 就是这里算出来的值（{@code TIME_SEMANTICS.md} 规则 6），两边不会再各自漂。</p>
      */
-    private static final ZoneId DISPLAY_ZONE = ZoneId.of("Asia/Shanghai");
+    private final ZoneId displayZone;
 
     /**
      * 落地库存：每天取「最近一次扫描」那一行给当前事实（文件数/字节/是否就绪），
@@ -361,6 +362,7 @@ public class PipelineCalendarService {
         this.properties = properties;
         this.runStateStore = runStateStore;
         this.clock = clock;
+        this.displayZone = platformConfig.displayZone();
     }
 
     /** 查询区间；from/to/source/axis 均可省略，默认近 14 个业务日、矩阵视图。 */
@@ -379,7 +381,7 @@ public class PipelineCalendarService {
      * 月历默认「今天所在的整月」——月历首屏如果不是完整一个月，看到的是跨月的两周碎片，
      * 既不像月历也不能回答「这个月哪天有缺口」。显式给了 from/to 时两视图都照用。</p>
      *
-     * <p>缺省的「今天」取展示时区（{@link #DISPLAY_ZONE}）：页面把时刻画成北京时间，
+     * <p>缺省的「今天」取展示时区（{@link #displayZone}）：页面把时刻画成北京时间，
      * 日期控件里却写着昨天的日期，是最容易被当成「时区还没改」的那种错。</p>
      */
     public PipelineCalendarView calendar(
@@ -625,7 +627,7 @@ public class PipelineCalendarService {
         Map<LocalDate, List<List<String>>> progressByDate = groupByDate(progress.rows());
 
         // 「这一天开始了没有」按 UTC 日判（业务日就是 UTC 日标签）：北京 08:00 前，
-        // 北京时间的今天其实还没开始，标 future 比标「未扫描」诚实。展示时刻另按 DISPLAY_ZONE。
+        // 北京时间的今天其实还没开始，标 future 比标「未扫描」诚实。展示时刻另按 displayZone。
         LocalDate utcToday = LocalDate.now(clock.withZone(ZoneOffset.UTC));
         int arrivalDeadlineHour = arrivalDeadlineHour();
         int reconcileGraceDays = reconcileGraceDays();
@@ -793,14 +795,14 @@ public class PipelineCalendarService {
      */
     private List<Object> todayArrivedParams(String source) {
         LocalDate today = todayInDisplayZone();
-        long todayStartMs = today.atStartOfDay(DISPLAY_ZONE).toInstant().toEpochMilli();
-        long todayEndMs = today.plusDays(1).atStartOfDay(DISPLAY_ZONE).toInstant().toEpochMilli();
-        long yesterdayStartMs = today.minusDays(1).atStartOfDay(DISPLAY_ZONE).toInstant().toEpochMilli();
+        long todayStartMs = today.atStartOfDay(displayZone).toInstant().toEpochMilli();
+        long todayEndMs = today.plusDays(1).atStartOfDay(displayZone).toInstant().toEpochMilli();
+        long yesterdayStartMs = today.minusDays(1).atStartOfDay(displayZone).toInstant().toEpochMilli();
         return List.of(source, todayStartMs, todayEndMs, yesterdayStartMs, todayStartMs);
     }
 
     private LocalDate todayInDisplayZone() {
-        return LocalDate.now(clock.withZone(DISPLAY_ZONE));
+        return LocalDate.now(clock.withZone(displayZone));
     }
 
     /**
@@ -1308,7 +1310,7 @@ public class PipelineCalendarService {
                 text(row, 1));
     }
 
-    private static KpiView kpi(
+    private KpiView kpi(
             List<DayView> days,
             QueryOutcome todayArrived,
             RunningCounts runningCounts,
@@ -1358,18 +1360,18 @@ public class PipelineCalendarService {
     /**
      * ARRIVAL_DATE：只重排已返回的 days，按 arrived_ms 的**展示时区日期**聚合到达量；不改 days[]。
      *
-     * <p>「哪天到的」是时刻问题，跟页面显示的时刻用同一个日界（{@link #DISPLAY_ZONE}）：
+     * <p>「哪天到的」是时刻问题，跟页面显示的时刻用同一个日界（{@link #displayZone}）：
      * 若这里按 UTC 日、页面按北京时间显示，北京时间 00:00–08:00 到的批次会挂在前一日的柱子上，
      * 柱子的 tooltip 却写着第二天的时刻——两处口径必须一致。</p>
      */
-    private static List<PipelineCalendarView.ArrivalKpiView> arrivalDays(List<DayView> days) {
+    private List<PipelineCalendarView.ArrivalKpiView> arrivalDays(List<DayView> days) {
         Map<LocalDate, List<DayView>> daysByArrivalDate = new java.util.TreeMap<>();
         for (DayView day : days) {
             if (day.cells().isEmpty() || day.cells().getFirst().arrivedMs() == null) {
                 continue;
             }
             Long arrivedMs = day.cells().getFirst().arrivedMs();
-            LocalDate arrivalDate = Instant.ofEpochMilli(arrivedMs).atZone(DISPLAY_ZONE).toLocalDate();
+            LocalDate arrivalDate = Instant.ofEpochMilli(arrivedMs).atZone(displayZone).toLocalDate();
             daysByArrivalDate.computeIfAbsent(arrivalDate, ignored -> new ArrayList<>()).add(day);
         }
         List<PipelineCalendarView.ArrivalKpiView> out = new ArrayList<>();

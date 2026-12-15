@@ -1,3 +1,5 @@
+import { reactive } from 'vue'
+
 export function fmtDuration(ms) {
   if (ms === null || ms === undefined) return '—'
   if (ms < 1000) return `${ms} ms`
@@ -17,14 +19,37 @@ export function fmtDuration(ms) {
  * 不跟浏览器时区漂：同一个分享链接在两台机器上显示不同的话，截图、工单、值班交接
  * 全对不上（`PIPELINE_CALENDAR_DESIGN.md` §12.10）。
  *
- * 中国大陆 1991 年之后不再实行夏令时，所以固定 +08:00 就够，不必带 Intl 的时区数据库。
- * 改这里必须同步改服务端 `PipelineCalendarService.DISPLAY_ZONE`（默认 `Asia/Shanghai`），
- * 否则「今日到达」「到达日归集」用的日界会和页面显示差一天。
+ * **偏移量不在前端写死**：`GET /api/config` 的 `display.offsetMinutes` 是唯一来源
+ * （服务端 `platform.display.timezone` → 默认 `Asia/Shanghai`）。两个地方各写一个 +08:00，
+ * 改了配置之后就会变成「柱子错位」这种最难查的 bug（`TIME_SEMANTICS.md` 规则 6）。
+ * 下面的默认值只在配置还没拉到时持家，与默认配置一致。
  */
-const DISPLAY_TZ_OFFSET_MS = 8 * 60 * 60 * 1000
+export const displayZone = reactive({
+  zone: 'Asia/Shanghai',
+  offsetMs: 8 * 60 * 60 * 1000,
+  label: '北京时间（UTC+8）'
+})
 
-/** 页面上标注时间口径时统一用这句，避免各处各写一种说法 */
-export const DISPLAY_TZ_LABEL = '北京时间（UTC+8）'
+const ZONE_LABELS = { 'Asia/Shanghai': '北京时间' }
+
+/**
+ * 用后端下发的展示时区投影页面渲染：`offsetMinutes` 是相对 UTC 的分钟数。
+ * 值不合法就保留当前值（宁可用默认，也不要拿 NaN 去渲染日界）。
+ */
+export function configureDisplayZone(zone, offsetMinutes) {
+  if (!zone || typeof offsetMinutes !== 'number' || !Number.isFinite(offsetMinutes)) return
+  displayZone.zone = zone
+  displayZone.offsetMs = offsetMinutes * 60 * 1000
+  displayZone.label = `${ZONE_LABELS[zone] || zone}（${formatOffset(offsetMinutes)}）`
+}
+
+function formatOffset(offsetMinutes) {
+  const sign = offsetMinutes < 0 ? '-' : '+'
+  const abs = Math.abs(offsetMinutes)
+  const hours = Math.floor(abs / 60)
+  const minutes = abs % 60
+  return minutes === 0 ? `UTC${sign}${hours}` : `UTC${sign}${pad2(hours)}:${pad2(minutes)}`
+}
 
 /**
  * 解析成绝对时刻。裸时间串（没有 `Z`、也没有 `±hh:mm`）按 UTC 解释：
@@ -51,7 +76,7 @@ function parseInstant(value) {
 function displayParts(value) {
   const instant = parseInstant(value)
   if (!instant) return null
-  const shifted = new Date(instant.getTime() + DISPLAY_TZ_OFFSET_MS)
+  const shifted = new Date(instant.getTime() + displayZone.offsetMs)
   return {
     year: shifted.getUTCFullYear(),
     month: shifted.getUTCMonth() + 1,

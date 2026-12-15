@@ -30,6 +30,10 @@ import java.sql.SQLNonTransientConnectionException;
 import java.sql.SQLTransientConnectionException;
 import java.sql.Statement;
 import java.sql.Timestamp;
+import java.time.Instant;
+import java.time.LocalDateTime;
+import java.time.OffsetDateTime;
+import java.time.ZonedDateTime;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -161,7 +165,7 @@ public class QueryService {
                 try (PreparedStatement stmt = conn.prepareStatement(safeSql)) {
                     stmt.setQueryTimeout(properties.getQuery().getTimeoutSeconds());
                     for (int i = 0; i < params.length; i++) {
-                        stmt.setObject(i + 1, params[i]);
+                        stmt.setObject(i + 1, jdbcParam(params[i]));
                     }
                     try (ResultSet rs = stmt.executeQuery()) {
                         return read(rs, limit, start, safeSql, quiet);
@@ -507,6 +511,26 @@ public class QueryService {
         return false;
     }
 
+    /**
+     * JDBC 参数守卫：只准传「无时区值」——{@code LocalDate} / {@code LocalDateTime} / {@code java.sql.Date}
+     * / 数字 / 字符串。
+     *
+     * <p>把 {@code java.sql.Timestamp}、{@code java.util.Date}、{@code Instant} 送进 Trino JDBC 的
+     * {@code setObject} 会被驱动用 {@code toLocalDateTime()}（JVM 默认时区）转成 SQL 字面量：在 +08:00
+     * 的机器上 {@code 2026-12-11T00:00Z} 变成 {@code TIMESTAMP '2026-12-11 08:00:00'}，查询窗口整体
+     * 平移 8 小时，而且换一台时区不同的机器结果就变。这类参数在调用点就该是 {@code LocalDateTime}，
+     * 到这里说明上游搞错了，宁可报错也不要静默出错（{@code docs/TIME_SEMANTICS.md} 规则 4）。</p>
+     */
+    private static Object jdbcParam(Object param) {
+        if (param instanceof Timestamp
+                || param instanceof Instant
+                || param instanceof java.util.Date && !(param instanceof java.sql.Date)) {
+            throw new IllegalArgumentException(
+                    "JDBC 参数不能是时刻类型（请传 LocalDate/LocalDateTime）: " + param.getClass().getName());
+        }
+        return param;
+    }
+
     /** QueryStats 的字段随驱动版本变，只取 toString，避免绑死内部 API */
     private static String stats(ResultSet rs) {
         try {
@@ -531,6 +555,17 @@ public class QueryService {
             case Timestamp timestamp -> {
                 // 不能用 Timestamp.toString()：它按 JVM 默认时区渲染，会把 UTC 时刻显示成 +8
                 return timestamp.toInstant().toString();
+            }
+            case LocalDateTime wallClock -> {
+                // Trino 的 timestamp / timestamp(6) 列回来的是 LocalDateTime（无时区），值就是 UTC 墙钟
+                // （服务端会话 timezone=UTC）。补一个 Z 把它变成字面的绝对时刻，调用方不必猜口径
+                return wallClock + "Z";
+            }
+            case OffsetDateTime offset -> {
+                return offset.toInstant().toString();
+            }
+            case ZonedDateTime zoned -> {
+                return zoned.toInstant().toString();
             }
             default -> {
             }

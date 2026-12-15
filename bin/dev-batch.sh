@@ -93,7 +93,14 @@ new_run_id() {
   suffix="$(cat /proc/sys/kernel/random/uuid 2>/dev/null | tr -d '-' | cut -c1-6)"
   [[ -n "${suffix}" ]] || suffix="$(uuidgen 2>/dev/null | tr -d '-' | cut -c1-6 | tr 'A-Z' 'a-z')"
   [[ -n "${suffix}" ]] || suffix="$(printf '%06x' $(( (RANDOM * 32768 + RANDOM) % 16777216 )))"
-  printf 'run-%s-%s' "$(date +%Y-%m-%d-%H-%M)" "${suffix}"
+  # 时间部分按展示时区（与 RunIds/TIME_SEMANTICS.md 规则 6 同源）：本机 date 直接取会用 JVM 之外
+  # 的时区（容器里常是 UTC），同一批次的 ID 时间和页面上的开始时间会差几小时。
+  # 时区取配置项 platform.display.timezone，缺省与 PlatformConfig.DEFAULT_DISPLAY_ZONE 一致。
+  local display_tz
+  display_tz="$(sed -n 's/^platform\.display\.timezone[[:space:]]*=[[:space:]]*//p' \
+    "${ROOT}/conf/platform.properties" 2>/dev/null | tail -1)"
+  [[ -n "${display_tz}" ]] || display_tz="Asia/Shanghai"
+  printf 'run-%s-%s' "$(TZ="${display_tz}" date +%Y-%m-%d-%H-%M)" "${suffix}"
 }
 
 RUN_ID="$(arg_run_id "$@")"

@@ -6,7 +6,7 @@ import { Loading } from '@element-plus/icons-vue'
 import { api } from '@/api'
 import {
   copyText,
-  DISPLAY_TZ_LABEL,
+  displayZone,
   fmtDate,
   fmtDuration,
   fmtFailureClass,
@@ -1276,7 +1276,7 @@ watch(
             <b class="mono">{{ statusRow.date }}</b>
             <span class="sep"></span>
             <span class="faint">到达</span>
-            <b class="mono" :title="`${arrivalTitle(statusRow)}；${DISPLAY_TZ_LABEL}`">
+            <b class="mono" :title="`${arrivalTitle(statusRow)}；${displayZone.label}`">
               {{ fmtMinute(arrivalFirstMs(statusRow)) }}
             </b>
             <span>{{ fmtBytes(statusRow.landing.bytes) }} / {{ fmtNum(statusRow.landing.files) }} 文件</span>
@@ -1312,7 +1312,7 @@ watch(
           <span class="faint">60s 轮询 · 服务端缓存 120s · 页面切到后台时暂停</span>
           <!-- 这句是整页时区口径的锚：数据按 UTC 日切，人看的时刻按北京时间，两者不是一回事 -->
           <span class="faint" title="湖表分区 dt / source_dt 是 UTC 自然日，业务日 D 覆盖北京时间 D 08:00 到 D+1 08:00">
-            时刻均为{{ DISPLAY_TZ_LABEL }} · 业务日按 UTC 日（北京 08:00 起算）
+            时刻均为{{ displayZone.label }} · 业务日按 UTC 日（北京 08:00 起算）
           </span>
         </div>
       </el-card>
@@ -1662,7 +1662,7 @@ watch(
           <span class="legend-item">斜纹 = 未知</span>
           <span class="legend-item" title="业务日按 UTC 日切割：D 覆盖北京时间 D 08:00 到 D+1 08:00。今天这一列在 08:00 前仍算「未来」——这段数据还没开始产生">虚线框 = 未来</span>
           <span class="legend-item" title="服务端只发绝对时刻，页面统一换算成北京时间；业务日 / 分区仍是 UTC 日">
-            时间均为{{ DISPLAY_TZ_LABEL }}
+            时间均为{{ displayZone.label }}
           </span>
         </div>
       </el-card>

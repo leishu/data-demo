@@ -136,6 +136,7 @@ mvn -pl lake-service -am package          # 必须 JDK 21
 9. **所有注解独占一行**：类/字段/方法/参数/局部变量上的注解，无论有参无参（含 `@Override`、`@PathVariable`），一律不与其他注解或声明同行；有门禁（`AnnotationLocation` + 参数注解正则）。见 [docs/CODING_STANDARDS.md](docs/CODING_STANDARDS.md)「注解独占一行」。
 10. **Controller 请求方法业务参数 >2 收拢到 `*Request`**：`@RequestBody` 参数名一律 `request`；`Principal`/`ServerHttpRequest` 等容器注入不算业务参数；GET 要收拢就改 POST（fetch 禁止 GET 带 body），同步改前端/脚本与安全角色映射。有门禁（ArchUnit）。见 [docs/CODING_STANDARDS.md](docs/CODING_STANDARDS.md)「Controller 请求方法的参数收拢」。
 11. **日期参数用 `LocalDate` 不用 String**：HTTP 边界（body/path/query）与 service 签名都用 `LocalDate`，不要在各处重复 `LocalDate.parse`；空白/null 由 service 派生缺省，非法日期由 `support/ApiDates` 统一映射到 BATCH_KEY_INVALID。见 [docs/CODING_STANDARDS.md](docs/CODING_STANDARDS.md)「日期参数用 LocalDate」。
+12. **时间口径按 [docs/TIME_SEMANTICS.md](docs/TIME_SEMANTICS.md)**：存储与计算只用 UTC（`LocalDate.now()` / `ZoneId.systemDefault()` / `SimpleDateFormat` 一律不写）· 业务日 = UTC 日标签 · 北京时间只做展示与「今天」日界 · JDBC 边界传 `LocalDate`/`LocalDateTime` 不传 `Timestamp` · 绝对时刻用 epoch 毫秒 · 时区常量只有 `PlatformConfig.DEFAULT_DISPLAY_ZONE` 一处。门禁：`bin/test.sh -pl platform-common -Dtest=TimeSemanticsGuardTest`。
 
 ## 5. 常见踩坑（已记录在 README 但 AI 每人都会重掉）
 
@@ -158,6 +159,7 @@ mvn -pl lake-service -am package          # 必须 JDK 21
 | spark-batch 作业逻辑 | `bin/test.sh -pl spark-batch` + `bin/dev-batch.sh --job <job>` |
 | lake-service 行为 | `bin/test.sh -pl lake-service`（JDK 21）+ `bin/smoke.sh`；要打产物用 `bin/build.sh -pl lake-service -am` |
 | lake-ui 页面 | `npm --prefix lake-ui run build`；本地联调用 `npm --prefix lake-ui run dev`（5173，/api 代理 8088）或 `npm --prefix lake-ui run mock`（无后端时 4173） |
+| 改时间/时区/日界相关代码 | `bin/test.sh -pl platform-common -Dtest=TimeSemanticsGuardTest` + `bin/test.sh -pl lake-service`；规则见 [docs/TIME_SEMANTICS.md](docs/TIME_SEMANTICS.md) |
 | 新增/改名类或变量 | `mvn -B -ntp validate`（Checkstyle 命名 + 格式门禁，含注解独占一行）+ `bin/test.sh -pl lake-service`（ArchUnit）；规则见 [docs/NAMING.md](docs/NAMING.md) / [docs/CODING_STANDARDS.md](docs/CODING_STANDARDS.md) |
 | 备份/恢复脚本或门控（G03） | `bash -n bin/backup.sh bin/restore.sh` + `bin/backup.sh --scope full --dry-run` + `bin/restore.sh --backup <id> --backup-root <dir> --target <dir> --dry-run` + `bin/test.sh -pl spark-batch -Dtest=BackupManifestTest,BackupFreshnessGuardTest,MaintainJobTest,RetentionGateTest,RestoreVerifyJobTest` + `bin/test.sh -pl lake-service -Dtest=RestoreResetSqlTest,StateDbDdlTest`；台账与步骤见 [docs/BACKUP_RESTORE.md](docs/BACKUP_RESTORE.md) |
 
@@ -165,6 +167,7 @@ mvn -pl lake-service -am package          # 必须 JDK 21
 
 - [README.md](README.md)：操作手册（快速开始、集群接入、CI、排错）
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)：数据流 + 设计决策（CoW、UTC、语义层、只读守卫）
+- [docs/TIME_SEMANTICS.md](docs/TIME_SEMANTICS.md)：时间口径的唯一权威（六条硬规则 + 边界速查表 + 反例；写时间相关代码前必读，门禁 `TimeSemanticsGuardTest`）
 - [docs/PRODUCTION_GAP.md](docs/PRODUCTION_GAP.md)：从 demo 到生产的差距分析（已覆盖能力 + P0/P1/P2 gap + 实施顺序）
 - [docs/G01_DESIGN.md](docs/G01_DESIGN.md)：G01 接入边界/ schema 契约/回填隔离的实施设计（已落地 + 未覆盖项）
 - [docs/G02_DESIGN.md](docs/G02_DESIGN.md)：G02 编排/依赖/失败恢复的实施设计（数据模型、退出码契约、PR 拆分）

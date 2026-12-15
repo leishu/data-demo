@@ -11,6 +11,8 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.time.Instant;
+import java.time.ZoneId;
 import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
@@ -34,6 +36,15 @@ public final class PlatformConfig {
     public static final String ENV_PREFIX = "LAKE_";
     private static final String DEFAULTS_RESOURCE = "platform-defaults.properties";
     private static final String DEFAULT_FILE = "conf/platform.properties";
+
+    /**
+     * 展示时区的默认值（{@code Asia/Shanghai}）：页面渲染、Pipeline 的「今天」日界、run id 的时间部分
+     * 都指向这一个定义，全仓只有这里出现一次时区字面量。
+     *
+     * <p><b>不改数据契约</b>：湖表分区 {@code dt}/{@code source_dt}、业务日、到期期限一律 UTC
+     * （{@code spark.sql.session.timeZone} 默认 {@code UTC}）。口径见 {@code docs/TIME_SEMANTICS.md}。</p>
+     */
+    public static final ZoneId DEFAULT_DISPLAY_ZONE = ZoneId.of("Asia/Shanghai");
 
     private final Properties properties;
 
@@ -219,6 +230,23 @@ public final class PlatformConfig {
         }
         return String.format("jdbc:trino://%s:%d/%s/%s",
                 trinoHost(), trinoPort(), catalogName(), database());
+    }
+
+    // ------------------------------------------------------------------ 时间口径
+
+    /**
+     * 展示时区：只决定「绝对时刻怎么画成人读的时间」「人看的今天从几点起算」，不改任何数据契约。
+     *
+     * <p>可配 {@code platform.display.timezone}，默认 {@code Asia/Shanghai}。前端不再自己硬编码
+     * 偏移量，改由 {@code GET /api/config} 的 {@code display} 段下发（{@code TIME_SEMANTICS.md} 规则 6）。</p>
+     */
+    public ZoneId displayZone() {
+        return ZoneId.of(get("platform.display.timezone", DEFAULT_DISPLAY_ZONE.getId()));
+    }
+
+    /** 展示时区此刻相对 UTC 的偏移分钟数（北京时间 {@code 480}）；跨日界换算用秒级精度会不够，所以给毫秒方乘 60000 */
+    public int displayOffsetMinutes() {
+        return displayZone().getRules().getOffset(Instant.now()).getTotalSeconds() / 60;
     }
 
     // ------------------------------------------------------------------ 可观测

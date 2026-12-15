@@ -263,7 +263,7 @@ public class QueryController {
      * 关掉鉴权时按开发模式全量回显。
      */
     @Operation(summary = "生效配置回显",
-            description = "QUERY 只回显目录名与查询上限；BATCH/OPS 额外回显连接与作业执行拓扑")
+            description = "QUERY 只回显目录名、查询上限与展示时区；BATCH/OPS 额外回显连接与作业执行拓扑")
     @GetMapping("/config")
     public Mono<Map<String, Object>> config(@Parameter(hidden = true) Principal principal) {
         return Mono.fromSupplier(() -> configMap(principal));
@@ -275,6 +275,13 @@ public class QueryController {
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("catalog", platformConfig.catalogName());
         out.put("database", platformConfig.database());
+
+        // 展示时区：前端渲染时刻/「今天」日界的唯一来源，不给页面自己硬编码 +08:00 的机会。
+        // 对外面（QUERY 角色）也下发：它跟拓扑无关，改不了数据口径（docs/TIME_SEMANTICS.md 规则 6）
+        Map<String, Object> display = new LinkedHashMap<>();
+        display.put("zone", platformConfig.displayZone().getId());
+        display.put("offsetMinutes", platformConfig.displayOffsetMinutes());
+        out.put("display", display);
 
         Map<String, Object> query = new LinkedHashMap<>();
         query.put("maxRows", properties.getQuery().getMaxRows());

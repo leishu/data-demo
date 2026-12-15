@@ -1,5 +1,6 @@
 package com.demo.lake.server.controller;
 
+import com.demo.lake.common.config.PlatformConfig;
 import com.demo.lake.server.pipeline.model.PipelineCalendarView;
 import com.demo.lake.server.pipeline.model.PipelineCalendarView.CalendarView;
 import com.demo.lake.server.pipeline.model.PipelineCalendarView.KpiView;
@@ -122,7 +123,8 @@ class PipelineControllerTest {
         private LocalDate date;
 
         FakeCalendarService(PipelineCalendarView calendarView, PipelineDayView dayView) {
-            super(null, null, null, null);
+            // 展示时区从 PlatformConfig 取（默认配置即可），其余依赖一律 null：这个假件不碰任何外部资源
+            super(null, PlatformConfig.load(), null, null);
             this.calendarView = calendarView;
             this.dayView = dayView;
         }

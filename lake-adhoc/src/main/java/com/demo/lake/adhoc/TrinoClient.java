@@ -11,6 +11,9 @@ import java.sql.ResultSetMetaData;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.sql.Timestamp;
+import java.time.LocalDateTime;
+import java.time.OffsetDateTime;
+import java.time.ZonedDateTime;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Properties;
@@ -103,6 +106,15 @@ public final class TrinoClient implements AutoCloseable {
         if (value instanceof Timestamp) {
             // Timestamp.toString() 按 JVM 默认时区渲染，这里输出 ISO-8601 绝对时刻
             return ((Timestamp) value).toInstant().toString();
+        }
+        if (value instanceof LocalDateTime) {
+            // Trino 的 timestamp 列回来的是无时区的 UTC 墙钟（会话 timezone=UTC），补 Z 才是绝对时刻
+            return value + "Z";
+        }
+        if (value instanceof OffsetDateTime || value instanceof ZonedDateTime) {
+            return value instanceof OffsetDateTime
+                    ? ((OffsetDateTime) value).toInstant().toString()
+                    : ((ZonedDateTime) value).toInstant().toString();
         }
         if (value instanceof java.sql.Date || value instanceof java.sql.Time) {
             return value.toString();

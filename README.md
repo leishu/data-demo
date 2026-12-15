@@ -293,10 +293,15 @@ open http://localhost:8088/swagger-ui.html # 接口文档（OpenAPI 3 / Swagger 
 构建产物写到 `lake-service/src/main/resources/static/ui/`，所以 jar 里自带页面，不需要额外的 Web 服务器。
 
 时区口径（**所有页面统一**）：绝对时刻——审计 `at`、作业起止、治理检查/写入时间、表快照、管道到达/扫描/
-生成时刻、右上角健康检查时间——一律按**北京时间（UTC+8）**渲染，走 `lake-ui/src/utils.js` 的
+生成时刻、右上角健康检查时间——一律按**展示时区（默认北京时间）**渲染，走 `lake-ui/src/utils.js` 的
 `fmtTime / fmtMinute / fmtDate`，不跟浏览器时区漂（否则同一个分享链接在两台机器上时间不同）；
 **数据日期 / 业务日 / 分区 `dt`·`source_dt`** 仍是 **UTC 日标签**（业务日 D = 北京时间 D 08:00 → D+1 08:00）。
 新增页面要显示时间就用这几个函数，别再写 `new Date(x).toISOString()`。
+
+展示时区**不在前端写死**：`GET /api/config` 的 `display` 段（`zone` / `offsetMinutes`）由服务端
+`platform.display.timezone`（默认 `Asia/Shanghai`）下发，页面启动时调 `configureDisplayZone()` 写进
+`utils.js` 的 `displayZone`。改时区只改配置，不要再去改前端常量。完整口径见
+[docs/TIME_SEMANTICS.md](docs/TIME_SEMANTICS.md)。
 
 | 页面 | 能做什么 |
 |---|---|
@@ -591,6 +596,9 @@ CoW 的代价是写放大，换来的是「Spark 写、Trino 读」零兼容问�
 
 **5. 统一 UTC。**
 `spark.sql.session.timeZone=UTC`，避免「按天汇总」在不同时区下结果对不上。
+存储与计算只用 UTC、业务日是 UTC 日标签、北京时间只做展示与「今天」日界、JDBC 边界不传
+`Timestamp`、绝对时刻用 epoch 毫秒、时区常量单一来源——六条规则与反例见
+[docs/TIME_SEMANTICS.md](docs/TIME_SEMANTICS.md)。
 
 ## 踩过的坑（都在代码里做了兜底）
 
