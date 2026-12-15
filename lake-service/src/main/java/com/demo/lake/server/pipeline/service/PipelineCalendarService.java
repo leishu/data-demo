@@ -209,7 +209,8 @@ public class PipelineCalendarService {
                    count(*) AS row_cnt,
                    sum(CASE WHEN status = 'CANCELLED' THEN 1 ELSE 0 END) AS cancelled,
                    sum(CASE WHEN status <> 'CANCELLED' THEN amount ELSE CAST(0 AS DECIMAL(12,2)) END) AS silver_gmv,
-                   CAST(to_unixtime(max(updated_at)) * 1000 AS BIGINT) AS last_updated_ms
+                   CAST(to_unixtime(max(updated_at)) * 1000 AS BIGINT) AS last_updated_ms,
+                   CAST(to_unixtime(min(updated_at)) * 1000 AS BIGINT) AS first_updated_ms
             FROM %s
             WHERE dt BETWEEN ? AND ?
             GROUP BY dt
@@ -871,12 +872,30 @@ public class PipelineCalendarService {
                 odsStatus,
                 rows);
         Long lastWriteMs = silverRow == null ? null : nullableLong(silverRow, 4);
-        // 页面上这一列要回答「这天几点跑完」，不是「最后一次有人重写它是几点」：
-        // 有首次完成记账就用记账，没有才退回 max(updated_at) 并标明口径（§4.7）。
-        Long shownMs = firstDoneMs != null ? firstDoneMs : lastWriteMs;
-        String basis = firstDoneMs != null
-                ? CompletionView.FIRST_DONE
-                : (lastWriteMs == null ? null : CompletionView.LAST_WRITE);
+        Long earliestWriteMs = silverRow == null ? null : nullableLong(silverRow, 5);
+        // silver 走 MERGE，只更新有变化的行：没被迟到数据碰过的旧行保留首次写入时的
+        // updated_at，所以 min(updated_at) < max(updated_at) 时能把「最早留存写入」反推出来。
+        // 它弱于记账（首次那批行若全被后续更新覆盖就推不准），所以单独标 EARLIEST_WRITE，
+        // 不冒充 FIRST_DONE；ADS 是 INSERT OVERWRITE 全量刷新，min == max，用不上这条。
+        boolean inferEarliest = firstDoneMs == null
+                && earliestWriteMs != null && lastWriteMs != null
+                && earliestWriteMs < lastWriteMs;
+        Long shownMs;
+        String basis;
+        Long firstTimeMs;
+        if (firstDoneMs != null) {
+            shownMs = firstDoneMs;
+            basis = CompletionView.FIRST_DONE;
+            firstTimeMs = firstDoneMs;
+        } else if (inferEarliest) {
+            shownMs = earliestWriteMs;
+            basis = CompletionView.EARLIEST_WRITE;
+            firstTimeMs = earliestWriteMs;
+        } else {
+            shownMs = lastWriteMs;
+            basis = lastWriteMs == null ? null : CompletionView.LAST_WRITE;
+            firstTimeMs = null;
+        }
         return new CellView(
                 PipelineLayer.DWD,
                 status,
@@ -887,7 +906,7 @@ public class PipelineCalendarService {
                 null, null,
                 shownMs,
                 basis,
-                firstDoneMs,
+                firstTimeMs,
                 lastWriteMs,
                 null);
     }
@@ -1037,6 +1056,10 @@ public class PipelineCalendarService {
         if (ads.lastUpdatedMs() != null) {
             return new CompletionView(ads.lastUpdatedMs(), "ADS", CompletionView.LAST_WRITE);
         }
+        if (dwd.lastWriteBasis() != null && CompletionView.EARLIEST_WRITE.equals(dwd.lastWriteBasis())
+                && dwd.firstTimeMs() != null) {
+            return new CompletionView(dwd.firstTimeMs(), "DWD", CompletionView.EARLIEST_WRITE);
+        }
         if (dwd.lastUpdatedMs() != null) {
             return new CompletionView(dwd.lastUpdatedMs(), "DWD", CompletionView.LAST_WRITE);
         }
@@ -1075,7 +1098,9 @@ public class PipelineCalendarService {
             Long dwdFirstDoneMs,
             Long adsFirstDoneMs) {
         Long arrivedMs = landing.firstTimeMs() == null ? landing.arrivedMs() : landing.firstTimeMs();
-        Long dwdDoneMs = dwdFirstDoneMs == null ? dwd.lastUpdatedMs() : dwdFirstDoneMs;
+        Long dwdDoneMs = dwdFirstDoneMs != null
+                ? dwdFirstDoneMs
+                : (dwd.firstTimeMs() != null ? dwd.firstTimeMs() : dwd.lastUpdatedMs());
         Long adsDoneMs = adsFirstDoneMs == null ? ads.lastUpdatedMs() : adsFirstDoneMs;
         Long arriveToDwdMs = durationSinceArrival(arrivedMs, dwdDoneMs);
         Long adsOrDwdDoneMs = adsDoneMs == null ? dwdDoneMs : adsDoneMs;
@@ -1392,8 +1417,13 @@ public class PipelineCalendarService {
             Long first = cell.firstTimeMs();
             Long last = cell.lastTimeMs();
             if (first != null) {
-                writes.add(new PipelineLayerWriteView(
-                        cell.layer().name(), CompletionView.FIRST_DONE, first, firstRunIds.get(cell.layer().name())));
+                String basis = cell.lastWriteBasis() == null
+                        ? CompletionView.FIRST_DONE
+                        : cell.lastWriteBasis();
+                String runId = CompletionView.FIRST_DONE.equals(basis)
+                        ? firstRunIds.get(cell.layer().name())
+                        : null;
+                writes.add(new PipelineLayerWriteView(cell.layer().name(), basis, first, runId));
             }
             if (last != null && (first == null || !last.equals(first))) {
                 writes.add(new PipelineLayerWriteView(

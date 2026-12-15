@@ -684,6 +684,68 @@ class PipelineCalendarServiceTest {
     }
 
     @Test
+    void dwdWithoutProgressInfersEarliestRetainedWriteFromOldRows() {
+        // silver 用 MERGE，只改有变化的行：12-14 首次写入后没被迟到数据碰过的旧行
+        // 保留 10:38 的 updated_at，所以没记账时也能从 min(updated_at) 推断出最早写入，
+        // 不再把「最近写入 11:15」当成首次完成。ADS 是 INSERT OVERWRITE，推断不出。
+        FakeQueries queryFake = completeDayQueries();
+        long lastWriteMs = arrivedMs(DATE) + 4 * 60 * 60 * 1000L;
+        long earliestMs = lastWriteMs - 3 * 60 * 60 * 1000L;
+        queryFake.respond(4, result(List.of(Arrays.asList(DAY, "1170", "8", "128000.00",
+                String.valueOf(lastWriteMs), String.valueOf(earliestMs)))));
+
+        DayView day = service(queryFake, new LakeProperties(), NOW, 0, 0)
+                .calendar(DATE, DATE, "orders", null).days().getFirst();
+
+        CellView dwd = day.cells().get(2);
+        assertEquals("EARLIEST_WRITE", dwd.lastWriteBasis());
+        assertEquals(earliestMs, dwd.lastUpdatedMs());
+        assertEquals(earliestMs, dwd.firstTimeMs());
+        assertEquals(lastWriteMs, dwd.lastTimeMs());
+        // 延迟按最早留存写入算，不能再把等待时间算成一整天
+        long firstArrivalMs = arrivedMs(DATE) - 3L * 24 * 60 * 60 * 1000;
+        assertEquals(earliestMs - firstArrivalMs, day.latency().arriveToDwdMs());
+        // ADS 只有 overwrite 后的 max(updated_at)，仍是 LAST_WRITE
+        assertEquals("LAST_WRITE", day.cells().get(3).lastWriteBasis());
+    }
+
+    @Test
+    void dwdSingleWriteOnlyStaysLastWriteBecauseMinEqualsMax() {
+        // min == max 说明只有一种 updated_at，推断不出「首次」，不能把唯一时刻标成最早写入
+        FakeQueries queryFake = completeDayQueries();
+        long onlyMs = arrivedMs(DATE) + 4 * 60 * 60 * 1000L;
+        queryFake.respond(4, result(List.of(Arrays.asList(DAY, "1170", "8", "128000.00",
+                String.valueOf(onlyMs), String.valueOf(onlyMs)))));
+
+        DayView day = service(queryFake, new LakeProperties(), NOW, 0, 0)
+                .calendar(DATE, DATE, "orders", null).days().getFirst();
+
+        assertEquals("LAST_WRITE", day.cells().get(2).lastWriteBasis());
+        assertNull(day.cells().get(2).firstTimeMs());
+    }
+
+    @Test
+    void singleDayListsInferredDwdFirstWriteWithLastWrite() {
+        FakeQueries queryFake = completeDayQueries();
+        long lastWriteMs = arrivedMs(DATE) + 4 * 60 * 60 * 1000L;
+        long earliestMs = lastWriteMs - 3 * 60 * 60 * 1000L;
+        queryFake.respond(4, result(List.of(Arrays.asList(DAY, "1170", "8", "128000.00",
+                String.valueOf(lastWriteMs), String.valueOf(earliestMs)))));
+
+        PipelineDayView view = service(queryFake, new LakeProperties(), NOW, 0, 0).day(DATE, "orders");
+
+        List<PipelineDayView.PipelineLayerWriteView> dwdWrites = view.layerWrites().stream()
+                .filter(write -> "DWD".equals(write.layer()))
+                .toList();
+        assertEquals(2, dwdWrites.size(), "DWD 这天改了两次：最早留存写入 + 最近写入");
+        assertEquals("EARLIEST_WRITE", dwdWrites.get(0).basis());
+        assertEquals(earliestMs, dwdWrites.get(0).atMs());
+        assertNull(dwdWrites.get(0).runId(), "推断值不能编一个 run");
+        assertEquals("LAST_WRITE", dwdWrites.get(1).basis());
+        assertEquals(lastWriteMs, dwdWrites.get(1).atMs());
+    }
+
+    @Test
     void singleDayListsFirstDoneWithItsRunId() {
         FakeQueries queryFake = completeDayQueries();
         long doneMs = arrivedMs(DATE) + 4 * 60 * 60 * 1000;

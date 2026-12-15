@@ -154,6 +154,8 @@ public record PipelineCalendarView(
 
         /** 首次完成记账（`ops.layer_progress` 里这一天的首条记录） */
         public static final String FIRST_DONE = "FIRST_DONE";
+        /** DWD 没有记账时，由 silver 留存旧行的 `min(updated_at)` 推断的最早写入（弱于记账，不冒充首次完成） */
+        public static final String EARLIEST_WRITE = "EARLIEST_WRITE";
         /** 没有记账，退回 `max(updated_at)`：含后来重算的时间 */
         public static final String LAST_WRITE = "LAST_WRITE";
 
@@ -193,14 +195,16 @@ public record PipelineCalendarView(
             String lastWriteBasis,
             /**
              * 本层「第一次留下痕迹」的时刻：LANDING 首次到达、ODS 首次入湖、
-             * DWD/ADS 首次完成（记账缺失时为 null，绝不拿最近写入冒充首次）。
+             * DWD/ADS 首次完成；DWD 没有记账时若 silver 留存旧行则给出最早留存写入
+             * （basis 标 EARLIEST_WRITE）。绝不拿最近写入冒充首次。
              */
             Long firstTimeMs,
             /** 本层「最近一次」的时刻：到达 / 入湖 / 写入，含重投与重算。 */
             Long lastTimeMs,
             /**
              * 可数的次数：LANDING = 看到过几批不同文件（按 arrived_ms 去重）、ODS = 入了几批。
-             * DWD/ADS 的覆盖写只留下最后一次痕迹，数不出次数，给 null 而不是编一个 1。
+             * DWD/ADS 无法精确数次（silver 旧行能保留不同写入时刻，但不保证每次都在），
+             * 给 null 而不是编一个 1。
              */
             Integer rounds) {
 

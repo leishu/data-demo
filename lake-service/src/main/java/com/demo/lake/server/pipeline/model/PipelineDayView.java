@@ -20,7 +20,7 @@ public record PipelineDayView(
         CompletionView completion,
         /** LANDING 的库存扫描原始行（一次扫描一行）；页面按 `arrivedMs` 聚成到达批次，`runId` 属扫描作业 */
         List<PipelineLandingScanView> landingScans,
-        /** DWD/ADS 的写入痕迹：首次完成 + 最近写入，覆盖写不留中间记录 */
+        /** DWD/ADS 的写入痕迹：首次完成（或 DWD 最早留存写入）+ 最近写入 */
         List<PipelineLayerWriteView> layerWrites) {
 
     /** 单日运行明细；durationMs 只在这里出现，不能按 logical_date 冒充某层完成耗时。 */
@@ -75,7 +75,8 @@ public record PipelineDayView(
     /**
      * 一层的写入痕迹。
      *
-     * @param basis {@code FIRST_DONE}（有记账）/ {@code LAST_WRITE}（{@code max(updated_at)}）
+     * @param basis {@code FIRST_DONE}（有记账）/ {@code EARLIEST_WRITE}（DWD 无记账时
+     *              silver 旧行的 {@code min(updated_at)} 推断）/ {@code LAST_WRITE}（{@code max(updated_at)}）
      */
     public record PipelineLayerWriteView(
             String layer,

@@ -241,10 +241,21 @@ function batchTitle(row) {
     + `入湖 ${fmtNum(ingests)} 批（bronze 中该业务日的 ingest run 数）`
 }
 
-/** 完成时间有两种来源，页面上必须说清是哪一种（§7.2） */
+function writeBasisLabel(basis) {
+  if (basis === 'FIRST_DONE') return '首次完成'
+  if (basis === 'EARLIEST_WRITE') return '最早留存写入'
+  if (basis === 'LAST_WRITE') return '最近写入'
+  return '—'
+}
+
+/** 完成时间有不同口径，页面上必须说清是哪一种（§7.2） */
 function doneTitle(row) {
   if (row.doneBasis === 'FIRST_DONE') {
     return `${row.doneLayer} 首次完成：ops.layer_progress 里这个业务日的首条记账，不含后来重算的时间`
+  }
+  if (row.doneBasis === 'EARLIEST_WRITE') {
+    return `${row.doneLayer} 最早留存写入：没有首次完成记账，由 silver 旧行保留的 min(updated_at) 推断`
+      + '（MERGE 只更新有变化的行，没被碰过的旧行留着首次写入时刻）；弱于记账，不是最近重算的时间'
   }
   return `${row.doneLayer} 最近写入：这一天没有首次完成记账（记账启用前就已处理完的日子），`
     + '这里只能给 max(updated_at)，含后来重算的时间'
@@ -253,6 +264,9 @@ function doneTitle(row) {
 function durationTitle(row) {
   if (row.doneBasis === 'FIRST_DONE') {
     return '到达 → 首次完成。这是真实的端到端延迟；作业耗时在「运行记录」里按 run 给'
+  }
+  if (row.doneBasis === 'EARLIEST_WRITE') {
+    return '到达 → 最早留存写入（由 silver 旧行 min(updated_at) 推断，弱于首次完成记账）；作业耗时在「运行记录」里按 run 给'
   }
   return '到达 → 最近写入。含后来重算的时间，不是这一次作业的耗时；作业耗时在「运行记录」里按 run 给'
 }
@@ -500,13 +514,13 @@ function cellTooltip(row, cell) {
     case 'DWD':
       lines.push(`silver 行数 ${fmtNum(cell.rows)}`)
       lines.push(
-        `${cell.lastWriteBasis === 'FIRST_DONE' ? '首次完成' : '最近写入'} ${fmtMinute(cell.lastUpdatedMs)}`
+        `${writeBasisLabel(cell.lastWriteBasis)} ${fmtMinute(cell.lastUpdatedMs)}`
       )
       break
     case 'ADS':
       lines.push(`gold 行数 ${fmtNum(cell.rows)} · 订单 ${fmtNum(cell.orderCnt)} · GMV ${fmtMoney(cell.gmv)}`)
       lines.push(
-        `${cell.lastWriteBasis === 'FIRST_DONE' ? '首次完成' : '最近写入'} ${fmtMinute(cell.lastUpdatedMs)}`
+        `${writeBasisLabel(cell.lastWriteBasis)} ${fmtMinute(cell.lastUpdatedMs)}`
       )
       break
     default:
@@ -590,7 +604,7 @@ function cellTime(cell) {
     if (cell.lastIngestMs === null || cell.lastIngestMs === undefined) return '未入湖'
     return cell.rounds > 1 ? `入湖 ×${cell.rounds} 批` : '入湖'
   }
-  return cell.lastWriteBasis === 'FIRST_DONE' ? '首次完成' : '最近写入'
+  return writeBasisLabel(cell.lastWriteBasis)
 }
 
 /**
@@ -1220,6 +1234,7 @@ watch(
             <span v-if="statusRow.doneMs" class="ok-text" title="最远一层已写出">✓</span>
             <span v-if="statusRow.doneLayer" class="faint">{{ statusRow.doneLayer }}</span>
             <span v-if="statusRow.doneBasis === 'LAST_WRITE'" class="faint" title="没有首次完成记账，退回最近写入">最近写入</span>
+            <span v-if="statusRow.doneBasis === 'EARLIEST_WRITE'" class="faint" title="没有首次完成记账，由 silver 旧行的 min(updated_at) 推断最早写入">最早留存写入</span>
             <span v-if="statusRow.durationMs !== null">{{ fmtDuration(statusRow.durationMs) }}</span>
           </div>
           <div class="status-right">
@@ -1706,7 +1721,7 @@ watch(
               <span
                 v-if="row.doneMs"
                 class="mono"
-                :class="{ faint: row.doneBasis === 'LAST_WRITE' }"
+                :class="{ faint: row.doneBasis === 'LAST_WRITE' || row.doneBasis === 'EARLIEST_WRITE' }"
                 :title="doneTitle(row)"
               >
                 {{ fmtMinute(row.doneMs) }}
@@ -1846,7 +1861,9 @@ watch(
           <span class="faint note">{{
             drawerDay?.completion?.basis === 'FIRST_DONE'
               ? '数据派生（首次完成记账 − 首次到达），是真实端到端延迟，不是作业耗时'
-              : '数据派生（silver/gold 的 max(updated_at) − 首次到达）：这一天没有首次完成记账，含后来重算的时间'
+              : drawerDay?.completion?.basis === 'EARLIEST_WRITE'
+                ? '数据派生（DWD 最早留存写入 − 首次到达）：没有首次完成记账，由 silver 旧行的 min(updated_at) 推断，弱于记账'
+                : '数据派生（silver/gold 的 max(updated_at) − 首次到达）：这一天没有首次完成记账，含后来重算的时间'
           }}</span>
         </div>
 
@@ -1974,27 +1991,34 @@ watch(
           <el-table-column label="层" width="70">
             <template #default="{ row }"><span class="mono">{{ row.layer }}</span></template>
           </el-table-column>
-          <el-table-column label="口径" width="100">
+          <el-table-column label="口径" width="108">
             <template #default="{ row }">
-              <el-tag size="small" effect="plain" :type="row.basis === 'FIRST_DONE' ? 'success' : 'info'">
-                {{ row.basis === 'FIRST_DONE' ? '首次完成' : '最近写入' }}
+              <el-tag
+                size="small"
+                effect="plain"
+                :type="row.basis === 'FIRST_DONE' ? 'success' : row.basis === 'EARLIEST_WRITE' ? 'warning' : 'info'"
+              >
+                {{ writeBasisLabel(row.basis) }}
               </el-tag>
             </template>
           </el-table-column>
           <el-table-column label="时刻" width="126">
             <template #default="{ row }"><span class="mono">{{ fmtMinute(row.atMs) }}</span></template>
           </el-table-column>
-          <el-table-column label="运行" min-width="210">
+          <el-table-column label="运行" min-width="230">
             <template #default="{ row }">
               <a v-if="row.runId" class="run-link mono" :href="runHref(row.runId)">{{ row.runId }}</a>
-              <span v-else class="faint">覆盖写不记 run，只剩 max(updated_at)</span>
+              <span v-else-if="row.basis === 'EARLIEST_WRITE'" class="faint">不记 run，由 silver 旧行的 min(updated_at) 推断</span>
+              <span v-else class="faint">不记 run，只剩 max(updated_at)</span>
             </template>
           </el-table-column>
         </el-table>
         <div v-else class="faint note">该日 DWD/ADS 没有写入痕迹</div>
         <div class="faint note">
-          覆盖写只留最后一次痕迹：这张表最多两条（首次完成、最近写入），列不出中间每一次处理——
-          那不是页面省了，而是湖表里没有这段历史。
+          DWD（silver）用 MERGE，只更新有变化的行，没被碰过的旧行保留当时的 updated_at，所以没有记账时
+          还能用 min(updated_at) 推断「最早留存写入」（弱于记账，标为推断）；ADS（gold）是 INSERT OVERWRITE
+          全量覆盖，所有行只剩最近一次写入时刻。任一层都列不出中间每一次处理——不是页面省了，
+          而是湖表里没有完整的写入历史。
         </div>
 
         <div class="section-title">下一步</div>

@@ -388,6 +388,7 @@ gold 由 `status <> 'CANCELLED'` 排除，差额落在恒等式 1 里，不进 `
 | `basis` | 页面写 | 能承诺什么 |
 |---|---|---|
 | `FIRST_DONE` | 完成时间 | 这天几点跑完、端到端用了多久（真实延迟） |
+| `EARLIEST_WRITE` | 最早留存写入 | 仅 DWD（silver）：无记账时由留存旧行的 `min(updated_at)` 推断的首次写入；弱于记账，页面标「推断」；ADS 是覆盖写，推断不出 |
 | `LAST_WRITE` | 最近写入 | 最后一次有人写它是几点（含后来重算的时间） |
 | `null` | — | 这一天什么都读不到，不编时刻 |
 
@@ -789,8 +790,10 @@ V9b 回填了历史 `source_dt`、手工补过数——任何一条发生在汇�
   `data_readiness` 是 append-only，所以这是到达事实的**原始证据**；`repeat=true` 表示与前面某行
   是同一批文件（`arrived_ms` 相同）只是又扫了一遍。接口给原始扫描行（一次扫描一行），页面再按
   `arrivedMs` 聚成「到达批次」——同一批被扫 N 次只算一批，扫描次数退成一列（§7.2）；
-- `layerWrites[]`：DWD/ADS 的写入痕迹（`layer/basis/atMs/runId`），最多两条——首次完成（带 `runId`）
-  与 `last_write`。覆盖写只留最后一次痕迹，这里列不出中间每一次处理，接口不拿作业运行记录冒充；
+- `layerWrites[]`：DWD/ADS 的写入痕迹（`layer/basis/atMs/runId`），每层至多两条——首次完成（带 `runId`；
+  DWD 无记账时可退回 `EARLIEST_WRITE` 推断，`runId=null`）与 `LAST_WRITE`。`silver` 走 MERGE，未被碰过的旧行
+  保留当时 `updated_at`，所以 `min < max` 时能推断最早留存写入；`gold` 走 INSERT OVERWRITE 全量刷新，
+  只能看最近一次。任一层都列不出中间每一次处理，接口不拿作业运行记录冒充；
 - `nextAction`：一句话 + 可复制的命令文本（如 `bin/dev-batch.sh --job ingest --backfill --logical-date 2026-12-01`）。
   只给文本，**不在页面触发作业**。触发是 `BATCH` 角色 + 队列/租约的既有路径，页面再走一遍等于
   造第二个调度入口（§11 非目标：不做"从页面修复数据"）；P2 评估过一次，结论是不加。
@@ -1019,7 +1022,9 @@ FROM %s WHERE logical_date BETWEEN ? AND ? ORDER BY checked_ms;
 `updated_at` 反推不出来。有了记账之后：
 
 - 有记账的日子 → 列头「完成时间」，值来自 `completion.doneMs`，`basis = FIRST_DONE`；
-- 启用记账之前处理完的日子 → 同一列渲染成灰字并在悬停里写「最近写入」，`basis = LAST_WRITE`。
+- 启用记账之前处理完的日子：DWD 若 `min(updated_at) < max(updated_at)`（旧行保留着首次写入时刻），
+  用 `min(updated_at)` 作最早留存写入、`basis = EARLIEST_WRITE` 并在悬停里注明是推断；ADS 只能给
+  `max(updated_at)`，`basis = LAST_WRITE`，同一列渲染成灰字写「最近写入」。
 
 两句话看着只差一个词，但它们对下游是两个不同的承诺：前者能算真实端到端延迟，后者只能说明
 "最后一次有人写它是几点"。把两者渲染成同一列同一句话，就是那张「整列都是 12-14 10:38」的看板
@@ -1038,7 +1043,7 @@ FROM %s WHERE logical_date BETWEEN ? AND ? ORDER BY checked_ms;
 
 | 行 | 内容 | 来源 |
 |---|---|---|
-| 1 | `到达 ×N 次` / `入湖 ×N 批` / `首次完成` / `最近写入` | `cells[].rounds` + `lastWriteBasis` |
+| 1 | `到达 ×N 次` / `入湖 ×N 批` / `首次完成` / `最早留存写入` / `最近写入` | `cells[].rounds` + `lastWriteBasis` |
 | 2 | `首 12-09 13:57 · 近 12-11 11:03`（只到过一次/写过一次时只给一个时刻） | `firstTimeMs` / `lastTimeMs` |
 | 3 | `首次到达后 36m` / `早于首次到达 2d 23h（更早一轮处理）` / `D+6 才到` | 相对 `landing.firstTimeMs`（没有时退回 `arrivedMs`） |
 
@@ -1046,11 +1051,12 @@ FROM %s WHERE logical_date BETWEEN ? AND ? ORDER BY checked_ms;
   同一批文件被扫多次 `arrived_ms` 不变、真重投（文件 mtime 变了）才 +1。它数的是「看到过几批不同文件」，
   不是扫描次数。
 - **ODS 的 N** 是入湖账的 `batch_cnt`（`count(DISTINCT run_id)`）。
-- **DWD/ADS 数不出次数**：覆盖写只留最后一次痕迹，`rounds` 给 `null`，绝不拿 1 冒充。它们只给
-  `firstTimeMs`（首次完成记账）与 `lastTimeMs`（`max(updated_at)`，含后来重算）。
-- `cells[].lastWriteBasis` 让 DWD 与 ADS **各自**带口径（`FIRST_DONE` / `LAST_WRITE`），
+- **DWD/ADS 数不出次数**：`rounds` 给 `null`，绝不拿 1 冒充。它们只给 `firstTimeMs`（首次完成记账；
+  DWD 无记账时为最早留存写入推断）与 `lastTimeMs`（`max(updated_at)`，含后来重算）。
+- `cells[].lastWriteBasis` 让 DWD 与 ADS **各自**带口径（`FIRST_DONE` / `EARLIEST_WRITE` / `LAST_WRITE`），
   前端不再靠 `completion.layer` 猜另一层是哪种来源；`cells[].lastUpdatedMs` 仍是「口径对应的时刻」——
-  有记账就是首次完成时刻，没有才是 `max(updated_at)`；`firstTimeMs` / `lastTimeMs` 把两者拆开给。
+  有记账就是首次完成时刻，DWD 无记账且 `min < max` 就是最早留存写入，否则才是 `max(updated_at)`；
+  `firstTimeMs` / `lastTimeMs` 把两者拆开给。
 
 「可展开看分区级明细」→ 单源单分区下展开的是**该日 run + DQ 明细 + 三张层明细子表**，
 不是分区列表，也不是文件清单（文件清单要服务直连落地区，见 §6.2）。`files` / `bytes` / 到达依据
@@ -1062,7 +1068,7 @@ FROM %s WHERE logical_date BETWEEN ? AND ? ORDER BY checked_ms;
 |---|---|---|---|
 | 到达批次 | 落地区里同一个文件 mtime 的一批文件 | `ops.data_readiness` 该日 INVENTORY 行按 `arrived_ms` 聚合 | **不能。** 两次扫描之间的重投会被新 mtime 覆盖，只能给「至少几批」 |
 | 入湖记录 | 一次 ingest（一个 `run_id`） | `bronze_orders` 按 `source_dt` 分组 | 能。bronze 是 INSERT 追加，重投不覆盖 |
-| 写入记录 | 一次写入痕迹 | `layer_progress` + `max(updated_at)` | **不能。** 覆盖写只留最后一次，最多两条 |
+| 写入记录 | 一次写入痕迹 | `layer_progress` + `min/max(updated_at)` | **不能。** DWD 能推断最早留存写入（MERGE 保留旧行），ADS 覆盖写只剩最近一次 |
 
 第一张子表按 `arrived_ms` 聚合，不按扫描行铺开：`ops.data_readiness` 是一行一次扫描，同一批文件被扫
 5 次就有 5 行，直接铺出来只会让人数错批数。聚合后一行一批，列里的到达时刻就是落地区文件的真实时间
@@ -1074,10 +1080,12 @@ FROM %s WHERE logical_date BETWEEN ? AND ? ORDER BY checked_ms;
 小于上游投递间隔，本轮不做；服务端也不直接列落地区目录——落地区是外部依赖（本地目录或对象存储），
 读取它属于 ingest 的职责，页面只读湖表与观测表。
 
-「写入记录」最多两条不是省事：`silver`/`gold` 的分区被重写时旧行被替换，中间那几次写入在湖表里
-本来就不存在（Iceberg 快照也会被 `expire_snapshots` 清掉）。所以这一栏只列首次完成与最近写入，
-并注明"列不出中间每一次处理——湖表里没有这段历史"。要真正记录每一次处理，得在 transform 里
-按 `(dt, layer, run_id)` 追加日志，那是另一张表的事（§4.7 的扩展方向），本轮不做。
+「写入记录」不对称是有数据依据的，不是页面偏袒：DWD（silver）用 MERGE，只更新有变化的行，
+没被迟到数据碰过的旧行保留第一次写入时的 `updated_at`，所以 `min(updated_at) < max(updated_at)` 时
+能把「最早留存写入」推断出来（例如 12-14 有 1813 行留在 10:38、195 行在 11:15 被更新，就能看出改过两次）；
+ADS（gold）用 INSERT OVERWRITE 全量覆盖，所有行只剩最近一次写入时刻，第一次只能靠记账。
+但任一层都列不出中间每一次处理——按同一时刻批量更新的多次运行会合并且不会留下痕迹，要完整记录得在
+transform 里按 `(dt, layer, run_id)` 追加日志，那是另一张表的事（§4.7 的扩展方向），本轮不做。
 
 ### 7.3 配色（dark 主题）
 
