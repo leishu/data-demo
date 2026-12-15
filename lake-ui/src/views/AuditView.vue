@@ -154,7 +154,7 @@ onMounted(loadEvents)
         :row-style="{ cursor: 'pointer' }"
         @row-click="select"
       >
-        <el-table-column label="时间" width="106">
+        <el-table-column label="时间" width="200">
           <template #default="{ row }"><span class="faint mono">{{ fmtTime(row.at) }}</span></template>
         </el-table-column>
         <el-table-column label="动作" width="116">

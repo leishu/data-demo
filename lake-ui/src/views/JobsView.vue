@@ -6,7 +6,7 @@ import { ElMessageBox } from 'element-plus/es/components/message-box/index.mjs'
 import { Loading } from '@element-plus/icons-vue'
 import { api, watchRun, watchRuns } from '@/api'
 import { loadConfig, store } from '@/store'
-import { fmtDuration, fmtFailureClass, fmtJobStatus, fmtTime, statusTone, tagType } from '@/utils'
+import { fmtDay, fmtDuration, fmtFailureClass, fmtJobStatus, fmtTime, statusTone, tagType } from '@/utils'
 import ErrorNotice from '@/components/ErrorNotice.vue'
 import JobCard from '@/components/JobCard.vue'
 
@@ -466,11 +466,11 @@ onUnmounted(() => {
               </el-tag>
             </template>
           </el-table-column>
-          <el-table-column width="96">
+          <el-table-column width="136">
             <template #header>
               <span title="业务日标签按 UTC 日：D 覆盖北京时间 D 08:00 到 D+1 08:00">逻辑日</span>
             </template>
-            <template #default="{ row }"><span class="mono faint">{{ row.logicalDate || '—' }}</span></template>
+            <template #default="{ row }"><span class="mono faint">{{ fmtDay(row.logicalDate) || '—' }}</span></template>
           </el-table-column>
           <el-table-column label="类型" width="76">
             <template #default="{ row }">
@@ -530,7 +530,7 @@ onUnmounted(() => {
         <el-descriptions-item label="命令" :span="2">
           <span class="mono wrap">{{ detailRun.command || '—' }}</span>
         </el-descriptions-item>
-        <el-descriptions-item label="逻辑日">{{ detailRun.logicalDate || '—' }}</el-descriptions-item>
+        <el-descriptions-item label="逻辑日">{{ fmtDay(detailRun.logicalDate) || '—' }}</el-descriptions-item>
         <el-descriptions-item label="运行类型">
           {{ detailRun.runKind === 'BACKFILL' ? '回填' : detailRun.runKind === 'DAILY' ? '日常' : '—' }}
         </el-descriptions-item>

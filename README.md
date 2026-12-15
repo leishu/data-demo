@@ -298,6 +298,12 @@ open http://localhost:8088/swagger-ui.html # 接口文档（OpenAPI 3 / Swagger 
 **数据日期 / 业务日 / 分区 `dt`·`source_dt`** 仍是 **UTC 日标签**（业务日 D = 北京时间 D 08:00 → D+1 08:00）。
 新增页面要显示时间就用这几个函数，别再写 `new Date(x).toISOString()`。
 
+显示格式统一是 `YYYY年MM月DD日 HH:mm:ss`（时刻）/ `YYYY年MM月DD日`（日期）/ `YYYY年MM月`（月份）：
+原来不显示秒的地方（`fmtMinute`）改后仍不显示秒；时间轴那种一格三十几像素的列用
+`fmtDayCompact`（`12月05日`，年份在 tooltip 里）；业务日 / `dt` / `source_dt` 是 UTC 日标签，
+用 `fmtDay` 做字面改写（不做时区换算）；接口参数、分组键、日期控件用**机器值**
+`toIsoDate` / `todayDate`（`YYYY-MM-DD`）——两者不能混用。
+
 展示时区**不在前端写死**：`GET /api/config` 的 `display` 段（`zone` / `offsetMinutes`）由服务端
 `platform.display.timezone`（默认 `Asia/Shanghai`）下发，页面启动时调 `configureDisplayZone()` 写进
 `utils.js` 的 `displayZone`。改时区只改配置，不要再去改前端常量。完整口径见

@@ -7,13 +7,16 @@ import { api } from '@/api'
 import {
   copyText,
   displayZone,
-  fmtDate,
+  fmtDay,
+  fmtDayCompact,
   fmtDuration,
   fmtFailureClass,
   fmtJobStatus,
   fmtMinute,
+  fmtMonth,
   statusTone,
   tagType,
+  toIsoDate,
   todayDate
 } from '@/utils'
 import ErrorNotice from '@/components/ErrorNotice.vue'
@@ -104,7 +107,7 @@ const effectiveView = computed(() => view.value || calendar.value?.view || 'MATR
 /** 月历网格：服务端按周一到周日重排好的 7 列网格，窗口外的格子是 null（没查过≠无数据） */
 const calendarWeeks = computed(() => calendar.value?.calendar?.weeks || [])
 /**
- * 月历标题：同一自然月显示 `YYYY-MM`；用户手选了跨月区间就显示 `from ~ to`。
+ * 月历标题：同一自然月显示 `YYYY年MM月`；用户手选了跨月区间就显示 `from ~ to`。
  * 只写 `to` 的月份会在跨月时撒一个谎——网格里有一半格子属于上个月。
  */
 const monthLabel = computed(() => {
@@ -112,8 +115,8 @@ const monthLabel = computed(() => {
   const to = calendar.value?.to
   if (!from || !to) return ''
   return String(from).slice(0, 7) === String(to).slice(0, 7)
-    ? String(from).slice(0, 7)
-    : `${from} ~ ${to}`
+    ? fmtMonth(String(from).slice(0, 7))
+    : `${fmtDay(from)} ~ ${fmtDay(to)}`
 })
 
 const spanDays = computed(() => {
@@ -209,9 +212,9 @@ const rows = computed(() =>
 function sourceDtTitle(row) {
   if (!row?.sourceDt) return ''
   if (row.sourceDt !== row.date) {
-    return `投递日 source_dt=${row.sourceDt} 与业务日 dt=${row.date} 不齐：这一天的 bronze 事件主要来自另一天的投递目录`
+    return `投递日 source_dt=${fmtDay(row.sourceDt)} 与业务日 dt=${fmtDay(row.date)} 不齐：这一天的 bronze 事件主要来自另一天的投递目录`
   }
-  return `投递日 source_dt=${row.sourceDt}（与业务日 dt=${row.date} 一致）`
+  return `投递日 source_dt=${fmtDay(row.sourceDt)}（与业务日 dt=${fmtDay(row.date)} 一致）`
 }
 
 function arrivalFirstMs(row) {
@@ -304,7 +307,7 @@ const failedDays = computed(() => rows.value.filter((row) => row.run?.failed))
 const overdueDays = computed(() => rows.value.filter((row) => isOverdue(row)))
 const drawerOpen = computed(() => Boolean(drawerDate.value))
 const drawerDay = computed(() => rows.value.find((row) => row.date === drawerDate.value) || null)
-const drawerTitle = computed(() => (drawerDate.value ? `${drawerDate.value} 明细` : '单日明细'))
+const drawerTitle = computed(() => (drawerDate.value ? `${fmtDay(drawerDate.value)} 明细` : '单日明细'))
 /**
  * 抽屉头部的状态标签：详情回来以后按**详情自己的** cells 归约。
  * 矩阵行来自 120s 缓存、单日详情每次现查（§6.4），两处混用会出现
@@ -464,7 +467,8 @@ function percent(value) {
 const arrivalGroups = computed(() => {
   const groups = new Map()
   for (const row of rows.value) {
-    const date = fmtDate(row.landing?.arrivedMs)
+    // 分组键必须是机器值 `YYYY-MM-DD`：下面用 `row.date`（同样是这个格式）去取
+    const date = toIsoDate(row.landing?.arrivedMs)
     if (!date) continue
     const group = groups.get(date) || { bytes: 0, files: 0, bizDates: [] }
     group.bytes += Number(row.landing?.bytes || 0)
@@ -493,24 +497,24 @@ function barHeight(row) {
 function barTitle(row) {
   if (axis.value === 'ARRIVAL_DATE') {
     const group = arrivalGroups.value.get(row.date)
-    if (!group) return `${row.date}：没有批次在这一天到达`
-    return `${row.date} 到达：${fmtBytes(group.bytes)} / ${fmtNum(group.files)} 文件，覆盖业务日 ${group.bizDates.join('、')}`
+    if (!group) return `${fmtDay(row.date)}：没有批次在这一天到达`
+    return `${fmtDay(row.date)} 到达：${fmtBytes(group.bytes)} / ${fmtNum(group.files)} 文件，覆盖业务日 ${group.bizDates.map(fmtDay).join('、')}`
   }
   const landing = row.landing || {}
   if (landing.arrivedMs === null || landing.arrivedMs === undefined) {
-    return `${row.date}：未扫描或没有到达量`
+    return `${fmtDay(row.date)}：未扫描或没有到达量`
   }
   const first = arrivalFirstMs(row)
   const last = arrivalLastMs(row)
   const at = Number(first) !== Number(last)
     ? `首 ${fmtMinute(first)} · 近 ${fmtMinute(last)}`
     : fmtMinute(first)
-  return `${row.date}（业务日）到达 ${fmtBytes(landing.bytes)} / ${fmtNum(landing.files)} 文件；到达时间 ${at}`
+  return `${fmtDay(row.date)}（业务日）到达 ${fmtBytes(landing.bytes)} / ${fmtNum(landing.files)} 文件；到达时间 ${at}`
 }
 
 function cellTooltip(row, cell) {
-  if (!cell) return row.date
-  const head = `${row.date} · ${cell.layer || ''}（${layerName(cell.layer)}）· ${statusText(cell.status)}`
+  if (!cell) return fmtDay(row.date)
+  const head = `${fmtDay(row.date)} · ${cell.layer || ''}（${layerName(cell.layer)}）· ${statusText(cell.status)}`
   const lines = [head]
   switch (cell.layer) {
     case 'LANDING':
@@ -558,7 +562,7 @@ function cellTooltip(row, cell) {
 }
 
 function monthCellTooltip(cell) {
-  const lines = [`${cell.date} · ${statusText(cell.status)}`]
+  const lines = [`${fmtDay(cell.date)} · ${statusText(cell.status)}`]
   lines.push(`到达 ${fmtBytes(cell.arrivedBytes)} / ${fmtNum(cell.arrivedFiles)} 文件 · 入湖 ${fmtNum(cell.ingestRows)} 行`)
   if (cell.stale) lines.push('库存过期：这是上一次扫描的结果，不是今天的结论')
   if (cell.overdue) lines.push('应到未到：超过到达期限仍不满足')
@@ -728,8 +732,8 @@ function runClass(row) {
 }
 
 function runTitle(row) {
-  if (!row.run || !row.run.count) return `${row.date}：没有运行记录`
-  return `${row.date}：${row.run.count} 次运行，最后一次 ${fmtJobStatus(row.run.lastStatus)}（${fmtMinute(
+  if (!row.run || !row.run.count) return `${fmtDay(row.date)}：没有运行记录`
+  return `${fmtDay(row.date)}：${row.run.count} 次运行，最后一次 ${fmtJobStatus(row.run.lastStatus)}（${fmtMinute(
     row.run.lastFinishedMs
   )}）${row.run.failed ? '，有失败' : ''}`
 }
@@ -762,8 +766,8 @@ function dqClass(row) {
 
 function dqTitle(row) {
   const status = row.dq?.status
-  if (!status || status === 'NOT_CHECKED') return `${row.date}：没有按日质量检查（全表口径不并入任何一天）`
-  return `${row.date}：${status}，共 ${fmtNum(row.dq.checks)} 项，失败 ${fmtNum(row.dq.failed)} 项`
+  if (!status || status === 'NOT_CHECKED') return `${fmtDay(row.date)}：没有按日质量检查（全表口径不并入任何一天）`
+  return `${fmtDay(row.date)}：${status}，共 ${fmtNum(row.dq.checks)} 项，失败 ${fmtNum(row.dq.failed)} 项`
 }
 
 const gridStyle = computed(() => ({
@@ -772,7 +776,7 @@ const gridStyle = computed(() => ({
 
 function validationHint() {
   if (!fromInput.value || !toInput.value) {
-    ElMessage.warning('起止日期都要填（YYYY-MM-DD）')
+    ElMessage.warning('起止日期都要填')
     return false
   }
   if (fromInput.value > toInput.value) {
@@ -1021,11 +1025,11 @@ async function copyBackfill(row) {
     const data = detail.value?.date === row.date ? detail.value : await api.pipelineDay(row.date, calendar.value?.source)
     const command = extractCommand(data.nextAction)
     if (!command) {
-      ElMessage.info(`${row.date} 没有建议的回填命令`)
+      ElMessage.info(`${fmtDay(row.date)} 没有建议的回填命令`)
       return
     }
     await copyText(command)
-    ElMessage.success(`已复制 ${row.date} 的回填命令`)
+    ElMessage.success(`已复制 ${fmtDay(row.date)} 的回填命令`)
   } catch (e) {
     ElMessage.error(e.message || '读取单日建议失败')
   }
@@ -1273,7 +1277,7 @@ watch(
             >
               最新业务日
             </span>
-            <b class="mono">{{ statusRow.date }}</b>
+            <b class="mono">{{ fmtDay(statusRow.date) }}</b>
             <span class="sep"></span>
             <span class="faint">到达</span>
             <b class="mono" :title="`${arrivalTitle(statusRow)}；${displayZone.label}`">
@@ -1444,7 +1448,8 @@ watch(
             type="date"
             size="small"
             value-format="YYYY-MM-DD"
-            placeholder="起始 YYYY-MM-DD"
+            format="YYYY年MM月DD日"
+            placeholder="起始日期"
             class="date-input"
             @change="onRangeChange"
           />
@@ -1454,7 +1459,8 @@ watch(
             type="date"
             size="small"
             value-format="YYYY-MM-DD"
-            placeholder="结束 YYYY-MM-DD"
+            format="YYYY年MM月DD日"
+            placeholder="结束日期"
             class="date-input"
             @change="onRangeChange"
           />
@@ -1472,10 +1478,10 @@ watch(
                 :key="`date-${row.date}`"
                 class="tl-date"
                 :class="{ future: row.future }"
-                :title="`${row.date}${row.future ? '（未来：业务日按 UTC 日算，北京时间 08:00 起算）' : ''}${isOverdue(row) ? ' · 应到未到' : ''}`"
+                :title="`${fmtDay(row.date)}${row.future ? '（未来：业务日按 UTC 日算，北京时间 08:00 起算）' : ''}${isOverdue(row) ? ' · 应到未到' : ''}`"
                 @click="openDrawer(row.date)"
               >
-                {{ row.date.slice(5) }}
+                {{ fmtDayCompact(row.date) }}
               </div>
 
               <div class="tl-row-label" title="到达量用字节，不用行数；重投不改 bytes">到达量</div>
@@ -1503,7 +1509,7 @@ watch(
                       }
                     ]"
                     :title="cellTooltip(row, row[layer.prop])"
-                    :aria-label="`${row.date} ${layer.label} ${statusText(row[layer.prop]?.status)}`"
+                    :aria-label="`${fmtDay(row.date)} ${layer.label} ${statusText(row[layer.prop]?.status)}`"
                     @click="openDrawer(row.date)"
                   >
                     {{ row.future ? '·' : statusGlyph(row[layer.prop]?.status) }}
@@ -1564,7 +1570,7 @@ watch(
                   { future: cell && cell.future, stale: cell && cell.stale }
                 ]"
                 :title="cell ? monthCellTooltip(cell) : '不在本次查询窗口内'"
-                :aria-label="cell ? `${cell.date} ${statusText(cell.status)}` : '窗口外'"
+                :aria-label="cell ? `${fmtDay(cell.date)} ${statusText(cell.status)}` : '窗口外'"
                 @click="cell && openDrawer(cell.date)"
               >
                 <span class="mc-day">{{ cell ? Number(cell.date.slice(8)) : '' }}</span>
@@ -1693,11 +1699,11 @@ watch(
           empty-text="没有匹配的业务日"
           @row-click="openRow"
         >
-          <el-table-column prop="date" label="数据日期" width="132" sortable>
+          <el-table-column prop="date" label="数据日期" width="174" sortable>
             <template #default="{ row }">
               <div class="date-cell">
                 <span class="date-main">
-                  <span class="mono">{{ row.date }}</span>
+                  <span class="mono">{{ fmtDay(row.date) }}</span>
                   <el-tag v-if="row.future" size="small" type="info" effect="plain" class="inline-tag">未来</el-tag>
                   <span v-if="isOverdue(row)" class="overdue-dot" title="应到未到：到了期限仍不满足">●</span>
                 </span>
@@ -1707,13 +1713,13 @@ watch(
                   :class="{ 'mismatch-text': row.sourceDt !== row.date }"
                   :title="sourceDtTitle(row)"
                 >
-                  投递 {{ row.sourceDt }}
+                  投递 {{ fmtDay(row.sourceDt) }}
                 </span>
               </div>
             </template>
           </el-table-column>
 
-          <el-table-column label="到达时间" width="150">
+          <el-table-column label="到达时间" width="238">
             <template #default="{ row }">
               <template v-if="row.landing?.arrivedMs !== null && row.landing?.arrivedMs !== undefined">
                 <span class="mono" :title="arrivalTitle(row)">{{ fmtMinute(arrivalFirstMs(row)) }}</span>
@@ -1778,7 +1784,7 @@ watch(
             </template>
           </el-table-column>
 
-          <el-table-column label="完成时间" width="112">
+          <el-table-column label="完成时间" width="170">
             <template #default="{ row }">
               <span
                 v-if="row.doneMs"
@@ -1882,7 +1888,7 @@ watch(
           <el-table-column label="关键数字" min-width="250">
             <template #default="{ row }"><span class="mono">{{ cellSummary(row) }}</span></template>
           </el-table-column>
-          <el-table-column label="时间（次数 · 首末 · 相对到达）" width="212">
+          <el-table-column label="时间（次数 · 首末 · 相对到达）" width="330">
             <template #default="{ row }">
               <div class="mono" :title="cellTimeTitle(row)">{{ cellTime(row) }}</div>
               <div class="faint note mono">{{ cellTimeRange(row) }}</div>
@@ -1957,7 +1963,7 @@ watch(
           <el-table-column label="耗时" width="86" align="right">
             <template #default="{ row }"><span class="mono">{{ fmtDuration(row.durationMs) }}</span></template>
           </el-table-column>
-          <el-table-column label="开始/结束" width="170">
+          <el-table-column label="开始/结束" width="350">
             <template #default="{ row }">
               <span class="faint mono">{{ fmtMinute(row.startedMs) }} / {{ fmtMinute(row.finishedMs) }}</span>
             </template>
@@ -2019,7 +2025,7 @@ watch(
               </el-tag>
             </template>
           </el-table-column>
-          <el-table-column label="被扫到" min-width="210">
+          <el-table-column label="被扫到" min-width="330">
             <template #default="{ row }">
               <div class="mono">{{ fmtNum(row.scans) }} 次扫描</div>
               <div class="faint note mono">首 {{ fmtMinute(row.firstCheckedMs) }} · 近 {{ fmtMinute(row.lastCheckedMs) }}</div>
@@ -2043,7 +2049,7 @@ watch(
           <el-table-column label="行数" width="100" align="right">
             <template #default="{ row }"><span class="mono">{{ fmtNum(row.rows) }}</span></template>
           </el-table-column>
-          <el-table-column label="入湖时刻" width="126">
+          <el-table-column label="入湖时刻" width="170">
             <template #default="{ row }"><span class="faint mono">{{ fmtMinute(row.firstIngest) }}</span></template>
           </el-table-column>
         </el-table>
@@ -2079,7 +2085,7 @@ watch(
               </el-tag>
             </template>
           </el-table-column>
-          <el-table-column label="时刻" width="126">
+          <el-table-column label="时刻" width="170">
             <template #default="{ row }"><span class="mono">{{ fmtMinute(row.atMs) }}</span></template>
           </el-table-column>
           <el-table-column label="运行" min-width="230">
@@ -2326,8 +2332,8 @@ watch(
   line-height: 28px;
   text-align: center;
   font-family: var(--mono);
-  font-size: 9px;
-  letter-spacing: -0.2px;
+  font-size: 10px;
+  letter-spacing: 0;
   padding: 0 1px;
   color: var(--faint);
   border-bottom: 1px solid var(--border-soft);

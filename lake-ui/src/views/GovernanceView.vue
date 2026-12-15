@@ -130,7 +130,7 @@ onMounted(load)
               <a class="run-link mono" :href="runHref(row.runId)">{{ row.runId }}</a>
             </template>
           </el-table-column>
-          <el-table-column label="时间" width="130">
+          <el-table-column label="时间" width="200">
             <template #default="{ row }"><span class="faint">{{ fmtTime(row.checkedMs) }}</span></template>
           </el-table-column>
         </el-table>
@@ -204,7 +204,7 @@ onMounted(load)
             </el-table-column>
             <el-table-column prop="job" label="作业" width="120" />
             <el-table-column prop="snapshotId" label="快照 ID" width="120" />
-            <el-table-column label="时间" width="140">
+            <el-table-column label="时间" width="200">
               <template #default="{ row }">{{ fmtTime(row.recordedMs) }}</template>
             </el-table-column>
           </el-table>
@@ -238,7 +238,7 @@ onMounted(load)
               <a class="run-link mono" :href="runHref(row.runId)">{{ row.runId }}</a>
             </template>
           </el-table-column>
-          <el-table-column label="时间" width="140">
+          <el-table-column label="时间" width="200">
             <template #default="{ row }">{{ fmtTime(row.auditedMs) }}</template>
           </el-table-column>
         </el-table>

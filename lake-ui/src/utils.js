@@ -89,30 +89,75 @@ function displayParts(value) {
 
 const pad2 = (n) => String(n).padStart(2, '0')
 
-/** `MM-DD HH:mm:ss`（北京时间）；解析不了就原样回显，别把「未扫描」渲染成 NaN */
+/** `YYYY年MM月DD日 HH:mm:ss`（展示时区）；解析不了就原样回显，别把「未扫描」渲染成 NaN */
 export function fmtTime(value) {
   const p = displayParts(value)
   if (!p) return value === null || value === undefined || value === '' ? '—' : String(value)
-  return `${pad2(p.month)}-${pad2(p.day)} ${pad2(p.hour)}:${pad2(p.minute)}:${pad2(p.second)}`
+  return `${p.year}年${pad2(p.month)}月${pad2(p.day)}日 ${pad2(p.hour)}:${pad2(p.minute)}:${pad2(p.second)}`
 }
 
-/** `MM-DD HH:mm`（北京时间）：看板里够用，且不给状态条撑宽 */
+/**
+ * `YYYY年MM月DD日 HH:mm`（展示时区）：原本不显示秒的地方保持不显示秒。
+ * 看板里一行塞好几个时刻，秒只会把状态条撑宽、不提供信息。
+ */
 export function fmtMinute(value) {
   const p = displayParts(value)
   if (!p) return value === null || value === undefined || value === '' ? '—' : String(value)
-  return `${pad2(p.month)}-${pad2(p.day)} ${pad2(p.hour)}:${pad2(p.minute)}`
+  return `${p.year}年${pad2(p.month)}月${pad2(p.day)}日 ${pad2(p.hour)}:${pad2(p.minute)}`
 }
 
-/** `YYYY-MM-DD`（北京时间）：把一个时刻归到「北京时间的哪一天」 */
+/** `YYYY年MM月DD日`（展示时区）：把一个时刻归到「展示时区的哪一天」 */
 export function fmtDate(value) {
   const p = displayParts(value)
   if (!p) return value === null || value === undefined || value === '' ? '' : String(value)
-  return `${p.year}-${pad2(p.month)}-${pad2(p.day)}`
+  return `${p.year}年${pad2(p.month)}月${pad2(p.day)}日`
 }
 
-/** 北京时间的今天：缺省窗口、日期控件锚点用它，别用 `toISOString()`（那是 UTC 今天） */
+const ISO_DAY = /^(\d{4})-(\d{2})-(\d{2})$/
+
+/**
+ * 业务日 / `dt` / `source_dt` 是 **UTC 日标签**（不是时刻），只做字面改写：
+ * `2026-12-10` → `2026年12月10日`。不经过任何时区换算——把这些值当时刻算一遍，
+ * 就会整体错一天（见 docs/TIME_SEMANTICS.md 规则 2）。
+ */
+export function fmtDay(value) {
+  if (value === null || value === undefined || value === '') return ''
+  const matched = ISO_DAY.exec(String(value).trim())
+  if (!matched) return String(value)
+  return `${matched[1]}年${matched[2]}月${matched[3]}日`
+}
+
+/** `MM月DD日`：时间轴一格只有三十几像素，年份放进 tooltip；只要有汉字的地方就不留 `12-10` */
+export function fmtDayCompact(value) {
+  if (value === null || value === undefined || value === '') return ''
+  const matched = ISO_DAY.exec(String(value).trim())
+  if (!matched) return String(value)
+  return `${matched[2]}月${matched[3]}日`
+}
+
+/** `YYYY年MM月`：月历标题（`2026-12` 这种月份串） */
+export function fmtMonth(value) {
+  if (value === null || value === undefined || value === '') return ''
+  const matched = /^(\d{4})-(\d{2})$/.exec(String(value).trim())
+  if (!matched) return String(value)
+  return `${matched[1]}年${matched[2]}月`
+}
+
+/**
+ * 展示时区的日期值 `YYYY-MM-DD`：接口参数、分组键、日期控件都用它。
+ * 这是**机器值**，别拿 `fmtDate`（汉字格式）当键或参数。
+ */
+export function toIsoDate(value) {
+  const p = displayParts(value)
+  return p ? `${p.year}-${pad2(p.month)}-${pad2(p.day)}` : ''
+}
+
+/**
+ * 展示时区的今天 `YYYY-MM-DD`：缺省窗口、日期控件锚点、接口参数用它。
+ * 别用 `toISOString()`——那是 UTC 今天，北京 00:00–08:00 会差一天。
+ */
 export function todayDate() {
-  return fmtDate(Date.now())
+  return toIsoDate(Date.now())
 }
 
 const NUMERIC = /^(bigint|integer|int|smallint|tinyint|double|real|decimal|numeric|float)/i
