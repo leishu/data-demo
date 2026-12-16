@@ -17,9 +17,13 @@ lake:
     mode: local
     enabled: true
     realm: lakehouse
-    # 口令失败的按 IP 滑动窗口：超过上限返回 429；0 关闭
+    # 认证失败的滑动窗口（账号+IP 与 IP 任一维度）：超过上限返回 429；0 关闭
     max-auth-failures-per-window: 5
     auth-failure-window-seconds: 60
+    # 可信代理（CIDR）：默认空 = 不信任任何代理，也不解析 Forwarded / X-Forwarded-For
+    trusted-proxies: []
+    # 接口角色允许列表：网关头里的其它值丢弃并记 auth.denied{reason=unknown-role}
+    roles-allowed: [QUERY, ANALYST, AUDITOR, BATCH, OPS]
     accounts:
       - { username: viewer,   password: "{noop}viewer",   roles: [QUERY] }
       - { username: analyst,  password: "{noop}analyst",  roles: [QUERY, ANALYST] }
@@ -56,8 +60,11 @@ XSS 会持久窃取；代价是刷新要重新登录。生产用 `external` 模�
 **新增页面不要写内联 `<script>`**，否则会被 `script-src 'self'` 直接拦掉——落地页曾因此卡在加载态。
 `bin/smoke.sh` 会同时校验 200 与 401 两类响应都带上这套头。
 
-**口令失败限速**：过滤器、`/api/auth/login`、`/api/auth/session` 共用一份按 IP 的滑动窗口计数
-（默认 60 秒内 5 次），超限返回 429；成功校验会清零。公开登录页也计入，否则会被直接绕过。
+**认证失败限速**：过滤器、`/api/auth/login`、`/api/auth/session` 共用一份滑动窗口计数
+（默认 60 秒内 5 次），**按「账号 + IP」与「IP」两个维度，任一维度超限即 429**；成功校验只清账号桶，
+IP 桶保留到窗口过期（避免拿一个合法账号登录一次就重置整个 IP 的失败计数）。
+只按账号会让攻击者用随机用户名绕过，只按 IP 会让 NAT 后的正常用户互相锁死，所以两个维度都要有。
+公开登录页也计入，否则会被直接绕过。
 这是 demo 级的进程内内存计数，重启即清空、多实例不共享；生产应由网关或 IdP 做集中限速。
 
 ### external（生产）
@@ -70,6 +77,10 @@ lake:
     mode: external
     enabled: true
     shared-secret: ${LAKE_SECURITY_SHARED_SECRET:}   # 必填，不写进配置文件
+    # 可信代理：只有直连方命中这里的请求才采用 Forwarded / X-Forwarded-For 里的客户端地址
+    trusted-proxies: [10.0.0.0/8, 172.16.0.0/12]
+    # 接口角色允许列表（默认即五角色）：网关下发的其它值丢弃并记审计
+    roles-allowed: [QUERY, ANALYST, AUDITOR, BATCH, OPS]
 ```
 
 ```bash
@@ -80,12 +91,16 @@ export LAKE_SECURITY_SHARED_SECRET="$(openssl rand -hex 32)"
 
 | 头 | 含义 |
 |---|---|
-| `X-Auth-Shared-Secret` | 网关与服务的共享密钥；缺失或错误一律 401 |
-| `X-Forwarded-User` | 用户名（也接受 oauth2-proxy 的 `X-Auth-Request-User`） |
-| `X-Forwarded-Roles` | 逗号分隔角色，如 `QUERY,BATCH` |
+| `X-Auth-Shared-Secret` | 网关与服务的共享密钥；缺失（`missing-shared-secret`）或错误（`bad-shared-secret`）一律 401 |
+| `X-Forwarded-User` | 用户名（也接受 oauth2-proxy 的 `X-Auth-Request-User`）；缺失 401 `missing-identity`，非空/长度 ≤64/字符集白名单 `^[A-Za-z0-9._-]{1,64}$` 不通过 401 `invalid-identity` |
+| `X-Forwarded-Roles` | 逗号分隔角色，如 `QUERY,BATCH`；未知值丢弃并记 `auth.denied{reason=unknown-role}` |
+| `X-Request-Id` | 全链路 traceId；缺失时服务自己生成 |
+| `X-Gateway-Id` | 可选，网关实例标识，写进审计字段 `gateway` |
 
-**fail closed**：没配 `shared-secret`、密钥不对、没有身份头，请求都会被拒绝。
-网关必须**剥离客户端自带的这些头**再注入自己的值，否则等于把授权交给调用方。
+**fail closed**：没配 `shared-secret`、密钥不对、没有身份头，请求都会被拒绝；
+错误共享密钥在 `external` 模式下同样按 IP 限速（默认 60 秒 5 次后 429），否则网关密钥可被在线爆破。
+网关必须**剥离客户端自带的这些头**再注入自己的值，否则等于把授权交给调用方；
+剥离清单与 nginx 示例见 [infra/gateway/README.md](../infra/gateway/README.md)。
 
 nginx 示例：
 
@@ -164,8 +179,8 @@ docker compose -f infra/docker-compose.yml -f infra/docker-compose.security.yml 
   也可手动 `bin/init-views.sh --user etl`。安全 profile 下服务账号没有 OWNERSHIP，
   权限错误会一直重试但不成功，需由 etl / admin 先把视图建好。
 - AUDITOR 看明文走单独授权（对应查询原文保险箱的 legal_hold 流程），不给 analyst 开后门。
-- 已知 demo 边界与 gap 对齐：审计事件目前只写本机 `logs/audit.log` + 每实例 200 条内存环形缓冲，
-  **不落共享库**，重启即丢、多实例割裂，对应 [PRODUCTION_GAP.md](PRODUCTION_GAP.md) 的 G04.8；
+- 审计事件落共享库 `lake_audit.events`（事实源，重启 / 多实例仍可查，带哈希链），
+  本机 `logs/audit.log` 与每实例 200 条环形缓冲降级保留；
   脱敏视图失败由后台退避补建自愈，不再依赖重启或手动脚本（已从 gap 中移除）。
 
 验证（启用 security profile 后）：
@@ -196,6 +211,18 @@ curl -u auditor:auditor 'http://localhost:8088/api/tables/silver_orders/sample?l
 ## 5. 验证清单
 
 ```bash
+# 一键安全冒烟（认证头契约 / 可信代理 / 分页 / 链校验权限）
+bin/security-smoke.sh
+SMOKE_SHARED_SECRET=<secret> bin/security-smoke.sh   # 服务在 external 模式时连网关契约一起验
+SMOKE_SHARED_SECRET=<secret> SMOKE_TRUSTED_PROXY=1 bin/security-smoke.sh   # 服务把本机当可信代理（期望 forwarded）
+SMOKE_SHARED_SECRET=<secret> SMOKE_RATE_LIMIT=1 bin/security-smoke.sh      # 额外验错密钥 5 次 → 429（放最后，锁本机出口一个窗口）
+
+# 审计链校验（需 AUDITOR；断链退出码 4；脚本自动识别 local/external）
+bin/audit-verify.sh --from 2026-12-01 --to 2026-12-16
+# external 模式：直接对服务带共享密钥 + 网关注入身份头（AUDITOR）
+BASE_URL=http://host:8088 AUDIT_SHARED_SECRET=<secret> AUDIT_USER=auditor \
+  bin/audit-verify.sh --from 2026-12-01 --to 2026-12-16
+
 # local 模式：角色边界
 curl -u viewer:viewer -X POST http://localhost:8088/api/batch/show   # 403
 curl -u operator:operator http://localhost:8088/api/batch/runs       # 200
@@ -206,12 +233,48 @@ curl -H 'X-Forwarded-User: alice' -H 'X-Forwarded-Roles: QUERY' \
 curl -H 'X-Auth-Shared-Secret: <secret>' -H 'X-Forwarded-User: alice' \
      -H 'X-Forwarded-Roles: QUERY' http://localhost:8088/api/config # 200
 
-# Trino 授权（启用 security profile 后）
+# Trino 授权（启用 security profile + 按 §4 的规则收紧后）
+# analyst 直连基础表：拒绝（与 §4 一致；要看数据走 *_masked 视图）
 trino --server https://trino.example.com --user analyst \
-  --execute 'select * from iceberg.lake.silver_orders limit 1'      # 放行
+  --execute 'select * from iceberg.lake.silver_orders limit 1'      # 拒绝
 trino --server https://trino.example.com --user analyst \
   --execute 'create table iceberg.lake.t (a int)'                  # 拒绝
 ```
 
-审计事件 `auth.denied` 会记录 `reason`（`bad-shared-secret` / `missing-identity` /
-`insufficient-role`），外网扫描和凭据配错都能在 `logs/audit.log` 里看到。
+> 上面 Trino 两条期望与 §4 对齐（旧版本 §5 把「analyst 直连基础表」写成放行，自相矛盾，已改回拒绝）。
+> 引擎按人求值（`current_user`、组声明、行级过滤）依赖 POC 结论，见 [G04_DESIGN.md](G04_DESIGN.md) §3.2。
+
+审计事件 `auth.denied` 会记录 `reason`：`missing-shared-secret` / `bad-shared-secret` /
+`missing-identity` / `unknown-role` / `insufficient-role` / `rate-limited`，外网扫描和凭据配错都能在
+审计事件里按 reason 聚合。`bin/security-smoke.sh` 把这张 fail-closed 矩阵逐条验一遍。
+
+## 6. 审计事件只追加（数据库层）
+
+「审计事件改不了」是**数据库权限问题**，不是代码约定：应用账号 `lake_audit_app` 在
+`lake_audit.events` 上只有 `INSERT` / `SELECT`（`UPDATE` / `DELETE` / `TRUNCATE` / `CREATE` 全部回收），
+角色与授权在 [infra/postgres/audit_roles.sql](../infra/postgres/audit_roles.sql)，一条命令落地：
+
+```bash
+bin/infra.sh audit-roles             # 建角色 + 授权/回收（密码用 LAKE_AUDIT_APP_PASSWORD / LAKE_AUDIT_MAINTENANCE_PASSWORD 注入）
+bin/audit-append-only-check.sh       # 以 lake_audit_app 逐项验：改历史必须被拒（不通过退出 4）
+# 服务切到受限账号（生产必设 auto-ddl=false，启动不再跑 DDL）：
+LAKE_AUDIT_DB_URL=jdbc:postgresql://localhost:5432/metastore LAKE_AUDIT_DB_USER=lake_audit_app \
+LAKE_AUDIT_DB_PASSWORD=<secret> LAKE_AUDIT_AUTO_DDL=false bin/lake-service.sh start
+```
+
+- **只追加**：`AuditAppendOnlyGuardTest` 静态扫描 `lake-service` 的观测代码与状态库模板，禁止出现
+  `UPDATE/DELETE/TRUNCATE/ALTER/DROP lake_audit.events` 与 `SELECT ... FOR UPDATE`（取链头需要 `UPDATE` 权限）。
+- **链校验**：`bin/audit-verify.sh` / `GET /api/audit/verify`（AUDITOR）逐条重算 SHA-256 哈希链，
+  改任意 canonical 列（`actor`/`roles`/`client_ip`/`request_id`/`outcome`/`seq`/`at_ms`）、
+  `fields_json.event_id` 与列不一致、窗口内删中间行/删首条都会定位到断点，退出码 4。
+  **已知盲区**：无外部锚点时，删掉整条链或链尾（窗口内找不到该链）会被报 continuous；
+  以及拥有维护账号 DELETE+INSERT 的人可删前缀并伪造同库 `audit.purged` 通过校验——不要把“验链连续”理解成“删任何行必可检出”。
+- **删除只有一个口子**：`--job audit-retention`（spark-batch，不进 `--job all`）用**独立维护账号**
+  `lake_audit_maintenance`（`SELECT/INSERT/DELETE`，无 `UPDATE`）分批删到期且 `legal_hold=false` 的事件；
+  默认 dry-run，`--execute` 必带 `--approval`；每批先写 `audit.purged` 证据行（记被删区间的 `seq`/`hash`）再删，
+  `legal_hold=true` 永不删（SQL 显式过滤）。应用账号没有 `DELETE`，`DELETE` 权限只在维护账号手里。
+- **不能声称防篡改**：没有外部锚点 / WORM 时，拥有超级用户的人可以把整条链重算一遍；
+  最小版只能发现「库内被改」，且无法发现整条链/链尾被删或同库清理证据被伪造（见上）。
+  外部锚点 / KMS 签名是 G04.7 的后半（未做）。
+- **本地不得拿 `hive` 超级用户当验收**：`application.yml` 的 `state.user=hive` 能改历史，
+  append-only 的验收只能是 `bin/audit-append-only-check.sh` 或 CI 里受限账号那一步。

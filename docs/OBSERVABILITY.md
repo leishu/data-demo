@@ -5,7 +5,18 @@ lake-service 用 Micrometer 埋点，同时暴露 `GET /actuator/metrics`（人�
 仓库自带可选的 Prometheus + Grafana 栈（`bin/infra.sh up monitoring`），凭据、告警规则和面板都已预置；
 不想起容器时直接用 curl 抓端点也一样。
 
-审计事件写 `logs/audit.log`（按 90 天滚动），最近 200 条可通过 `GET /api/audit` 查看（QUERY 或 AUDITOR 角色都可以，viewer / analyst / operator / auditor 四个演示账号能看，`admin` 不行），按时间倒序返回。
+审计事件入共享库 `lake_audit.events`（事实源，重启 / 多实例仍可查，带哈希链），同时写本机 `logs/audit.log`（按 90 天滚动，兜底）与每实例最近 200 条的内存环形缓冲（降级读）。
+`GET /api/audit` 分页查库（QUERY 或 AUDITOR 角色都可以，`admin` 不行），返回分页信封
+`{items, nextCursor, source, degraded}`；库不可用时 `source=buffer` + `degraded=true`，业务接口不 500。
+每条事件写 `chain_id / seq / prev_hash / hash`（哈希链覆盖全部 canonical 列），用 `bin/audit-verify.sh`
+或 `GET /api/audit/verify`（需 AUDITOR）校验；详见 [G04_DESIGN.md](G04_DESIGN.md) §3.7 / §3.8。
+
+保留期清理是唯一合法的删除路径：`--job audit-retention`（spark-batch，默认 dry-run，`--execute --approval`
+才真删，用独立维护账号 `lake_audit_maintenance` 直连审计库）。每批先写 `audit.purged`（带被删区间的
+`chain_id / last_seq / last_hash / rows / approval`）再删，`legal_hold=true` 永不删；删掉链前缀后，
+校验先用库里 `seq-1` 的行对齐，查不到再按证据里的 `(last_seq, last_hash)` 对齐——所以
+「按保留期删旧数据」不会被误判成「有人删了证据」，而证据本身被改 / 缺失依然报断链（退出码 4）。
+命令见上方验证节与 [G04_DESIGN.md](G04_DESIGN.md) §3.7.5 / §3.8.6。
 
 ## 指标清单
 
@@ -21,9 +32,13 @@ lake-service 用 Micrometer 埋点，同时暴露 `GET /actuator/metrics`（人�
 | `lake.query.duration` | timer | — | 查询耗时（JSON 与 SSE 都计） |
 | `lake.query.rows` | counter | — | 累计返回行数 |
 | `lake.query.quota.rejected` | counter | `reason` | 配额拒绝（rate-limit / concurrency） |
-| `lake.auth.denied` | counter | `reason` | 鉴权拒绝（missing-credentials / bad-credentials / insufficient-role / rate-limited） |
-| `lake.auth.failed` | counter | — | 口令校验失败次数（过滤器 / 登录页 / 登录态回显共用；不带 IP 标签） |
+| `lake.auth.denied` | counter | `reason` | 鉴权拒绝（missing-credentials / bad-credentials / missing-shared-secret / bad-shared-secret / missing-identity / unknown-role / insufficient-role / rate-limited） |
+| `lake.auth.failed` | counter | — | 认证失败次数（账号+IP 与 IP 两个维度计数；过滤器 / 登录页 / 登录态回显共用；不带 IP 标签） |
 | `lake.audit.vault.decrypt.error` | counter | — | 查询原文密钥缺失/解密失败（需要人工介入，不能当作“记录不存在”） |
+| `lake_audit_written_total` | counter | — | 成功入库的审计事件数 |
+| `lake_audit_write_failed_total` | counter | — | 审计写入失败数（持续增长告警；`/actuator/health` 的 `audit` 组件同时转 DOWN） |
+| `lake_audit_dropped_total` | counter | — | 队列满 / 同步写超时被丢弃的审计事件数（本机日志有 `audit.dropped`） |
+| `lake_audit_queue_depth` | gauge | — | 审计写队列积压（接近 `lake.audit.queue-capacity` 告警） |
 | `lake.iceberg.files` | gauge | `table` | Iceberg 数据文件数（查 `$files`） |
 | `lake.iceberg.avg_file_size_bytes` | gauge | `table` | 平均文件大小（小文件多会降低查询效率） |
 | `lake.iceberg.total_size_bytes` | gauge | `table` | 数据文件总字节数 |
@@ -120,17 +135,28 @@ bin/infra.sh up monitoring                              # Prometheus :9090 + Gra
 
 | event | 字段 | 触发点 |
 |---|---|---|
-| `auth.denied` | path, reason / required_role | 缺凭据、权限不足、口令失败触顶限速（reason=rate-limited） |
+| `auth.denied` | path, reason / required_role / unknown_roles | 缺凭据、权限不足、未知角色、网关凭据缺失/错误、认证失败触顶限速（reason=rate-limited） |
 | `auth.failed` | path, reason | 口令错误（actor 是尝试的用户名） |
-
-口令失败按 IP 做滑动窗口（`lake.security.max-auth-failures-per-window` / `auth-failure-window-seconds`，默认 5 次 / 60 秒）：
-计数器只进指标和内存，不把 IP 写进指标标签；成功校验会清空该 IP 的失败记录。
 | `batch.submit` | run_id, job, idempotent | 作业入队 |
 | `batch.queue.rejected` | job, limit | 队列打满被拒的提交（429） |
 | `batch.completed` | run_id, job, status, duration_ms | 作业终态 |
 | `query.execute` | sql_fp, sql_len, outcome, rows | 查询完成/失败 |
 | `table.sample` | table, access, limit, outcome, rows | 表采样完成/失败（AUDITOR 档读基础表明文也留痕） |
 | `actuator.write` | path, method | actuator 写操作成功（改日志级别等；权限不足的尝试记 `auth.denied`） |
+| `audit.read` | filter_fp, limit, rows, source | 每次 `GET /api/audit`（查审计也被审计） |
+| `audit.text_access` / `audit.text_hold` | event_id, reason / hold | 调阅查询原文 / 置位法律保全 |
+| `audit.dropped` | event, event_id, reason | 只进本机日志：写队列满、同步写超时或写库失败（`write-failed` 逐条记），该条未入库 |
+
+认证失败按「账号 + IP」与「IP」两个维度做滑动窗口（`lake.security.max-auth-failures-per-window` /
+`auth-failure-window-seconds`，默认 5 次 / 60 秒），任一维度超限即 429；
+计数器只进指标和内存，不把 IP 写进指标标签；成功校验会清空该账号的失败记录，IP 桶保留到窗口过期
+（防止用合法低权限账号登录一次就重置 IP 维度限速）；桶数到上限只淘汰最旧一条、不整表清空。
+`local` 与 `external` 都接入（external 下错误共享密钥按 IP 限速）。
+
+每条事件库里的列：`event_id / chain_id / seq / at_ms / event / actor / roles / client_ip /
+request_id / outcome / sql_fp / fields_json / instance_id / prev_hash / hash / legal_hold`；
+其中 `roles / client_ip / request_id / outcome / sql_fp / seq` 读出时并回 `fields`，前端时间线不用改。
+`outcome` 统一小写（success / error / denied / cancelled）。
 
 **隐私约定**：SQL 只写 SHA-256 前 16 位指纹（`sql_fp`）和长度，不写原文、参数或结果；
 采样事件不记 SQL——`table` / `access` / `limit` 已唯一决定采样语句，不进原文保险箱；
@@ -195,9 +221,23 @@ curl -u operator:operator http://localhost:8088/actuator/prometheus | grep lake_
 curl http://localhost:9090/api/v1/targets | python3 -m json.tool | grep -A2 lake-service
 curl -u admin:admin http://localhost:3000/api/dashboards/uid/lake-service-slo | python3 -m json.tool | head
 
-# 审计
+# 审计（分页信封；超过 200 条靠 nextCursor 继续翻；from/to 是 UTC 日标签，单页上限 90 天）
 curl -u operator:operator 'http://localhost:8088/api/audit?limit=20'
+curl -u auditor:auditor 'http://localhost:8088/api/audit?event=table.sample&outcome=success&from=2026-12-01&to=2026-12-16'
+curl -u auditor:auditor "http://localhost:8088/api/audit?cursor=<nextCursor>&limit=100"
 tail -20 logs/audit.log
+
+# 哈希链校验（连续 → 退出码 0；断链 → 4 并打印断点 seq）
+bin/audit-verify.sh --from 2026-12-01 --to 2026-12-16
+
+# 保留期清理（先 dry-run 看条数；--execute 必带 --approval；用维护账号连审计库）
+LAKE_AUDIT__DB_URL=jdbc:postgresql://localhost:5432/metastore \
+LAKE_AUDIT__DB_USER=lake_audit_maintenance LAKE_AUDIT__DB_PASSWORD=<secret> \
+  bin/dev-batch.sh --job audit-retention --retention-days 180
+LAKE_AUDIT__DB_URL=jdbc:postgresql://localhost:5432/metastore \
+LAKE_AUDIT__DB_USER=lake_audit_maintenance LAKE_AUDIT__DB_PASSWORD=<secret> \
+  bin/dev-batch.sh --job audit-retention --execute --approval OPS-1234
+bin/audit-verify.sh --from 2026-12-01 --to 2026-12-16   # 清理后仍连续（靠 audit.purged 对齐）
 
 # 新鲜度 / 质量告警输入
 curl -u operator:operator http://localhost:8088/actuator/metrics/lake.governance.freshness.hours

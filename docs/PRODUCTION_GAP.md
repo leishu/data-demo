@@ -124,6 +124,10 @@
 
 #### G04 — 权限、安全与合规的细化
 
+> 实施方案（设计稿）见 [G04_DESIGN.md](G04_DESIGN.md)：信任边界与 principal 矩阵、IdP/网关契约、引擎身份下推（`sessionUser` / token exchange）、
+> 行级过滤、明文后门拆分、密钥轮转、PII 发现、DSAR、集中审计 `lake_audit.events` 与防篡改。
+> 本文只保留「缺什么、验收信号是什么」，怎么落以设计稿为准。
+
 **现状（代码锚点）**：[SECURITY.md](SECURITY.md) 写得最清楚——`local` 模式 Basic 静态账号（另有 `admin` 的 `OPS` 角色管 actuator 写操作）；`external` 模式信任网关注入的 `X-Auth-Shared-Secret` / `X-Forwarded-User` / `X-Forwarded-Roles`，fail closed；Trino LDAP + `rules.json` 表级授权 + 列掩码（`MaskingCatalog` 单一事实源）；脱敏视图 `*_masked` / `*_restricted`；审计事件 + 可选 AES-256 原文保险箱。审计本身仍是 demo 级：`AuditService.record` 只写本机 `logs/audit.log` + 每实例 200 条内存环形缓冲（`AuditBuffer`），`GET /api/audit` 读的是这份内存态——重启即丢、多实例各看各的，AUDITOR 实际只能查最近 200 条（[OBSERVABILITY.md](OBSERVABILITY.md) 有写明）。文档明确提示：**演示 AUDITOR 明文采样需给 `lake_service` 基础表 SELECT，这会让 `/api/query` 也能读到明文，生产默认不开**。
 
 **不做会怎样**：静态口令 / 视图掩码是兜底，拦不住有权限的人直连基础表；缺行级权限和合规闭环，审计签字过不了。
@@ -138,6 +142,24 @@
 | G04.6 | 数据主体权利流程 | 访问权 / 删除权的自动化路径：Iceberg 行级 delete + 审计留痕 + 结果可导出 | 一次删除权请求从受理到执行到留证走完全流程 | G04.2 | 5–8 |
 | G04.7 | 审计防篡改 | `logs/audit.log` + 内存环形缓冲是 demo 级；生产写不可篡改/只追加存储，保留期符合合规 | 审计记录无法被应用账号修改；抽查能还原「谁在何时做了什么」 | G04.4, G04.8 | 3–5 |
 | G04.8 | 集中审计库与长期可查 | **缺口清单遗漏项**：审计事件只进本机文件 + 每实例 200 条内存缓冲，重启丢失、多实例割裂，`GET /api/audit` 只能看最近 200 条。改为写共享 Postgres `lake_audit.events`（复用现有 `event_id` / `actor` / 字段模型 / `sql_fp`，与 `lake_audit.query_text` 同库），`GET /api/audit` 分页查库；本机文件降级为兜底，不再作为唯一留存 | 重启或扩容实例后旧事件仍可按 `event_id` / 时间范围查到；单次查询不再受 200 条上限；某实例磁盘/日志不可用时审计仍可查；`table.sample` / `actuator.write` 等新事件同样入库 | G04.1 | 4–6 |
+
+**最小实现已落地（G04_DESIGN §5.1 三块，2026-12-16）**：
+- **G04.8 审计落库 + 分页**：`lake_audit.events`（迁移模板 `51_*` / `52_*`，含 `chain_id / seq / prev_hash / hash`）+
+  `AuditEventStore` / `AuditEventWriter` / `AuditQueryService` + `GET /api/audit` keyset 分页
+  （`limit` 上限 500、`nextCursor`、`from`/`to` UTC 日标签 + 90 天范围上限 + 降级到内存缓冲）；
+  本机 `logs/audit.log` 仍保留。每次查询记 `audit.read`。
+- **G04.1 认证头契约**：网关剥离清单 + `infra/gateway/` 示例；角色允许列表（未知角色丢弃 + 审计）；
+  `lake.security.trusted-proxies` + `ClientIdentity` 真实客户端地址解析；`AuthAttemptGuard` 扩到账号 + IP 两个维度
+  并接入 `external`；`bin/security-smoke.sh`。
+- **G04.7 只追加 + 最小链校验**：应用账号 `lake_audit_app` 授权脚本（`infra/postgres/audit_roles.sql`，只 `INSERT`/`SELECT`）；
+  全字段 canonical 哈希链（不用 `SELECT ... FOR UPDATE`）；`AuditChainService` + `GET /api/audit/verify` + `bin/audit-verify.sh`（断链退出码 4）。
+- **审计保留期清理（§3.7.5 唯一合法删除路径）**：`--job audit-retention`（spark-batch，独立维护账号
+  `lake_audit_maintenance` 只 `SELECT/INSERT/DELETE`，无 `UPDATE`）；默认 dry-run，`--execute --approval` 才真删，
+  `legal_hold=true` 永不删，每批先写 `audit.purged`（记被删区间的 `last_seq`/`last_hash`）再删；
+  校验时靠证据对齐删前缀后的首条，证据缺失/被改仍报断链。
+- **仍未做**（见 G04_DESIGN §5.1「移出最小集」）：引擎按人求值（G04.2 依赖 POC）、拆采样 principal（G04.3）、
+  外部锚点 / WORM / KMS 签名（G04.7 后半）、密钥托管与轮转（G04.4）、PII 发现与 DSAR。
+  **没有外部锚点时不能对外宣称防篡改**：拥有超级用户的人可以重算整条链。
 
 **已从 gap 移除的边界**：脱敏视图原先只在启动时建一次，失败要等重启或手动 `bin/init-views.sh`；现在 `LakeViewDdl` 在后台线程异步建视图，失败按 `lake.views.*` 退避补建，Trino / 基础表晚就绪可自愈（见 [SECURITY.md](SECURITY.md) §4）。这条不再是生产 gap，清单只保留尚未解决的审计持久化问题。
 

@@ -7,6 +7,7 @@ import com.demo.lake.server.batch.model.JobView;
 import com.demo.lake.server.config.LakeProperties;
 import com.demo.lake.server.exception.ErrorMapper;
 import com.demo.lake.server.filter.RequestIdFilter;
+import com.demo.lake.server.observability.model.AuditContext;
 import com.demo.lake.server.observability.service.AuditService;
 import com.demo.lake.server.observability.store.AuditTextStore;
 import com.demo.lake.server.observability.service.LakeMetrics;
@@ -80,28 +81,38 @@ public class QueryController {
                                    @Parameter(hidden = true)
                                    Principal principal,
                                    @Parameter(hidden = true)
-                                   ServerHttpRequest http) {
+                                   ServerHttpRequest http,
+                                   @Parameter(hidden = true)
+                                   ServerWebExchange exchange) {
         // 配额只罩用户发起的查询：内部读运行历史走 QueryService，不占名额
         String actor = ClientIdentity.actor(principal);
-        String ip = ClientIdentity.clientIp(http);
+        AuditContext auditContext = AuditContext.of(exchange);
+        String ip = clientIp(auditContext, http);
         // 有终态（成功/失败）后框架还可能 cancel 一次做收尾，别把它当成客户端主动断开再记一条
         AtomicBoolean settled = new AtomicBoolean();
         return queryService.queryWithQuota(actor, request.sql(), request.maxRows())
                 .doOnSuccess(result -> {
                     settled.set(true);
                     metrics.queryExecuted(true, result.elapsedMs(), result.rows().size());
-                    auditQuery(actor, ip, request.sql(), "success", result.rows().size());
+                    auditQuery(actor, ip, request.sql(), "success", result.rows().size(), auditContext);
                 })
                 .doOnError(e -> {
                     settled.set(true);
                     metrics.queryExecuted(false, 0, 0);
-                    auditQuery(actor, ip, request.sql(), "error", 0);
+                    auditQuery(actor, ip, request.sql(), "error", 0, auditContext);
                 })
                 .doOnCancel(() -> {
                     if (!settled.get()) {
-                        auditCancelled(actor, ip, request.sql());
+                        auditCancelled(actor, ip, request.sql(), auditContext);
                     }
                 });
+    }
+
+    /** 审计 / 原文保险箱用的客户端地址：优先取可信代理解析后的值，回退 socket 地址 */
+    private static String clientIp(
+            AuditContext auditContext,
+            ServerHttpRequest http) {
+        return auditContext.clientIp() != null ? auditContext.clientIp() : ClientIdentity.clientIp(http);
     }
 
     /**
@@ -111,10 +122,11 @@ public class QueryController {
     private void auditCancelled(
             String actor,
             String ip,
-            String sql) {
+            String sql,
+            AuditContext auditContext) {
         Mono.fromRunnable(() -> {
                     metrics.queryExecuted(false, 0, 0);
-                    auditQuery(actor, ip, sql, "cancelled", 0);
+                    auditQuery(actor, ip, sql, "cancelled", 0, auditContext);
                 })
                 .subscribeOn(blocking)
                 .subscribe(
@@ -128,12 +140,13 @@ public class QueryController {
             String ip,
             String sql,
             String outcome,
-            int rows) {
+            int rows,
+            AuditContext auditContext) {
         String eventId = auditService.record("query.execute", actor, Map.of(
                 "sql_fp", AuditService.fingerprint(sql),
                 "sql_len", String.valueOf(sql == null ? 0 : sql.length()),
                 "outcome", outcome,
-                "rows", String.valueOf(rows)));
+                "rows", String.valueOf(rows)), auditContext);
         auditTextStore.save(eventId, actor, ip, sql);
     }
 
@@ -161,7 +174,8 @@ public class QueryController {
                                                          @Parameter(hidden = true)
                                                          ServerWebExchange exchange) {
         String actor = ClientIdentity.actor(principal);
-        String ip = ClientIdentity.clientIp(http);
+        AuditContext auditContext = AuditContext.of(exchange);
+        String ip = clientIp(auditContext, http);
         // 已经发出过事件后响应就提交了，只能降级成 error 事件；
         // 一个事件都没发时（配额 429、SQL 不合法、Trino 503）让统一异常处理返回真正的状态码
         AtomicBoolean started = new AtomicBoolean();
@@ -185,11 +199,11 @@ public class QueryController {
                     if (sse.data() instanceof QueryEvent.Done done) {
                         settled.set(true);
                         metrics.queryExecuted(true, done.elapsedMs(), done.rowCount());
-                        auditQuery(actor, ip, request.sql(), "success", done.rowCount());
+                        auditQuery(actor, ip, request.sql(), "success", done.rowCount(), auditContext);
                     } else if (sse.data() instanceof QueryEvent.Error) {
                         settled.set(true);
                         metrics.queryExecuted(false, 0, 0);
-                        auditQuery(actor, ip, request.sql(), "error", 0);
+                        auditQuery(actor, ip, request.sql(), "error", 0, auditContext);
                     }
                 })
                 // 还没发过事件就失败（配额 429 / SQL 不合法 / Trino 503）：没有 error 事件可挂，
@@ -197,11 +211,11 @@ public class QueryController {
                 .doOnError(e -> {
                     settled.set(true);
                     metrics.queryExecuted(false, 0, 0);
-                    auditQuery(actor, ip, request.sql(), "error", 0);
+                    auditQuery(actor, ip, request.sql(), "error", 0, auditContext);
                 })
                 .doOnCancel(() -> {
                     if (!settled.get()) {
-                        auditCancelled(actor, ip, request.sql());
+                        auditCancelled(actor, ip, request.sql(), auditContext);
                     }
                 });
     }
@@ -222,12 +236,16 @@ public class QueryController {
             @RequestParam(defaultValue = "10")
             int limit,
             @Parameter(hidden = true)
-            Principal principal) {
+            Principal principal,
+            @Parameter(hidden = true)
+            ServerWebExchange exchange) {
         String actor = ClientIdentity.actor(principal);
+        AuditContext auditContext = AuditContext.of(exchange);
         MaskingCatalog.Access access = accessOf(principal);
         return queryService.sampleWithQuota(actor, table, limit, access)
-                .doOnSuccess(result -> auditSample(actor, table, access, limit, "success", result.rowCount()))
-                .doOnError(e -> auditSample(actor, table, access, limit, "error", 0));
+                .doOnSuccess(result -> auditSample(actor, table, access, limit, "success", result.rowCount(),
+                        auditContext))
+                .doOnError(e -> auditSample(actor, table, access, limit, "error", 0, auditContext));
     }
 
     /**
@@ -235,13 +253,13 @@ public class QueryController {
      * 采样 SQL 由这几个参数唯一决定，不需要再写原文保险箱。
      */
     private void auditSample(String actor, String table, MaskingCatalog.Access access, int limit,
-                             String outcome, int rows) {
+                             String outcome, int rows, AuditContext auditContext) {
         auditService.record("table.sample", actor, Map.of(
                 "table", table,
                 "access", access.name(),
                 "limit", String.valueOf(limit),
                 "outcome", outcome,
-                "rows", String.valueOf(rows)));
+                "rows", String.valueOf(rows)), auditContext);
     }
 
     /** 服务角色 → 脱敏档位：AUDITOR 看明文，ANALYST 看 merchant_id 明文，其余一律最严 */

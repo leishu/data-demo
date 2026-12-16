@@ -176,7 +176,55 @@ public class LakeProperties {
         private boolean sqlCaptureEnabled = false;
         /** 写入前脱敏：字符串字面量掩码，日期/数字保留 */
         private boolean redact = true;
+        /** 旧键：query_text 的保留天数，等价于 {@link #queryTextRetentionDays}（迁移期兼容别名） */
         private int retentionDays = 30;
+        /**
+         * 审计事件存储：{@code db}=写 lake_audit.events 为主、本机日志兜底（默认）；
+         * {@code file}=只写本机日志与内存缓冲（回滚开关，G04_DESIGN §3.8.7）。
+         */
+        private String store = "db";
+        /** 查询原文保险箱的保留天数；0 = 未设置，回退到旧键 lake.audit.retention-days */
+        private int queryTextRetentionDays = 0;
+        /** 写队列容量；满了丢弃普通事件并计数（高价值事件走同步写） */
+        private int queueCapacity = 10_000;
+        /** 单批 insert 条数；seq / hash 仍按单条计算 */
+        private int batchSize = 50;
+        /** 队列轮询最长等待（毫秒）：没凑满一批也会在这个时间内落库 */
+        private int flushMs = 200;
+        /** 高价值事件在请求线程里等待写入的超时（毫秒） */
+        private int writeTimeoutMs = 200;
+        /** 单页查询时间跨度上限（天）；超出返回 AUDIT_RANGE_TOO_WIDE */
+        private int pageMaxDays = 90;
+        /**
+         * 启动时是否允许建表 / 建索引。生产应用账号 lake_audit_app 没有 CREATE 权限，
+         * 必须由迁移账号建好表并把这项设为 false（只做 SELECT 探测）。
+         */
+        private boolean autoDdl = true;
+        /**
+         * 审计专用连接（角色 lake_audit_app，仅 INSERT / SELECT events）；
+         * 留空时回退到 lake.batch.state（本地 demo 单账号）。
+         */
+        private Db db = new Db();
+
+        /** db = 写 lake_audit.events（默认）；file = 只写本机日志与内存缓冲（回滚开关） */
+        public boolean isEventStoreDb() {
+            return store == null || !"file".equalsIgnoreCase(store.trim());
+        }
+
+        /** query_text 的生效保留天数：新键优先，旧键 retention-days 作迁移期别名 */
+        public int effectiveQueryTextRetentionDays() {
+            return queryTextRetentionDays > 0 ? queryTextRetentionDays : Math.max(1, retentionDays);
+        }
+
+        @Getter
+        @Setter
+        public static class Db {
+            private String url = "";
+            private String user = "";
+            private String password = "";
+            private int poolSize = 4;
+            private int connectionTimeoutMs = 5_000;
+        }
         /** 当前 AES-256 密钥（base64，32 字节），从环境变量注入，不进配置文件 */
         private String key = null;
         /** 当前密钥的编号，写进每条原文的 key_id 列 */
@@ -253,6 +301,10 @@ public class LakeProperties {
     @Getter
     @Setter
     public static class Security {
+
+        /** 默认接口角色允许列表（G04_DESIGN §3.1.2）：网关下发其它值一律丢弃并记审计 */
+        public static final List<String> DEFAULT_ROLES = List.of("QUERY", "ANALYST", "AUDITOR", "BATCH", "OPS");
+
         private boolean enabled = true;
         private String realm = "lakehouse";
         /**
@@ -263,12 +315,23 @@ public class LakeProperties {
         /** external 模式下网关与服务的共享密钥，从 LAKE_SECURITY_SHARED_SECRET 注入，不进配置文件 */
         private String sharedSecret = null;
         /**
-         * 同一 IP 在滑动窗口内最多允许多少次口令失败，超过返回 429；设为 0 关闭限速。
-         * local 模式的过滤器、登录页、登录态回显共用这一份计数。
+         * 滑动窗口内最多允许多少次认证失败（account+IP 与 IP 任一超限即 429）；设为 0 关闭限速。
+         * local 模式的过滤器、登录页、登录态回显共用这一份计数；
+         * external 模式下错误共享密钥 / 用户头异常也走同一份计数（G04_DESIGN §3.1.5）。
          */
         private int maxAuthFailuresPerWindow = 5;
-        /** 口令失败计数窗口（秒） */
+        /** 认证失败计数窗口（秒） */
         private int authFailureWindowSeconds = 60;
+        /**
+         * 可信代理（CIDR 列表，默认空 = 不信任任何代理，也不解析转发头）。
+         * 只有直连方命中这里的请求才会采用 Forwarded / X-Forwarded-For 里的客户端地址。
+         */
+        private List<String> trustedProxies = List.of();
+        /**
+         * 接口角色允许列表（G04.1）：网关下发的 X-Forwarded-Roles 只保留这里面的值，
+         * 其它（包括 typos / 自封角色）一律丢弃并记 auth.denied{reason=unknown-role}。
+         */
+        private List<String> rolesAllowed = DEFAULT_ROLES;
         /**
          * viewer 只读；analyst 额外可看 merchant_id 明文；operator 能触发批作业；
          * auditor 看明文与保险箱；admin 是运维账号，额外持有 OPS 才能写 actuator。

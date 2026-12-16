@@ -3,6 +3,7 @@ package com.demo.lake.batch;
 import com.demo.lake.common.batch.BatchRunStatus;
 import com.demo.lake.common.batch.BlockingJobException;
 import com.demo.lake.common.batch.RetryableJobException;
+import com.demo.lake.batch.job.AuditRetentionJob;
 import com.demo.lake.batch.job.EvolveJob;
 import com.demo.lake.batch.job.FixtureSourceJob;
 import com.demo.lake.batch.job.IngestJob;
@@ -63,6 +64,7 @@ public final class BatchApp {
         register(new RetentionJob());
         register(new ReadinessJob());
         register(new ReadinessScanJob());
+        register(new AuditRetentionJob());
     }
 
     private static void register(LakeJob job) {
@@ -246,6 +248,13 @@ public final class BatchApp {
         System.out.println("  --retention-days <n>  覆盖 GovernanceCatalog 的保留天数（演示/回归用）");
         System.out.println("  --execute             真正删除旧分区；默认 dry-run 只列出待删分区");
         System.out.println("  --approval <ticket>   --execute 必填：审批号（同时要求新鲜备份门通过）");
+        System.out.println();
+        System.out.println("audit-retention（审计清理，唯一合法删除审计事件的路径；不进 --job all）:");
+        System.out.println("  --retention-days <n>  保留天数，默认 180（platform.audit.event-retention-days）");
+        System.out.println("  --batch-size <n>      每批删除行数，默认 1000（每批先写 audit.purged 再删）");
+        System.out.println("  --execute             真正删除；默认 dry-run 只统计待删/受保全行数");
+        System.out.println("  --approval <ticket>   --execute 必填：审批号（缺了退出码 4）");
+        System.out.println("  连接参数走 platform.audit-db.{url,user,password}（独立维护账号 lake_audit_maintenance）");
         System.out.println();
         System.out.println("示例:");
         System.out.println("  --job fixture-source --ingest-mode fixture --allow-fixture --ingest-source data/fixtures/orders --days 7 --orders-per-day 3000");

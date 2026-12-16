@@ -48,6 +48,8 @@ public final class StateDbDdl {
             "sql/state/45_batch_runs_drop_legacy_index.sql";
     private static final String PIPELINE_LOCKS = "sql/state/46_batch_pipeline_locks.sql";
     private static final String QUERY_TEXT = "sql/state/50_query_text.sql";
+    private static final String AUDIT_EVENTS = "sql/state/51_audit_events.sql";
+    private static final String AUDIT_EVENTS_INDEXES = "sql/state/52_audit_events_indexes.sql";
     private static final String RESTORE_RESET = "sql/state/60_restore_reset.sql";
 
     private static final List<String> ALL = Collections.unmodifiableList(Arrays.asList(
@@ -59,7 +61,7 @@ public final class StateDbDdl {
             BATCH_RUNS_ADD_LOGICAL_DATE, BATCH_RUNS_ADD_RUN_KIND,
             BATCH_LOG_LINES, BATCH_RUNS_ADD_FAILURE_CLASS, BATCH_RUNS_LOGICAL_INDEX,
             BATCH_RUNS_ADD_RUN_SEQ, BATCH_RUNS_DROP_LEGACY_LOGICAL_INDEX,
-            PIPELINE_LOCKS, QUERY_TEXT, RESTORE_RESET));
+            PIPELINE_LOCKS, QUERY_TEXT, AUDIT_EVENTS, AUDIT_EVENTS_INDEXES, RESTORE_RESET));
 
     private StateDbDdl() {
     }
@@ -183,6 +185,15 @@ public final class StateDbDdl {
 
     public static String queryText() {
         return one(QUERY_TEXT);
+    }
+
+    public static String auditEvents() {
+        return one(AUDIT_EVENTS);
+    }
+
+    /** 审计事件的 6 条索引，缺了只影响性能，调用方可单独吞异常。 */
+    public static List<String> auditEventsIndexes() {
+        return statements(AUDIT_EVENTS_INDEXES);
     }
 
     /**

@@ -38,6 +38,13 @@ public final class LakeJobs {
     public static final String READINESS = "readiness";
     /** 落地库存扫描：扫落地区窗口内每天写 INVENTORY 行，不读文件内容（观测链路，不进 --job all） */
     public static final String READINESS_SCAN = "readiness-scan";
+    /**
+     * 审计事件保留期清理：唯一合法的删审计事件路径（G04_DESIGN §3.7.5）。
+     *
+     * <p>用独立维护账号 {@code lake_audit_maintenance} 直连审计库，不读不写任何 Iceberg 表；
+     * 默认 dry-run，{@code --execute} 必带 {@code --approval}。不进 --job all。</p>
+     */
+    public static final String AUDIT_RETENTION = "audit-retention";
 
     /** 跑完整条链路的快捷方式：不是作业实现，但同样是 --job 的合法取值 */
     public static final String ALL = "all";
@@ -45,7 +52,7 @@ public final class LakeJobs {
     /** 已注册的作业名，顺序即 --help 与页面里的展示顺序 */
     public static final List<String> NAMES = List.of(
             INIT, INGEST, TRANSFORM, EVOLVE, MAINTAIN, SHOW, VERIFY_SQL, RESTORE_VERIFY,
-            QUALITY, RETENTION, READINESS, READINESS_SCAN);
+            QUALITY, RETENTION, READINESS, READINESS_SCAN, AUDIT_RETENTION);
 
     /** 允许作为 --job 取值的全部名字（{@link #NAMES} + {@link #ALL}），服务端白名单的默认值 */
     public static final List<String> CHOICES = choices();
@@ -136,6 +143,12 @@ public final class LakeJobs {
                             + "check_kind='INVENTORY' 的库存行（文件数/字节/到达时刻），"
                             + "目录不存在也写行；页面的 LANDING 矩阵靠它物化，不加进 --job all",
                     RunSemantics.AUDIT_WRITE),
+            JobMeta.other(AUDIT_RETENTION, "审计清理",
+                    "按保留期（--retention-days / platform.audit.event-retention-days）清理 "
+                            + "lake_audit.events 里的旧事件，默认 dry-run 只统计；--execute 才真删，"
+                            + "必须带 --approval；每批先写 audit.purged 证据事件（记录被删区间的 seq/hash）再删，"
+                            + "legal_hold 行永不删；用维护账号 platform.audit-db.*，不动业务表",
+                    RunSemantics.WRITE_BUSINESS).withCliOnly(),
             JobMeta.other(ALL, "全链路",
                     "按 init → ingest → transform → quality → maintain → show 顺序跑完整链路"
                             + "（加 --evolve 会插入 evolve），全程复用同一个 SparkSession",

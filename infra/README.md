@@ -192,6 +192,7 @@ bin/infra.sh up monitoring                              # Prometheus :9090 + Gra
 | `bin/infra.sh logs [服务...]` | 跟日志（`-f --tail=200`） | 参数是**服务名**：`postgres` / `minio` / `hive-metastore` / `trino` / `prometheus` / `grafana`，不是容器名 |
 | `bin/infra.sh restart [服务...]` | 重启容器 | 只改了挂载文件或环境变量时够用，不必重建镜像 |
 | `bin/infra.sh psql [参数]` | 进 HMS 的 Postgres | 等价于 `docker exec -it lake-postgres psql -U hive -d metastore` |
+| `bin/infra.sh audit-roles` | 建审计只追加角色并授权/回收 | 跑 `infra/postgres/audit_roles.sql`（`lake_audit_app` 仅 INSERT/SELECT events）；密码用 `LAKE_AUDIT_APP_PASSWORD` / `LAKE_AUDIT_MAINTENANCE_PASSWORD` 注入；隔后再跑 `bin/audit-append-only-check.sh` 验收（见 `docs/G04_DESIGN.md` §3.7.2） |
 | `bin/infra.sh doctor` | 端口 / HTTP / Trino 端到端检查 | 检查清单见第 2 章 |
 | `bin/infra.sh stop [服务...]` | 停容器（默认全部） | 与 `up` 对称，容器和数据卷都保留，`up` 或 `docker start` 秒起；日常只关 Trino 用它 |
 | `bin/infra.sh down` | 停容器，**保留数据卷** | 第二天 `up` 接着用 |

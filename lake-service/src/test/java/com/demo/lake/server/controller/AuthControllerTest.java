@@ -9,8 +9,10 @@ import com.demo.lake.server.observability.service.AuditService;
 import com.demo.lake.server.observability.service.LakeMetrics;
 import com.demo.lake.server.security.ApiAuthWebFilter;
 import com.demo.lake.server.security.AuthAttemptGuard;
+import com.demo.lake.server.support.TrustedProxyCatalog;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpHeaders;
+import reactor.core.scheduler.Schedulers;
 
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.nio.charset.StandardCharsets;
@@ -30,7 +32,8 @@ class AuthControllerTest {
     private final LakeProperties properties = new LakeProperties();
     private final AuditBuffer buffer = new AuditBuffer();
     private final AuthAttemptGuard guard = new AuthAttemptGuard(properties, new LakeMetrics(new SimpleMeterRegistry()));
-    private final AuthController controller = new AuthController(properties, new AuditService(buffer), guard);
+    private final AuthController controller = new AuthController(properties, new AuditService(buffer), guard,
+            new TrustedProxyCatalog(properties), Schedulers.immediate());
 
     @Test
     void 本地登录返回账号角色() {

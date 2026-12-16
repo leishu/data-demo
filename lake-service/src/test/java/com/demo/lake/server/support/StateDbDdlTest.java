@@ -78,6 +78,27 @@ class StateDbDdlTest {
     }
 
     @Test
+    void 审计事件表与索引在模板与常量中一致且不在临时态集合() {
+        String ddl = StateDbDdl.auditEvents();
+        assertTrue(ddl.contains(StateDbTables.AUDIT_EVENTS), "建表模板要落在 " + StateDbTables.AUDIT_EVENTS);
+        // 链列在建表时就一次到位（G04.8 写 chain_id + seq，G04.7 填 prev_hash + hash）
+        for (String column : List.of("event_id", "chain_id", "seq", "at_ms", "event", "actor", "roles",
+                "client_ip", "request_id", "outcome", "sql_fp", "fields_json", "instance_id",
+                "prev_hash", "hash", "legal_hold")) {
+            assertTrue(ddl.contains(column), "建表缺列 " + column);
+        }
+        assertTrue(ddl.contains("UNIQUE (chain_id, seq)"), "必须有 (chain_id, seq) 唯一约束兜底链顺序");
+
+        List<String> indexes = StateDbDdl.auditEventsIndexes();
+        assertTrue(indexes.size() == 6, "审计事件索引应为 6 条，实际 " + indexes.size());
+        for (String index : indexes) {
+            assertTrue(index.contains(StateDbTables.AUDIT_EVENTS), "索引要落在 " + StateDbTables.AUDIT_EVENTS);
+        }
+        // 审计是合规事实，恢复后必须保留：绝不能进 EPHEMERAL
+        assertFalse(StateDbTables.EPHEMERAL.contains(StateDbTables.AUDIT_EVENTS));
+    }
+
+    @Test
     void 逻辑运行唯一索引覆盖三个维度加运行序号() {
         String index = StateDbDdl.batchRunsLogicalIndex();
         assertTrue(index.contains("UNIQUE"), "必须是唯一索引: " + index);

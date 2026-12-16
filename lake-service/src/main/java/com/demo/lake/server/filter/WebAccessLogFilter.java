@@ -1,6 +1,8 @@
 package com.demo.lake.server.filter;
 
 import com.demo.lake.server.support.ClientIdentity;
+import com.demo.lake.server.support.TrustedProxyCatalog;
+import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.core.Ordered;
 import org.springframework.core.annotation.Order;
@@ -44,6 +46,7 @@ import java.util.function.Consumer;
  */
 @Slf4j
 @Component
+@RequiredArgsConstructor
 // 排在安全响应头与 requestId 之后、鉴权之前：401/403 也要进访问日志，且日志里的 traceId 已就位。
 // 四个 WebFilter 不能共用同一个 order，否则相对顺序取决于 bean 扫描顺序。
 @Order(Ordered.HIGHEST_PRECEDENCE + 2)
@@ -56,6 +59,8 @@ public class WebAccessLogFilter implements WebFilter {
 
     /** 单条日志最多记录的 URL 长度，避免超长查询串撑爆日志 */
     private static final int MAX_LOGGED_LENGTH = 200;
+
+    private final TrustedProxyCatalog trustedProxies;
 
     @Override
     public Mono<Void> filter(ServerWebExchange exchange, WebFilterChain chain) {
@@ -94,7 +99,7 @@ public class WebAccessLogFilter implements WebFilter {
                            long startNanos, SignalType signal, Throwable error) {
         long costMs = (System.nanoTime() - startNanos) / 1_000_000;
         String status = status(exchange, signal, error);
-        String client = ClientIdentity.clientAddress(exchange.getRequest());
+        String client = ClientIdentity.clientAddress(exchange.getRequest(), trustedProxies);
         // 与错误体、X-Request-Id 同一个值：调用方报 traceId 就能搜到这次请求
         String traceId = requestId(exchange);
 

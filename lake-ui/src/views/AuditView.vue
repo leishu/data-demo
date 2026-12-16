@@ -1,16 +1,23 @@
 <script setup>
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus/es/components/message/index.mjs'
 import { api } from '@/api'
 import { copyText, fmtTime } from '@/utils'
 import ErrorNotice from '@/components/ErrorNotice.vue'
 
-const LIMITS = [50, 100, 200]
+const LIMITS = [50, 100, 200, 500]
+const OUTCOMES = ['success', 'error', 'denied', 'cancelled']
 
 const events = ref([])
 const limit = ref(100)
 const listLoading = ref(false)
+const listLoadingMore = ref(false)
 const listError = ref(null)
+/** 分页信封：nextCursor 为空表示没有下一页；source=buffer + degraded=true 表示降级到内存缓冲 */
+const nextCursor = ref(null)
+const source = ref('db')
+const degraded = ref(false)
+const filters = reactive({ actor: '', event: '', outcome: '', from: '', to: '' })
 
 const selected = ref(null)
 const text = ref(null)
@@ -26,17 +33,73 @@ const eventFields = computed(() => {
   return Object.entries(fields).filter(([key]) => key !== 'event_id')
 })
 
+/** 查询条件（空值不发，避免把「未填」当成过滤条件传下去） */
+function queryParams(cursor) {
+  return {
+    limit: limit.value,
+    cursor,
+    actor: filters.actor.trim(),
+    event: filters.event.trim(),
+    outcome: filters.outcome,
+    from: filters.from,
+    to: filters.to
+  }
+}
+
+/** 信封兼容：老服务直接返回数组时按一页处理，不白屏 */
+function normalize(data) {
+  if (Array.isArray(data)) {
+    return { items: data, nextCursor: null, source: 'buffer', degraded: false }
+  }
+  return {
+    items: data?.items || [],
+    nextCursor: data?.nextCursor || null,
+    source: data?.source || 'db',
+    degraded: !!data?.degraded
+  }
+}
+
 async function loadEvents() {
   listLoading.value = true
   try {
-    const data = await api.audit(limit.value)
-    events.value = Array.isArray(data) ? data : []
+    const page = normalize(await api.audit(queryParams()))
+    events.value = page.items
+    nextCursor.value = page.nextCursor
+    source.value = page.source
+    degraded.value = page.degraded
     listError.value = null
   } catch (e) {
     listError.value = e
   } finally {
     listLoading.value = false
   }
+}
+
+/** 翻下一页：用服务端签发的 nextCursor（keyset 分页，不用 offset） */
+async function loadMore() {
+  if (!nextCursor.value || listLoadingMore.value) return
+  listLoadingMore.value = true
+  try {
+    const page = normalize(await api.audit(queryParams(nextCursor.value)))
+    events.value = [...events.value, ...page.items]
+    nextCursor.value = page.nextCursor
+    source.value = page.source
+    degraded.value = page.degraded
+    listError.value = null
+  } catch (e) {
+    listError.value = e
+  } finally {
+    listLoadingMore.value = false
+  }
+}
+
+function resetFilters() {
+  filters.actor = ''
+  filters.event = ''
+  filters.outcome = ''
+  filters.from = ''
+  filters.to = ''
+  loadEvents()
 }
 
 function select(event) {
@@ -117,8 +180,10 @@ onMounted(loadEvents)
     <template #header>
       <div class="card-head">
         <div class="head-left">
-          <span class="card-title">最近审计事件</span>
-          <el-tag size="small" effect="light" type="info">内存缓冲 · 最多 200 条</el-tag>
+          <span class="card-title">审计事件</span>
+          <el-tag size="small" effect="light" :type="degraded ? 'warning' : 'info'">
+            {{ degraded ? '降级：内存缓冲' : `共享审计库 · ${source}` }}
+          </el-tag>
         </div>
         <div class="head-right">
           <el-select v-model="limit" size="small" class="limit" @change="loadEvents">
@@ -128,6 +193,38 @@ onMounted(loadEvents)
         </div>
       </div>
     </template>
+
+    <div class="filters">
+      <el-input v-model="filters.actor" size="small" clearable placeholder="actor" class="filter" />
+      <el-input
+        v-model="filters.event"
+        size="small"
+        clearable
+        placeholder="event，如 table.sample"
+        class="filter wide"
+      />
+      <el-select v-model="filters.outcome" size="small" clearable placeholder="outcome" class="filter">
+        <el-option v-for="value in OUTCOMES" :key="value" :label="value" :value="value" />
+      </el-select>
+      <el-date-picker
+        v-model="filters.from"
+        type="date"
+        size="small"
+        value-format="YYYY-MM-DD"
+        placeholder="起始日（UTC）"
+        class="filter date"
+      />
+      <el-date-picker
+        v-model="filters.to"
+        type="date"
+        size="small"
+        value-format="YYYY-MM-DD"
+        placeholder="结束日（UTC）"
+        class="filter date"
+      />
+      <el-button size="small" type="primary" :loading="listLoading" @click="loadEvents">查询</el-button>
+      <el-button size="small" text @click="resetFilters">重置</el-button>
+    </div>
 
     <ErrorNotice
       v-if="listError"
@@ -142,6 +239,14 @@ onMounted(loadEvents)
         :closable="false"
         show-icon
         title="列表需要 QUERY 或 AUDITOR 角色（viewer / operator / auditor 都可以）；查询原文与保全另需 AUDITOR 角色"
+      />
+      <el-alert
+        v-if="degraded"
+        class="role-hint"
+        type="warning"
+        :closable="false"
+        show-icon
+        title="审计库暂不可用，下面只是本实例内存缓冲里的最近事件（最旧的可能不完整）；恢复后刷新即可回到共享库"
       />
       <el-empty v-if="!events.length" :image-size="56" description="暂无审计事件" />
       <el-table
@@ -169,6 +274,19 @@ onMounted(loadEvents)
           <template #default="{ row }"><span class="fields wrap">{{ fieldText(row) || '—' }}</span></template>
         </el-table-column>
       </el-table>
+      <div v-if="events.length" class="more-row">
+        <span class="faint note">已加载 {{ events.length }} 条</span>
+        <el-button
+          v-if="nextCursor"
+          size="small"
+          text
+          :loading="listLoadingMore"
+          @click="loadMore"
+        >
+          加载下一页
+        </el-button>
+        <span v-else class="faint note">没有更多了</span>
+      </div>
     </template>
   </el-card>
 
@@ -351,6 +469,34 @@ onMounted(loadEvents)
 
 .limit {
   width: 88px;
+}
+
+.filters {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+
+.filter {
+  width: 120px;
+}
+
+.filter.wide {
+  width: 190px;
+}
+
+.filter.date {
+  width: 150px;
+}
+
+.more-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 8px;
 }
 
 .detail :deep(.el-descriptions__label) {

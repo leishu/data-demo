@@ -3,16 +3,19 @@ package com.demo.lake.server.controller;
 import com.demo.lake.server.config.LakeProperties;
 import com.demo.lake.server.exception.ApiException;
 import com.demo.lake.server.exception.ErrorCode;
+import com.demo.lake.server.observability.model.AuditContext;
 import com.demo.lake.server.observability.service.AuditService;
 import com.demo.lake.server.security.ApiAuthWebFilter;
 import com.demo.lake.server.security.AuthAttemptGuard;
 import com.demo.lake.server.support.ClientIdentity;
+import com.demo.lake.server.support.TrustedProxyCatalog;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.server.reactive.ServerHttpRequest;
+import org.springframework.web.server.ServerWebExchange;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -20,6 +23,7 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 import reactor.core.publisher.Mono;
+import reactor.core.scheduler.Scheduler;
 
 import java.util.List;
 import java.util.Map;
@@ -40,6 +44,8 @@ public class AuthController {
     private final LakeProperties properties;
     private final AuditService auditService;
     private final AuthAttemptGuard authAttemptGuard;
+    private final TrustedProxyCatalog trustedProxies;
+    private final Scheduler blocking;
 
     /** mode 回显给前端，便于提示 external 模式不需要在本页登录 */
     public record SessionView(String mode, boolean enabled, boolean authenticated,
@@ -56,12 +62,14 @@ public class AuthController {
     @GetMapping("/session")
     public Mono<SessionView> session(@RequestHeader Map<String, String> requestHeaders,
                                      @Parameter(hidden = true)
-                                     ServerHttpRequest http) {
-        // 只读内存里的账号配置与限速计数，没有 I/O，不需要切 blocking 线程
-        return Mono.fromSupplier(() -> sessionOf(requestHeaders, http));
+                                     ServerWebExchange exchange) {
+        // 审计写库（高价值事件同步等待结果）可能阻塞，必须卸到 blocking 调度器
+        return Mono.fromCallable(() -> sessionOf(requestHeaders, exchange)).subscribeOn(blocking);
     }
 
-    private SessionView sessionOf(Map<String, String> requestHeaders, ServerHttpRequest http) {
+    private SessionView sessionOf(Map<String, String> requestHeaders, ServerWebExchange exchange) {
+        ServerHttpRequest http = exchange == null ? null : exchange.getRequest();
+        AuditContext auditContext = AuditContext.of(exchange);
         LakeProperties.Security conf = properties.getSecurity();
         String mode = mode(conf);
         if (!conf.isEnabled()) {
@@ -82,29 +90,32 @@ public class AuthController {
             String user = ApiAuthWebFilter.firstNonBlank(
                     headers.getFirst(ApiAuthWebFilter.HEADER_FORWARDED_USER),
                     headers.getFirst(ApiAuthWebFilter.HEADER_OAUTH_USER));
-            if (user == null) {
+            if (user == null || !ApiAuthWebFilter.isValidIdentity(user)) {
                 return guest(mode);
             }
+            // 回显的角色同样过允许列表：未知角色不回显、不产生任何权限
             return new SessionView(mode, true, true, user,
-                    ApiAuthWebFilter.parseForwardedRoles(headers.getFirst(ApiAuthWebFilter.HEADER_FORWARDED_ROLES)));
+                    ApiAuthWebFilter.parseAllowedRoles(
+                            headers.getFirst(ApiAuthWebFilter.HEADER_FORWARDED_ROLES),
+                            conf.getRolesAllowed()).roles());
         }
 
         ApiAuthWebFilter.Credentials creds = ApiAuthWebFilter.parseBasic(headers.getFirst(HttpHeaders.AUTHORIZATION));
         if (creds == null) {
             return guest(mode);
         }
-        String ip = ClientIdentity.clientIp(http);
-        if (authAttemptGuard.isLimited(ip)) {
+        String ip = ClientIdentity.clientIp(http, trustedProxies);
+        if (authAttemptGuard.isLimited(creds.username(), ip)) {
             auditService.record("auth.denied", creds.username(),
-                    Map.of("path", "/api/auth/session", "reason", "rate-limited"));
+                    Map.of("path", "/api/auth/session", "reason", "rate-limited"), auditContext);
             throw new ApiException(ErrorCode.AUTH_RATE_LIMITED, "登录失败次数过多，请稍后再试");
         }
         LakeProperties.Security.Account account = findAccount(creds);
         if (account == null) {
-            authAttemptGuard.recordFailure(ip);
+            authAttemptGuard.recordFailure(creds.username(), ip);
             return guest(mode);
         }
-        authAttemptGuard.clear(ip);
+        authAttemptGuard.clear(creds.username());
         return new SessionView(mode, true, true, account.getUsername(), account.getRoles());
     }
 
@@ -112,11 +123,13 @@ public class AuthController {
     @PostMapping("/login")
     public Mono<LoginView> login(@RequestBody LoginRequest request,
                                  @Parameter(hidden = true)
-                                 ServerHttpRequest http) {
-        return Mono.fromSupplier(() -> loginOf(request, http));
+                                 ServerWebExchange exchange) {
+        return Mono.fromCallable(() -> loginOf(request, exchange)).subscribeOn(blocking);
     }
 
-    private LoginView loginOf(LoginRequest request, ServerHttpRequest http) {
+    private LoginView loginOf(LoginRequest request, ServerWebExchange exchange) {
+        ServerHttpRequest http = exchange == null ? null : exchange.getRequest();
+        AuditContext auditContext = AuditContext.of(exchange);
         LakeProperties.Security conf = properties.getSecurity();
         String mode = mode(conf);
         if (!conf.isEnabled()) {
@@ -129,22 +142,22 @@ public class AuthController {
 
         String username = request == null ? null : request.username();
         String password = request == null ? null : request.password();
-        String ip = ClientIdentity.clientIp(http);
-        if (authAttemptGuard.isLimited(ip)) {
+        String ip = ClientIdentity.clientIp(http, trustedProxies);
+        if (authAttemptGuard.isLimited(username, ip)) {
             auditService.record("auth.denied", username == null ? "anonymous" : username,
-                    Map.of("path", "/api/auth/login", "reason", "rate-limited"));
+                    Map.of("path", "/api/auth/login", "reason", "rate-limited"), auditContext);
             throw new ApiException(ErrorCode.AUTH_RATE_LIMITED, "登录失败次数过多，请稍后再试");
         }
         LakeProperties.Security.Account account = findAccount(
                 new ApiAuthWebFilter.Credentials(username == null ? "" : username, password == null ? "" : password));
         if (account == null) {
-            authAttemptGuard.recordFailure(ip);
+            authAttemptGuard.recordFailure(username, ip);
             auditService.record("auth.failed", username == null ? "anonymous" : username,
-                    Map.of("path", "/api/auth/login", "reason", "bad-credentials"));
+                    Map.of("path", "/api/auth/login", "reason", "bad-credentials"), auditContext);
             // 不带 WWW-Authenticate：这里失败不该弹浏览器原生登录框
             throw new ApiException(ErrorCode.AUTH_BAD_CREDENTIALS, "用户名或密码错误");
         }
-        authAttemptGuard.clear(ip);
+        authAttemptGuard.clear(username);
         return new LoginView(account.getUsername(), account.getRoles(), mode);
     }
 

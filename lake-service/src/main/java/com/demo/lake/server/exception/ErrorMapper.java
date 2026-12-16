@@ -2,11 +2,15 @@ package com.demo.lake.server.exception;
 
 import org.springframework.core.MethodParameter;
 import org.springframework.http.HttpStatus;
+import org.springframework.validation.FieldError;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.support.WebExchangeBindException;
 import org.springframework.web.server.ResponseStatusException;
 import org.springframework.web.server.ServerWebInputException;
 
+import java.time.LocalDate;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * 异常 → (HTTP 状态, 错误码, 文案, 提示, details, 运维提示) 的统一映射。
@@ -21,6 +25,9 @@ import java.util.Map;
  * </ul>
  */
 public final class ErrorMapper {
+
+    /** 日期字段名（与 docs/CODING_STANDARDS.md §2.3 的约定一致）：绑定失败按 BATCH_KEY_INVALID 口径报错 */
+    private static final Set<String> DATE_FIELDS = Set.of("from", "to", "date", "logicalDate");
 
     public record Mapped(
             HttpStatus status,
@@ -69,6 +76,10 @@ public final class ErrorMapper {
         }
         // ServerWebInputException 是 ResponseStatusException 的子类，必须排在它前面
         if (current instanceof ServerWebInputException inputException) {
+            Mapped dateFailure = dateBindingFailure(inputException);
+            if (dateFailure != null) {
+                return dateFailure;
+            }
             ErrorCode code = isBodyDecodeFailure(inputException)
                     ? ErrorCode.CLIENT_BAD_JSON
                     : ErrorCode.CLIENT_BAD_REQUEST;
@@ -76,6 +87,37 @@ public final class ErrorMapper {
         }
         if (current instanceof ResponseStatusException statusException) {
             return fromStatus(statusException);
+        }
+        return null;
+    }
+
+    /**
+     * {@code @ModelAttribute} 绑定失败：日期字段（from / to / date / logicalDate）类型不符时
+     * 按约定的 {@code ApiDates} 口径返回 BATCH_KEY_INVALID，而不是通用的 CLIENT_BAD_REQUEST。
+     *
+     * <p>{@code WebExchangeBindException} 是 {@code ServerWebInputException} 的子类且不保留
+     * 原始异常（转换器抛的 ApiException 会被 WebDataBinder 吞成 FieldError），所以只能按字段名判定。</p>
+     */
+    private static Mapped dateBindingFailure(ServerWebInputException inputException) {
+        // @RequestParam / @PathVariable 的日期参数：绑定失败时方法参数类型就是 LocalDate
+        MethodParameter parameter = inputException.getMethodParameter();
+        if (parameter != null && parameter.getParameterType() == LocalDate.class) {
+            String name = parameter.getParameterName() == null ? "date" : parameter.getParameterName();
+            return mapped(ErrorCode.BATCH_KEY_INVALID, name + " 必须是 YYYY-MM-DD",
+                    Map.of("field", name), text(inputException));
+        }
+        if (!(inputException instanceof WebExchangeBindException bind)) {
+            return null;
+        }
+        for (FieldError fieldError : bind.getFieldErrors()) {
+            if (!fieldError.isBindingFailure()) {
+                continue;
+            }
+            String field = fieldError.getField();
+            if (DATE_FIELDS.contains(field)) {
+                return mapped(ErrorCode.BATCH_KEY_INVALID, field + " 必须是 YYYY-MM-DD",
+                        Map.of("field", field), text(inputException));
+            }
         }
         return null;
     }

@@ -6,6 +6,7 @@ import com.demo.lake.common.semantic.SemanticCatalog;
 import com.demo.lake.common.semantic.SemanticFilter;
 import com.demo.lake.common.semantic.SemanticSqlRenderer;
 import com.demo.lake.server.config.LakeProperties;
+import com.demo.lake.server.observability.model.AuditContext;
 import com.demo.lake.server.observability.service.AuditService;
 import com.demo.lake.server.observability.store.AuditTextStore;
 import com.demo.lake.server.observability.service.LakeMetrics;
@@ -27,6 +28,7 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.http.server.reactive.ServerHttpRequest;
+import org.springframework.web.server.ServerWebExchange;
 import reactor.core.publisher.Mono;
 
 import java.security.Principal;
@@ -118,23 +120,26 @@ public class SemanticController {
                                    @Parameter(hidden = true)
                                    Principal principal,
                                    @Parameter(hidden = true)
-                                   ServerHttpRequest http) {
+                                   ServerHttpRequest http,
+                                   @Parameter(hidden = true)
+                                   ServerWebExchange exchange) {
         String sql = sql(request, SemanticSqlRenderer.Dialect.TRINO);
         String actor = ClientIdentity.actor(principal);
-        String ip = ClientIdentity.clientIp(http);
+        AuditContext auditContext = AuditContext.of(exchange);
+        String ip = auditContext.clientIp() != null ? auditContext.clientIp() : ClientIdentity.clientIp(http);
         return queryService.queryWithQuota(actor, sql, request.limit())
                 .doOnSuccess(result -> {
                     metrics.queryExecuted(true, result.elapsedMs(), result.rows().size());
                     String eventId = auditService.record("semantic.query", actor, Map.of(
                             "metric", String.valueOf(request.metric()),
                             "sql_fp", AuditService.fingerprint(sql),
-                            "rows", String.valueOf(result.rows().size())));
+                            "rows", String.valueOf(result.rows().size())), auditContext);
                     auditTextStore.save(eventId, actor, ip, sql);
                 })
                 .doOnError(e -> {
                     metrics.queryExecuted(false, 0, 0);
                     auditService.record("semantic.query", actor, Map.of(
-                            "metric", String.valueOf(request.metric()), "outcome", "error"));
+                            "metric", String.valueOf(request.metric()), "outcome", "error"), auditContext);
                 });
     }
 

@@ -64,9 +64,13 @@ lake:
     # external 模式必填，从环境变量 LAKE_SECURITY_SHARED_SECRET 注入，不写进配置文件
     # shared-secret: ${LAKE_SECURITY_SHARED_SECRET:}
     realm: lakehouse
-    # 口令失败限速：同一 IP 60 秒内最多 5 次，超过返回 429；0 关闭
+    # 认证失败限速：账号+IP 与 IP 任一维度 60 秒内最多 5 次，超过返回 429；0 关闭
     max-auth-failures-per-window: 5
     auth-failure-window-seconds: 60
+    # 可信代理（CIDR）：默认空 = 不信任任何代理，也不解析 Forwarded / X-Forwarded-For
+    trusted-proxies: []
+    # 接口角色允许列表：网关头 X-Forwarded-Roles 里的其它值丢弃并记 auth.denied{reason=unknown-role}
+    roles-allowed: [QUERY, ANALYST, AUDITOR, BATCH, OPS]
     accounts:
       - username: viewer
         password: "{noop}viewer"
@@ -110,6 +114,26 @@ lake:
     sql-capture-enabled: false
     redact: true
     retention-days: 30
+    # 审计事件存储：db = 写 lake_audit.events（默认，重启/多实例仍可查）；file = 只写本机日志（回滚开关）
+    store: db
+    # 审计事件保留期由 spark-batch 的 audit-retention 作业读共享配置 platform.audit.event-retention-days
+    # （LAKE_AUDIT_EVENT_RETENTION_DAYS / --retention-days），不在服务侧重复定义
+    # query_text 的保留期用 query-text-retention-days（0 = 回退到旧的 retention-days）
+    query-text-retention-days: 0
+    # 写队列：容量 / 单批条数 / 没凑满一批的最长等待（毫秒）/ 高价值事件同步写超时（毫秒）
+    queue-capacity: 10000
+    batch-size: 50
+    flush-ms: 200
+    write-timeout-ms: 200
+    # 单页查询跨度上限（天）；超出返回 AUDIT_RANGE_TOO_WIDE
+    page-max-days: 90
+    # 启动时是否允许建表/建索引：生产应用账号 lake_audit_app 没有 CREATE，必须设为 false
+    auto-ddl: true
+    # 审计库（角色 lake_audit_app，仅 INSERT/SELECT events）；留空回退到 lake.batch.state
+    # db:
+    #   url: jdbc:postgresql://localhost:5432/metastore
+    #   user: lake_audit_app
+    #   password: ${LAKE_AUDIT_DB_PASSWORD:}
     key-id: v1
     # 密钥轮换时把旧密钥也留在这里（环境变量 LAKE_AUDIT_KEYS_V1 / LAKE_AUDIT_KEYS_V2 ...），
     # 否则换了 LAKE_AUDIT_KEY 之后，旧 key_id 写的历史原文会解不开

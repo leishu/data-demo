@@ -40,7 +40,7 @@ class QueryControllerAuditTest {
                 Mono.just(new QueryResult(List.of(), List.of(List.of("x")), 1, false, 0, null)));
         ApiPrincipal principal = new ApiPrincipal("auditor", List.of("AUDITOR"));
 
-        controller.sample("silver_orders", 10, principal).block();
+        controller.sample("silver_orders", 10, principal, null).block();
 
         AuditEvent event = buffer.recent(1).getFirst();
         assertEquals("table.sample", event.event());
@@ -60,7 +60,7 @@ class QueryControllerAuditTest {
         ApiPrincipal principal = new ApiPrincipal("viewer", List.of("QUERY"));
 
         assertThrows(IllegalStateException.class,
-                () -> controller.sample("bronze_orders", 5, principal).block());
+                () -> controller.sample("bronze_orders", 5, principal, null).block());
 
         AuditEvent event = buffer.recent(1).getFirst();
         assertEquals("table.sample", event.event());

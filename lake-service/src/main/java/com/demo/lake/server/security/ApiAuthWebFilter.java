@@ -6,9 +6,11 @@ import com.demo.lake.server.exception.ApiErrorWriter;
 import com.demo.lake.server.exception.ErrorCode;
 import com.demo.lake.server.exception.ErrorMapper;
 import com.demo.lake.server.filter.RequestIdFilter;
+import com.demo.lake.server.observability.model.AuditContext;
 import com.demo.lake.server.observability.service.AuditService;
 import com.demo.lake.server.observability.service.LakeMetrics;
 import com.demo.lake.server.support.ClientIdentity;
+import com.demo.lake.server.support.TrustedProxyCatalog;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.core.Ordered;
@@ -21,6 +23,7 @@ import org.springframework.web.server.ServerWebExchange;
 import org.springframework.web.server.WebFilter;
 import org.springframework.web.server.WebFilterChain;
 import reactor.core.publisher.Mono;
+import reactor.core.scheduler.Scheduler;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -28,6 +31,7 @@ import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
+import java.util.regex.Pattern;
 
 /**
  * API 鉴权：HTTP Basic + 静态账号，无会话（每次请求都带凭据）。
@@ -39,6 +43,16 @@ import java.util.Map;
  *
  * <p>角色是接口级的：QUERY 能查表和跑 SQL，审计事件列表 QUERY / AUDITOR 都能看，BATCH 才能触发作业和看 actuator 指标；
  * 静态页面与健康检查公开，否则 K8s 探针和浏览器入口都会 401。</p>
+ *
+ * <p>G04.1 加固（docs/G04_DESIGN.md §3.1）：</p>
+ * <ul>
+ *   <li>{@code X-Forwarded-Roles} 只保留 {@code lake.security.roles-allowed} 里的值，未知值丢弃并记
+ *       {@code auth.denied{reason=unknown-role}}，不 500、也不静默当管理员；</li>
+ *   <li>客户端地址经 {@link TrustedProxyCatalog} 解析（只有可信代理的转发头才算数），
+ *       写进 exchange attribute 供审计用；</li>
+ *   <li>认证失败限速按「账号 + IP」与「IP」两个维度，{@code local} 与 {@code external} 都接入——
+ *       external 下错误共享密钥按 IP 限速，否则网关密钥可被在线爆破。</li>
+ * </ul>
  */
 @Component
 // 排在安全响应头、requestId 与访问日志之后：401/403 也要带安全头、进访问日志、带 traceId
@@ -52,53 +66,121 @@ public class ApiAuthWebFilter implements WebFilter {
     public static final String HEADER_FORWARDED_USER = "X-Forwarded-User";
     public static final String HEADER_OAUTH_USER = "X-Auth-Request-User";
     public static final String HEADER_FORWARDED_ROLES = "X-Forwarded-Roles";
+    /** 网关实例标识（可选）：写进审计的 gateway 字段，排查是哪台网关转发的 */
+    public static final String HEADER_GATEWAY = "X-Gateway-Id";
+
+    /** external 模式下按 IP 限制错误共享密钥时的账号维度占位（不是真实用户） */
+    static final String GATEWAY_ACCOUNT = "gateway";
+
+    /** 网关身份头白名单（G04_DESIGN §3.1.2 / §3.2.3）：非空、最长 64、只允许常见用户名安全字符 */
+    private static final Pattern IDENTITY_PATTERN = Pattern.compile("[A-Za-z0-9._-]{1,64}");
 
     private final LakeProperties properties;
     private final AuditService auditService;
     private final LakeMetrics metrics;
     private final AuthAttemptGuard authAttemptGuard;
+    private final TrustedProxyCatalog trustedProxies;
+    private final Scheduler blocking;
 
     @Override
     public Mono<Void> filter(ServerWebExchange exchange, WebFilterChain chain) {
         LakeProperties.Security conf = properties.getSecurity();
-        if (!conf.isEnabled() || isPublic(exchange.getRequest().getPath().value())) {
+        if (!conf.isEnabled()) {
             return chain.filter(exchange);
         }
 
         String path = exchange.getRequest().getPath().value();
+        ClientIdentity.ClientAddress clientAddress =
+                ClientIdentity.resolve(exchange.getRequest(), trustedProxies);
+        // 审计上下文先进 exchange attribute：公开端点与任何拒绝分支记的事件都带真实客户端地址
+        exchange.getAttributes().put(AuditContext.ATTR_REQUEST_ID, RequestIdFilter.requestId(exchange));
+        exchange.getAttributes().put(AuditContext.ATTR_CLIENT_IP, clientAddress.ip());
+        exchange.getAttributes().put(AuditContext.ATTR_CLIENT_IP_SOURCE, clientAddress.source());
+        if (exchange.getRequest().getHeaders().getFirst(HEADER_GATEWAY) != null) {
+            exchange.getAttributes().put(AuditContext.ATTR_GATEWAY,
+                    exchange.getRequest().getHeaders().getFirst(HEADER_GATEWAY));
+        }
+        if (isPublic(path)) {
+            return chain.filter(exchange);
+        }
+
         HttpMethod requestMethod = exchange.getRequest().getMethod();
         List<String> required = requiredRoles(path, requestMethod);
+
         String user;
         List<String> roles;
+        AuditContext auditContext = AuditContext.of(exchange);
+        Mono<Void> pendingAudit = Mono.empty();
 
         if (isExternal(conf)) {
             var headers = exchange.getRequest().getHeaders();
+            String ip = clientAddress.ip();
+            if (authAttemptGuard.isLimited(GATEWAY_ACCOUNT, ip)) {
+                return auditThenDeny("auth.denied", "anonymous",
+                        Map.of("path", path, "reason", "rate-limited"), auditContext,
+                        exchange, ErrorCode.AUTH_RATE_LIMITED, "认证失败次数过多，请稍后再试",
+                        Map.of("reason", "rate-limited"));
+            }
+            String presentedSecret = headers.getFirst(HEADER_SHARED_SECRET);
+            if (presentedSecret == null || presentedSecret.isBlank()) {
+                log.debug("网关共享密钥缺失: path={}", path);
+                return auditThenDeny("auth.denied", "anonymous",
+                        Map.of("path", path, "reason", "missing-shared-secret"), auditContext,
+                        exchange, ErrorCode.AUTH_GATEWAY_CREDENTIALS_INVALID, "缺少网关凭据",
+                        Map.of("reason", "missing-shared-secret"));
+            }
             // 密钥没配或不对就一律拒绝：绝不能因为「两边都是 null」而放过去
             if (conf.getSharedSecret() == null || conf.getSharedSecret().isBlank()
-                    || !constantEquals(conf.getSharedSecret(), headers.getFirst(HEADER_SHARED_SECRET))) {
+                    || !constantEquals(conf.getSharedSecret(), presentedSecret)) {
+                authAttemptGuard.recordFailure(GATEWAY_ACCOUNT, ip);
                 log.debug("网关共享密钥校验失败: path={}", path);
-                auditService.record("auth.denied", "anonymous",
-                        Map.of("path", path, "reason", "bad-shared-secret"));
-                return deny(exchange, ErrorCode.AUTH_GATEWAY_CREDENTIALS_INVALID, "网关凭据无效",
+                return auditThenDeny("auth.denied", "anonymous",
+                        Map.of("path", path, "reason", "bad-shared-secret"), auditContext,
+                        exchange, ErrorCode.AUTH_GATEWAY_CREDENTIALS_INVALID, "网关凭据无效",
                         Map.of("reason", "bad-shared-secret"));
             }
-            user = firstNonBlank(headers.getFirst(HEADER_FORWARDED_USER), headers.getFirst(HEADER_OAUTH_USER));
-            if (user == null) {
-                return deny(exchange, ErrorCode.AUTH_MISSING_IDENTITY, "缺少身份头",
+            authAttemptGuard.clear(GATEWAY_ACCOUNT);
+            String candidateUser = firstNonBlank(
+                    headers.getFirst(HEADER_FORWARDED_USER), headers.getFirst(HEADER_OAUTH_USER));
+            if (candidateUser == null) {
+                authAttemptGuard.recordFailure(null, ip);
+                return auditThenDeny("auth.denied", "anonymous",
+                        Map.of("path", path, "reason", "missing-identity"), auditContext,
+                        exchange, ErrorCode.AUTH_MISSING_IDENTITY, "缺少身份头",
                         Map.of("reason", "missing-identity"));
             }
-            roles = parseForwardedRoles(headers.getFirst(HEADER_FORWARDED_ROLES));
+            if (!isValidIdentity(candidateUser)) {
+                authAttemptGuard.recordFailure(null, ip);
+                log.warn("网关注入的身份头不合法: path={} length={}", path, candidateUser.length());
+                return auditThenDeny("auth.denied", "anonymous",
+                        Map.of("path", path, "reason", "invalid-identity"), auditContext,
+                        exchange, ErrorCode.AUTH_MISSING_IDENTITY, "身份头不合法",
+                        Map.of("reason", "invalid-identity"));
+            }
+            user = candidateUser;
+            RoleParse parsed = parseAllowedRoles(headers.getFirst(HEADER_FORWARDED_ROLES),
+                    conf.getRolesAllowed());
+            roles = parsed.roles();
+            if (!parsed.unknown().isEmpty()) {
+                // 未知角色丢弃 + 告警：不 500，也不把未知名当管理员
+                authAttemptGuard.recordFailure(user, ip);
+                log.warn("丢弃未知角色: user={} unknown={}", user, parsed.unknown());
+                pendingAudit = recordAsync("auth.denied", user,
+                        Map.of("path", path, "reason", "unknown-role",
+                                "unknown_roles", String.join(",", parsed.unknown())),
+                        auditContext);
+            }
         } else {
             Credentials credentials = parseBasic(exchange.getRequest().getHeaders().getFirst(HttpHeaders.AUTHORIZATION));
             if (credentials == null) {
                 return deny(exchange, ErrorCode.AUTH_MISSING_CREDENTIALS, "需要登录",
                         Map.of("reason", "missing-credentials"));
             }
-            String ip = ClientIdentity.clientIp(exchange.getRequest());
-            if (authAttemptGuard.isLimited(ip)) {
-                auditService.record("auth.denied", credentials.username(),
-                        Map.of("path", path, "reason", "rate-limited"));
-                return deny(exchange, ErrorCode.AUTH_RATE_LIMITED, "登录失败次数过多，请稍后再试",
+            String ip = clientAddress.ip();
+            if (authAttemptGuard.isLimited(credentials.username(), ip)) {
+                return auditThenDeny("auth.denied", credentials.username(),
+                        Map.of("path", path, "reason", "rate-limited"), auditContext,
+                        exchange, ErrorCode.AUTH_RATE_LIMITED, "登录失败次数过多，请稍后再试",
                         Map.of("reason", "rate-limited"));
             }
             LakeProperties.Security.Account account = conf.getAccounts().stream()
@@ -106,38 +188,44 @@ public class ApiAuthWebFilter implements WebFilter {
                     .filter(candidate -> passwordMatches(candidate.getPassword(), credentials.password()))
                     .findFirst().orElse(null);
             if (account == null) {
-                authAttemptGuard.recordFailure(ip);
+                authAttemptGuard.recordFailure(credentials.username(), ip);
                 log.debug("认证失败: path={} user={}", path, credentials.username());
-                auditService.record("auth.failed", credentials.username(),
-                        Map.of("path", path, "reason", "bad-credentials"));
-                return deny(exchange, ErrorCode.AUTH_BAD_CREDENTIALS, "用户名或密码错误",
+                return auditThenDeny("auth.failed", credentials.username(),
+                        Map.of("path", path, "reason", "bad-credentials"), auditContext,
+                        exchange, ErrorCode.AUTH_BAD_CREDENTIALS, "用户名或密码错误",
                         Map.of("reason", "bad-credentials"));
             }
-            authAttemptGuard.clear(ip);
+            authAttemptGuard.clear(credentials.username());
             user = account.getUsername();
             roles = account.getRoles();
         }
 
-        if (!required.isEmpty() && required.stream().noneMatch(roles::contains)) {
-            String need = String.join("/", required);
-            log.debug("权限不足: path={} user={} need={}", path, user, need);
-            auditService.record("auth.denied", user,
-                    Map.of("path", path, "required_role", need));
-            return deny(exchange, ErrorCode.AUTH_INSUFFICIENT_ROLE,
-                    "账号没有 " + String.join(" 或 ", required) + " 权限",
-                    Map.of("reason", "insufficient-role", "required_roles", need));
-        }
+        exchange.getAttributes().put(AuditContext.ATTR_ROLES, List.copyOf(roles));
+        String actor = user;
+        List<String> grantedRoles = List.copyOf(roles);
+        Mono<Void> auditGate = pendingAudit;
+        return auditGate.then(Mono.defer(() -> {
+            if (!required.isEmpty() && required.stream().noneMatch(grantedRoles::contains)) {
+                String need = String.join("/", required);
+                log.debug("权限不足: path={} user={} need={}", path, actor, need);
+                return auditThenDeny("auth.denied", actor,
+                        Map.of("path", path, "reason", "insufficient-role", "required_role", need),
+                        auditContext, exchange, ErrorCode.AUTH_INSUFFICIENT_ROLE,
+                        "账号没有 " + String.join(" 或 ", required) + " 权限",
+                        Map.of("reason", "insufficient-role", "required_roles", need));
+            }
 
-        ApiPrincipal principal = new ApiPrincipal(user, List.copyOf(roles));
-        // 下游控制器通过 Principal 拿到用户名，查询配额按账号分桶
-        Mono<Void> chainResult = chain.filter(exchange.mutate().principal(Mono.just(principal)).build());
-        if (path.startsWith("/actuator/")
-                && !HttpMethod.GET.equals(requestMethod) && !HttpMethod.HEAD.equals(requestMethod)) {
-            // 运维写操作成功也留痕；权限不足的尝试已由上面的 auth.denied 记录
-            return chainResult.doOnSuccess(ignored -> auditService.record("actuator.write", user,
-                    Map.of("path", path, "method", requestMethod.name())));
-        }
-        return chainResult;
+            ApiPrincipal principal = new ApiPrincipal(actor, grantedRoles);
+            // 下游控制器通过 Principal 拿到用户名，查询配额按账号分桶
+            Mono<Void> chainResult = chain.filter(exchange.mutate().principal(Mono.just(principal)).build());
+            if (path.startsWith("/actuator/")
+                    && !HttpMethod.GET.equals(requestMethod) && !HttpMethod.HEAD.equals(requestMethod)) {
+                // 运维写操作成功也留痕；权限不足的尝试已由上面的 auth.denied 记录
+                return chainResult.then(recordAsync("actuator.write", actor,
+                        Map.of("path", path, "method", requestMethod.name()), auditContext));
+            }
+            return chainResult;
+        }));
     }
 
     /**
@@ -190,8 +278,8 @@ public class ApiAuthWebFilter implements WebFilter {
             }
             return List.of(HttpMethod.GET.equals(method) ? "QUERY" : "BATCH");
         }
-        // 原文保险箱是特权数据：普通 BATCH / QUERY 角色也不够，必须 AUDITOR
-        if (path.startsWith("/api/audit/sql")) {
+        // 原文保险箱与链校验是特权数据 / 特权操作：普通 BATCH / QUERY 角色也不够，必须 AUDITOR
+        if (path.startsWith("/api/audit/sql") || path.startsWith("/api/audit/verify")) {
             return List.of("AUDITOR");
         }
         if (path.startsWith("/api/audit")) {
@@ -223,6 +311,11 @@ public class ApiAuthWebFilter implements WebFilter {
         return null;
     }
 
+    /** 身份头字符集白名单：只允许字母数字与 . _ -，长度 1..64（先 trim 再判） */
+    public static boolean isValidIdentity(String value) {
+        return value != null && IDENTITY_PATTERN.matcher(value).matches();
+    }
+
     /** X-Forwarded-Roles：逗号分隔，去空白与重复；空值就是没有任何角色 */
     public static List<String> parseForwardedRoles(String value) {
         List<String> roles = new ArrayList<>();
@@ -236,6 +329,29 @@ public class ApiAuthWebFilter implements WebFilter {
             }
         }
         return roles;
+    }
+
+    /**
+     * 按允许列表过滤网关下发的角色：只保留允许值，未知值单独返回给调用方记审计。
+     * allowed 为空时回退到默认五角色，避免配置漏写把所有人挡在门外。
+     */
+    public static RoleParse parseAllowedRoles(
+            String headerValue,
+            List<String> allowed) {
+        List<String> allowList = allowed == null || allowed.isEmpty()
+                ? LakeProperties.Security.DEFAULT_ROLES : allowed;
+        List<String> kept = new ArrayList<>();
+        List<String> unknown = new ArrayList<>();
+        for (String role : parseForwardedRoles(headerValue)) {
+            if (allowList.contains(role)) {
+                if (!kept.contains(role)) {
+                    kept.add(role);
+                }
+            } else if (!unknown.contains(role)) {
+                unknown.add(role);
+            }
+        }
+        return new RoleParse(List.copyOf(kept), List.copyOf(unknown));
     }
 
     /** Basic 凭据解析；大小写不敏感 scheme，用户名里允许冒号（只按第一个冒号切） */
@@ -287,9 +403,11 @@ public class ApiAuthWebFilter implements WebFilter {
             Map<String, Object> details) {
         String reason = String.valueOf(details.getOrDefault("reason", "unknown"));
         metrics.authDenied(reason);
+        Mono<Void> audit = Mono.empty();
         if (code == ErrorCode.AUTH_MISSING_CREDENTIALS) {
-            auditService.record("auth.denied", "anonymous",
-                    Map.of("path", exchange.getRequest().getPath().value(), "reason", reason));
+            audit = recordAsync("auth.denied", "anonymous",
+                    Map.of("path", exchange.getRequest().getPath().value(), "reason", reason),
+                    AuditContext.of(exchange));
         }
         ServerHttpResponse response = exchange.getResponse();
         if (code == ErrorCode.AUTH_MISSING_CREDENTIALS) {
@@ -299,10 +417,38 @@ public class ApiAuthWebFilter implements WebFilter {
                     "Basic realm=\"" + properties.getSecurity().getRealm() + "\", charset=\"UTF-8\"");
         }
         ApiException rejection = new ApiException(code, message, details);
-        return ApiErrorWriter.write(
+        return audit.then(ApiErrorWriter.write(
                 exchange,
                 ErrorMapper.map(rejection),
-                RequestIdFilter.requestId(exchange));
+                RequestIdFilter.requestId(exchange)));
+    }
+
+    /** 在 blocking 调度器上写审计（高价值事件可能等 200ms），不占用 Netty 事件循环 */
+    private Mono<Void> recordAsync(
+            String event,
+            String actor,
+            Map<String, Object> fields,
+            AuditContext auditContext) {
+        return Mono.fromRunnable(() -> auditService.record(event, actor, fields, auditContext))
+                .subscribeOn(blocking)
+                .then();
+    }
+
+    private Mono<Void> auditThenDeny(
+            String event,
+            String actor,
+            Map<String, Object> fields,
+            AuditContext auditContext,
+            ServerWebExchange exchange,
+            ErrorCode code,
+            String message,
+            Map<String, Object> details) {
+        return recordAsync(event, actor, fields, auditContext)
+                .then(deny(exchange, code, message, details));
+    }
+
+    /** 允许列表过滤后的结果：放行的角色 + 被丢弃的未知角色 */
+    public record RoleParse(List<String> roles, List<String> unknown) {
     }
 
     public record Credentials(String username, String password) {

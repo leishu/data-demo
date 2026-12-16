@@ -53,15 +53,17 @@ public class AuditTextStore {
 
     private final LakeProperties properties;
     private final JdbcTemplate jdbc;
+    private final boolean autoDdl;
     private final MeterRegistry registry;
     /** 按 key_id 存的密钥环：轮换后旧编号仍然能解出老原文 */
     private final Map<String, SecretKeySpec> keys = new HashMap<>();
     private Counter decryptErrors;
 
-    public AuditTextStore(LakeProperties properties, @Qualifier("stateJdbc") JdbcTemplate jdbc,
+    public AuditTextStore(LakeProperties properties, @Qualifier("auditJdbc") JdbcTemplate jdbc,
                           MeterRegistry registry) {
         this.properties = properties;
         this.jdbc = jdbc;
+        this.autoDdl = properties.getAudit().isAutoDdl();
         this.registry = registry;
     }
 
@@ -92,9 +94,26 @@ public class AuditTextStore {
                     + "，请先补齐 LAKE_AUDIT_KEY 或 lake.audit.keys." + properties.getAudit().getKeyId());
         }
         decryptErrors = registry.counter("lake.audit.vault.decrypt.error");
-        jdbc.execute(StateDbDdl.schemaAudit());
-        jdbc.execute(StateDbDdl.queryText());
-        log.info("查询原文保险箱就绪: {} (retention={}d)", TABLE, properties.getAudit().getRetentionDays());
+        try {
+            if (autoDdl) {
+                jdbc.execute(StateDbDdl.schemaAudit());
+                jdbc.execute(StateDbDdl.queryText());
+            } else {
+                probe();
+            }
+        } catch (DataAccessException e) {
+            log.warn("查询原文保险箱不可用（降级，原文写入失败只记错误日志）: {}", e.getMessage());
+        }
+        if (properties.getAudit().getQueryTextRetentionDays() <= 0) {
+            log.warn("lake.audit.retention-days 已弃用：请改用 lake.audit.query-text-retention-days（当前沿用 {} 天）",
+                    properties.getAudit().getRetentionDays());
+        }
+        log.info("查询原文保险箱就绪: {} (autoDdl={}, retention={}d)", TABLE, autoDdl,
+                properties.getAudit().effectiveQueryTextRetentionDays());
+    }
+
+    private void probe() {
+        jdbc.queryForList("SELECT event_id FROM " + TABLE + " WHERE 1=0");
     }
 
     /** 审计事件落库后调用，eventId 用来把原文和普通审计事件关联起来 */
@@ -114,7 +133,7 @@ public class AuditTextStore {
             byte[] payload = seal((text == null ? "" : text).getBytes(StandardCharsets.UTF_8), eventId, nonce,
                     keys.get(properties.getAudit().getKeyId()));
             long now = System.currentTimeMillis();
-            long expires = now + Math.max(1, properties.getAudit().getRetentionDays()) * 86_400_000L;
+            long expires = now + Math.max(1, properties.getAudit().effectiveQueryTextRetentionDays()) * 86_400_000L;
             jdbc.update(INSERT_TEXT,
                     new Object[]{eventId, actor == null ? "-" : actor, clientIp, now, expires,
                             false, properties.getAudit().getKeyId(), redacted, nonce, payload},

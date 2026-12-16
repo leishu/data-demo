@@ -47,6 +47,16 @@ jobs:
           find bin scheduler -name '*.sh' -print0 | xargs -0 -n1 bash -n
           python3 -m py_compile scheduler/airflow/*.py
 
+      # G04.4：配置与基础设施里不允许明文密钥（`*.example` 与 `${ENV}` / `file://` 引用除外）
+      - name: No plaintext secrets in conf / infra
+        run: |
+          if grep -RInE '(secret|password|token)[[:space:]]*=[[:space:]]*[^$*]' conf/ infra/ \
+              | grep -v example; then
+            echo '发现明文密钥：请改用环境变量或 file:// 引用（见 docs/G04_DESIGN.md §3.4）' >&2
+            exit 1
+          fi
+          echo 'no plaintext secret'
+
       # 监控栈 / 安全栈都是可选 profile：这里只做静态校验，不在 CI 里拉镜像或连 LDAP
       - name: Validate optional compose profiles
         run: |
@@ -139,6 +149,38 @@ jobs:
 
       - name: Smoke test
         run: bin/smoke.sh
+
+      - name: Security smoke (auth contract + audit paging + chain verify)
+        run: |
+          bin/security-smoke.sh
+          bin/audit-verify.sh
+
+      # G04.7：用受限账号 lake_audit_app 验「改不了历史」（本地 hive 是超级用户，不能当验收）
+      - name: Audit append-only check (Postgres role profile)
+        run: |
+          bin/infra.sh audit-roles
+          bin/audit-append-only-check.sh
+
+      # G04.7 保留期清理：维护账号连审计库做 dry-run（验 SELECT 授权 + 环境变量映射 + 默认不删）
+      - name: Audit retention dry-run (lake_audit_maintenance)
+        run: |
+          LAKE_AUDIT__DB_URL=jdbc:postgresql://localhost:5432/metastore \
+          LAKE_AUDIT__DB_USER=lake_audit_maintenance \
+          LAKE_AUDIT__DB_PASSWORD=change-me-in-secret-store \
+            bin/dev-batch.sh --job audit-retention --retention-days 180 --no-record | tee /tmp/audit-retention.log
+          grep -q "DRY-RUN" /tmp/audit-retention.log
+
+      # 服务改用受限审计账号重启：既能写（INSERT）又不能改历史（UPDATE/DELETE 被拒）
+      - name: Service with restricted audit account (lake_audit_app + auto-ddl=false)
+        run: |
+          bin/lake-service.sh stop
+          LAKE_AUDIT_DB_URL=jdbc:postgresql://localhost:5432/metastore \
+          LAKE_AUDIT_DB_USER=lake_audit_app \
+          LAKE_AUDIT_DB_PASSWORD=change-me-in-secret-store \
+          LAKE_AUDIT_AUTO_DDL=false bin/lake-service.sh start
+          bin/security-smoke.sh
+          bin/audit-verify.sh
+          bin/smoke.sh
 
       - name: Dump logs on failure
         if: failure()

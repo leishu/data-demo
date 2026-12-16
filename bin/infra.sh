@@ -13,6 +13,7 @@
 #   bin/infra.sh logs [svc]    # 跟日志，默认全部
 #   bin/infra.sh doctor        # 端口 / HTTP / Trino 端到端检查
 #   bin/infra.sh psql          # 进 Postgres（HMS 元数据库）
+#   bin/infra.sh audit-roles   # 建审计只追加角色（lake_audit_app / lake_audit_maintenance）并授权/回收
 #   bin/infra.sh restart [svc]
 #
 # 依赖安装见 infra/README.md
@@ -46,6 +47,9 @@ usage() {
   logs [服务...]    跟日志（默认全部）
   doctor            端口 / HTTP / 端到端检查（Trino 未起时自动跳过它那几项）
   psql [参数]       进 Postgres（HMS 元数据库）
+  audit-roles       建审计只追加角色（lake_audit_app / lake_audit_maintenance）并授权/回收
+                    密码可用 LAKE_AUDIT_APP_PASSWORD / LAKE_AUDIT_MAINTENANCE_PASSWORD 注入；
+                    验完用 bin/audit-append-only-check.sh
   restart [服务...] 重启容器
 EOF
   exit 2
@@ -284,6 +288,45 @@ cmd_doctor() {
   fi
 }
 
+# 审计只追加角色（G04.7）：表由服务启动时建（或迁移账号建），这里只负责角色 + 授权/回收。
+cmd_audit_roles() {
+  need_docker
+  local app_password="${LAKE_AUDIT_APP_PASSWORD:-change-me-in-secret-store}"
+  local maint_password="${LAKE_AUDIT_MAINTENANCE_PASSWORD:-change-me-in-secret-store}"
+  if ! "${COMPOSE[@]}" exec -T postgres psql -X -U hive -d metastore \
+      -At -c "select to_regclass('lake_audit.events') is not null" 2>/dev/null | grep -qx t; then
+    err "lake_audit.events 还不存在：先启动一次 lake-service（它会在启动时建表），或先跑 51_audit_events.sql"
+    exit 1
+  fi
+  log "应用 lake_audit 角色与授权（infra/postgres/audit_roles.sql）"
+  "${COMPOSE[@]}" exec -T postgres psql -X -v ON_ERROR_STOP=1 -U hive -d metastore \
+    < postgres/audit_roles.sql >/dev/null
+  # 密码从环境变量注入（不写进仓库）；psql 变量 :'pw' 负责转义引号
+  printf "ALTER ROLE lake_audit_app PASSWORD :'app_pw';\nALTER ROLE lake_audit_maintenance PASSWORD :'maint_pw';\n" \
+    | "${COMPOSE[@]}" exec -T postgres psql -X -v ON_ERROR_STOP=1 -U hive -d metastore \
+        -v app_pw="${app_password}" -v maint_pw="${maint_password}" >/dev/null
+  ok "角色 lake_audit_app（仅 INSERT/SELECT events）/ lake_audit_maintenance（清理用 SELECT/INSERT/DELETE）已就绪"
+  if [[ "${app_password}" == "change-me-in-secret-store" ]]; then
+    warn "用的是占位密码：生产请用 LAKE_AUDIT_APP_PASSWORD / LAKE_AUDIT_MAINTENANCE_PASSWORD 注入真实密钥"
+  fi
+  cat <<EOF
+
+  下一步（任选）：
+    验收只追加：bin/audit-append-only-check.sh
+    保留期清理（维护账号，默认 dry-run）：
+      LAKE_AUDIT__DB_URL=jdbc:postgresql://localhost:5432/metastore \
+      LAKE_AUDIT__DB_USER=lake_audit_maintenance \
+      LAKE_AUDIT__DB_PASSWORD=${LAKE_AUDIT_MAINTENANCE_PASSWORD:-change-me-in-secret-store} \
+      bin/dev-batch.sh --job audit-retention
+    服务改用该账号（需先停服务）：
+      LAKE_AUDIT_DB_URL=jdbc:postgresql://localhost:5432/metastore \\
+      LAKE_AUDIT_DB_USER=lake_audit_app \\
+      LAKE_AUDIT_DB_PASSWORD=\${LAKE_AUDIT_APP_PASSWORD:-change-me-in-secret-store} \\
+      LAKE_AUDIT_AUTO_DDL=false bin/lake-service.sh start
+
+EOF
+}
+
 cmd="${1:-up}"
 shift || true
 
@@ -317,6 +360,7 @@ case "${cmd}" in
   logs)     need_docker; "${COMPOSE[@]}" "${PROFILES[@]}" logs -f --tail=200 "$@" ;;
   restart)  need_docker; "${COMPOSE[@]}" "${PROFILES[@]}" restart "$@" ;;
   psql)     need_docker; "${COMPOSE[@]}" exec postgres psql -U hive -d metastore "$@" ;;
+  audit-roles) cmd_audit_roles ;;
   doctor)   cmd_doctor ;;
   -h|--help|help) usage ;;
   *) usage ;;

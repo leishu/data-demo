@@ -10,11 +10,14 @@ AI 助手改代码后需要重跑的命令见 [AGENTS.md「修改前的校验思
 | `dev-batch.sh` | 一键批作业（`java -cp`，依赖 build.sh 已生成 classpath） | 本地夹具：`bin/dev-batch.sh --job fixture-source --conf conf/platform.fixture.properties` + `bin/dev-batch.sh --job all --conf conf/platform.fixture.properties`；真实源：`--job all --ingest-source s3a://lake/landing/orders` |
 | `lake-service.sh` | 服务层打包/启动（JDK 21，默认 8088） | `bin/lake-service.sh build && bin/lake-service.sh start` |
 | `smoke.sh` | 端到端冒烟（健康/鉴权/配置/查询/SSE/指标……） | `bin/smoke.sh` |
+| `security-smoke.sh` | 安全冒烟（G04）：认证头契约 / 可信代理 / 角色允许列表 / 审计分页与链校验权限 | `bin/security-smoke.sh`；external 模式加 `SMOKE_SHARED_SECRET=<secret>`（可选 `SMOKE_TRUSTED_PROXY=1` 验 forwarded 归因、`SMOKE_RATE_LIMIT=1` 验错密钥 429，后者放最后会锁本机出口一个窗口） |
+| `audit-verify.sh` | 审计哈希链校验（调 `GET /api/audit/verify`，需 AUDITOR；自动识别 local/external）：断链退出码 4 并打印断点 seq | `bin/audit-verify.sh --from 2026-12-01 --to 2026-12-16`；external 加 `AUDIT_SHARED_SECRET=<secret> AUDIT_USER=auditor` |
+| `audit-append-only-check.sh` | 审计只追加验收（G04.7）：以 `lake_audit_app` 验 `lake_audit.events` 只能 INSERT/SELECT，改历史被数据库拒绝；需先 `bin/infra.sh audit-roles` | `bin/infra.sh audit-roles && bin/audit-append-only-check.sh`（不通过退出 4） |
 | `stack.sh` | 全栈模式（Docker infra + Trino + 服务容器） | `bin/stack.sh up` / `up --monitoring` / `smoke` / `batch --job all` / `down` / `clean --yes`（清数据卷必须显式 `--yes`，`LAKE_ENV=prod` 禁用） |
 | `backup.sh` | G03 冷备份：暂停门（无 QUEUED/RUNNING）→ manifest → `pg_dump` → `s3 sync`（不带 `--delete`）→ sha256 → 原子发布 | `bin/backup.sh --scope full --dry-run`；`bin/backup.sh --scope metadata --dry-run`；`bin/backup.sh --scope full --target file:///tmp/lake-backup` |
 | `restore.sh` | G03 恢复：只支持同批次冷备份，`pg_restore` + 对象回拷 + 状态重置 SQL + 只读启动 | `bin/restore.sh --backup <backup_id> --backup-root /tmp/lake-backup --target /tmp/lake-restore --confirm` |
 | `backup-manifest.py` | 生成备份 manifest（被 `backup.sh` 调用；schema hash 规范化与 `RestoreVerifyJob` 逐字节对齐，只读 Trino 元数据） | `python3 bin/backup-manifest.py --help` |
-| `infra.sh` | 起/停/诊断基础设施（Postgres + MinIO + HMS；Trino 按需） | `bin/infra.sh up trino`；`bin/infra.sh doctor`（端口/HTTP 自检） |
+| `infra.sh` | 起/停/诊断基础设施（Postgres + MinIO + HMS；Trino 按需）；`audit-roles` 建审计只追加角色 | `bin/infra.sh up trino`；`bin/infra.sh doctor`（端口/HTTP 自检）；`bin/infra.sh audit-roles` |
 | `trino-query.sh` | 即席查询 CLI（`${var}` 占位符由 platform-common 替换） | `bin/trino-query.sh --list`；`--sql "select ..." --stats`；`--sql-file ... --params snapshot_id=123` |
 | `init-views.sh` | 在 Trino 侧建/刷新脱敏视图（模板来自 platform-common） | `bin/init-views.sh --print-only`；`bin/init-views.sh --user etl`（security profile 需有 OWNERSHIP 的账号） |
 | `submit-batch.sh` | 集群模式提交批作业（`spark-submit --packages` 拉 Iceberg runtime） | `SPARK_MASTER=yarn bin/submit-batch.sh --job all --catalog-type hive --warehouse s3a://lake/warehouse` |
@@ -24,7 +27,9 @@ AI 助手改代码后需要重跑的命令见 [AGENTS.md「修改前的校验思
 | `build-ui.sh` | 前端构建（Vite → `lake-service/src/main/resources/static/ui/`，随 jar 打包） | `bin/build-ui.sh`；或 `npm --prefix lake-ui run dev` 开发模式 |
 | `load-test.sh` | 可选压测：分片配额直连 Postgres / 查询入口 HTTP（Python 标准库） | `bin/load-test.sh quota 32 300 64 16`；`bin/load-test.sh http 96 5`；资源在 `bin/load-test/`，用法 `bin/load-test.sh help` |
 
-**危险参数**：`bin/stack.sh clean` / `bin/infra.sh clean` 清数据卷必须显式 `--yes`（缺了直接 `exit 2`，`LAKE_ENV=prod` 直接拒绝）；`bin/restore.sh` 写目标环境必须带 `--confirm`（否则 `exit 2`）；`--job maintain --cleanup` 与 `--job retention --execute` 必须带 `--approval <ticket>` 且通过新鲜备份门，不通过退出码 4。恢复目标与演练步骤见 [docs/BACKUP_RESTORE.md](../docs/BACKUP_RESTORE.md)。
+**危险参数**：`bin/stack.sh clean` / `bin/infra.sh clean` 清数据卷必须显式 `--yes`（缺了直接 `exit 2`，`LAKE_ENV=prod` 直接拒绝）；`bin/audit-verify.sh` 断链退出码 4（与 G03 阻断语义一致），**不会**自动修链；`bin/audit-append-only-check.sh` 只做 WHERE 命中 0 行的权限尝试（无副作用），不通过退出 4；`bin/restore.sh` 写目标环境必须带 `--confirm`（否则 `exit 2`）；`--job maintain --cleanup` 与 `--job retention --execute` 必须带 `--approval <ticket>` 且通过新鲜备份门，不通过退出码 4；`--job audit-retention --execute` 同样必须带 `--approval`。恢复目标与演练步骤见 [docs/BACKUP_RESTORE.md](../docs/BACKUP_RESTORE.md)。
+
+**审计保留期清理**（G04）：`bin/dev-batch.sh --job audit-retention` 是唯一合法的删审计事件路径，默认 dry-run 只统计；`--execute --approval <ticket>` 才真删，用独立维护账号（`platform.audit-db.*` / `LAKE_AUDIT__DB_URL` / `LAKE_AUDIT__DB_USER` / `LAKE_AUDIT__DB_PASSWORD`，需先 `bin/infra.sh audit-roles`），按 `--retention-days`（默认 180 / `platform.audit.event-retention-days`）分批删 `legal_hold=false` 的旧事件，每批先写 `audit.purged` 证据行（记录被删区间的 `seq`/`hash`）再删，`legal_hold=true` 永不删；删掉链前缀后 `bin/audit-verify.sh` 靠这条证据对齐。
 
 **命令行直跑的日志**：`dev-batch.sh` 会自动编 run_id（尊重 `--run-id`），用 `tee` 把 stdout 同时写到终端和 `logs/batch/<runId>.log`，并通过 `BATCH_RUN_ID` / `BATCH_RUN_LOG` 传给 BatchApp。因此 `ops.batch_runs.log_file` 有值，控制台「日志尾部」可从该文件回放；日志目录可用 `LAKE_BATCH_LOG_DIR` 覆盖。`--run-id` / `BATCH_RUN_ID` 必须匹配 `[A-Za-z0-9][A-Za-z0-9_-]{0,127}`，否则脚本以 2 退出——它会拼进文件名，不能让 `../` 穿越。服务触发的作业由执行器接管日志与 run_id，脚本不会重复接管。注意共享表 `lake_batch.batch_log_lines` 仍只由服务执行器写入，CLI 直跑的日志跨实例不可见。
 

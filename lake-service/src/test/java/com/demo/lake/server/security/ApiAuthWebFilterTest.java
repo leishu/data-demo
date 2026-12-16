@@ -73,6 +73,11 @@ class ApiAuthWebFilterTest {
         assertEquals(List.of("QUERY", "BATCH"),
                 ApiAuthWebFilter.parseForwardedRoles(" QUERY, BATCH,QUERY, "));
         assertTrue(ApiAuthWebFilter.parseForwardedRoles(null).isEmpty());
+        assertTrue(ApiAuthWebFilter.isValidIdentity("alice_01.x-ops"));
+        assertFalse(ApiAuthWebFilter.isValidIdentity(""));
+        assertFalse(ApiAuthWebFilter.isValidIdentity("a".repeat(65)));
+        assertFalse(ApiAuthWebFilter.isValidIdentity("alice\nX-Forwarded-Roles: OPS"));
+        assertFalse(ApiAuthWebFilter.isValidIdentity("alice bob"));
     }
 
     @Test

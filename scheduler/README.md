@@ -39,7 +39,7 @@ bin/scheduled-batch.sh --job show --dry-run     # 不联网，只看会生成什
 | 语义 | 作业 | 同日多次提交 |
 |---|---|---|
 | 只读 / 审计写入 / 幂等 DDL | `show`、`verify-sql`、`quality`、`readiness`、`readiness-scan`、`init` | 每次都新增一条运行记录 |
-| 业务写入 | `ingest`、`transform`、`evolve`、`maintain`、`retention`、`all` | 返回原记录（同一天只跑一次） |
+| 业务写入 | `ingest`、`transform`、`evolve`、`maintain`、`retention`、`audit-retention`、`all` | 返回原记录（同一天只跑一次） |
 
 所以给只读巡检配 cron 时，`Idempotency-Key` 不要写成固定的 `lake-<job>-<date>`——
 那样第二次会被当成重放。不传键即可。`readiness-scan` 一天跑 4 次，属于这一类：
@@ -142,7 +142,16 @@ cd "$LAKEHOUSE_HOME"
 # 清理类作业必须排在新鲜备份之后（--cleanup / --execute 带 --approval 过备份门；没备份会退出码 4）
 30 5 * * 0 cd /opt/lakehouse && bin/dev-batch.sh --job maintain --cleanup --approval "$OPS_TICKET" >> logs/scheduler.log 2>&1
 0 6 * * 0 cd /opt/lakehouse && bin/dev-batch.sh --job retention --execute --approval "$OPS_TICKET" >> logs/scheduler.log 2>&1
+# G04 审计保留期清理：每周日 06:30，用维护账号（platform.audit-db.* / LAKE_AUDIT__DB_*），必带审批；默认 dry-run
+30 6 * * 0 cd /opt/lakehouse && LAKE_AUDIT__DB_USER=lake_audit_maintenance \
+  bin/dev-batch.sh --job audit-retention --execute --approval "$OPS_TICKET" >> logs/scheduler.log 2>&1
+# 清理后校验审计链（断链退出码 4；因 audit.purged 记录边界，删前缀不会误报）
+0 7 * * 0 cd /opt/lakehouse && bin/audit-verify.sh >> logs/scheduler.log 2>&1
 ```
+
+> `audit-retention` 只跑在一处（不要服务侧与运维时各接一份），且**不与** 服务白名单重复：
+> 它是 `cliOnly`、不进 `--job all`，服务页面只能看到灰按钮。密码不写进 crontab，
+> 放 `/etc/lakehouse/audit.env` 或密钥注入（`source` 后再跑）。
 
 **备份窗口**（G03_DESIGN §3.2.3 / [docs/BACKUP_RESTORE.md](../docs/BACKUP_RESTORE.md)）：
 全量冷备份每天一次（`bin/backup.sh --scope full`，约数分钟，先暂停写入 → 检查无 `QUEUED`/`RUNNING` →

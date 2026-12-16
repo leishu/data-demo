@@ -24,6 +24,8 @@ public final class StateDbTables {
     public static final String BATCH_COUNTERS = "lake_batch.batch_counters";
     public static final String PIPELINE_LOCKS = "lake_batch.batch_pipeline_locks";
     public static final String QUERY_TEXT = "lake_audit.query_text";
+    /** 集中审计事件表（G04.8）：重启 / 多实例后仍可查，不进 {@link #EPHEMERAL}。 */
+    public static final String AUDIT_EVENTS = "lake_audit.events";
 
     /**
      * 恢复后必须归零的「临时态」表集合（G03.DESIGN §3.2.6 第 5 步）。
@@ -34,7 +36,7 @@ public final class StateDbTables {
      *
      * <p>不包含：{@link #BATCH_RUNS}（只 UPDATE 作废，不删）、{@link #BATCH_LOG_LINES}
      * （排障日志保留）、{@link #IDEMPOTENCY}（幂等键保留，删了会丢外部映射与对账线索）、
-     * {@link #QUERY_TEXT}（审计原文保险箱保留）。</p>
+     * {@link #QUERY_TEXT}（审计原文保险箱保留）、{@link #AUDIT_EVENTS}（审计事件是合规事实，恢复后必须保留）。</p>
      */
     public static final Set<String> EPHEMERAL = Set.of(
             SERVER_LOCKS, QUERY_LEASES, QUERY_WINDOWS, QUERY_COUNTERS, QUERY_EVENTS,

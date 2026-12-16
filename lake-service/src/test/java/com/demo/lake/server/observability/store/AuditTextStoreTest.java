@@ -97,6 +97,32 @@ class AuditTextStoreTest {
     }
 
     @Test
+    void 关闭autoDdl时只做探测不执行DDL() {
+        JdbcDataSource ds = new JdbcDataSource();
+        ds.setURL("jdbc:h2:mem:vault-nodll-" + UUID.randomUUID() + ";DB_CLOSE_DELAY=-1");
+        LakeProperties bootstrap = new LakeProperties();
+        bootstrap.getAudit().setSqlCaptureEnabled(true);
+        bootstrap.getAudit().setKey(KEY);
+        AuditTextStore schemaWriter = new AuditTextStore(bootstrap, new JdbcTemplate(ds), new SimpleMeterRegistry());
+        schemaWriter.init();
+
+        LakeProperties properties = new LakeProperties();
+        properties.getAudit().setSqlCaptureEnabled(true);
+        properties.getAudit().setKey(KEY);
+        properties.getAudit().setAutoDdl(false);
+        JdbcTemplate rejectingDdl = new JdbcTemplate(ds) {
+            @Override
+            public void execute(String sql) {
+                throw new AssertionError("auto-ddl=false 不应执行 DDL: " + sql);
+            }
+        };
+        AuditTextStore restricted = new AuditTextStore(properties, rejectingDdl, new SimpleMeterRegistry());
+        restricted.init();
+        restricted.save("evt-nodll", "operator", null, "select 1");
+        assertEquals("select 1", restricted.find("evt-nodll").orElseThrow().sql());
+    }
+
+    @Test
     void 法律保全阻止过期清理() {
         AuditTextStore store = store(true, KEY);
         store.save("evt-3", "operator", null, "select 1");

@@ -132,6 +132,11 @@ public enum ErrorCode {
             "没有这条查询原文",
             "确认事件 ID，或联系管理员开启原文保险箱",
             "保险箱未开启或记录已过期"),
+    AUDIT_RANGE_TOO_WIDE(
+            HttpStatus.BAD_REQUEST,
+            "审计查询时间范围过大",
+            "把 from / to 拆成更小的区间分段查询（单页上限见 details.limitDays）",
+            "lake.audit.page-max-days 已超；或 from 晚于 to"),
 
     // ── 通用客户端错误（框架兜底；具体业务码优先）────────────────
     CLIENT_BAD_JSON(

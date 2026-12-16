@@ -69,6 +69,17 @@ class BatchAppPlanTest {
                 BatchApp.resolvePlan(Args.parse(new String[]{"--job", LakeJobs.RESTORE_VERIFY})));
     }
 
+    /** 审计清理是破坏性维护：注册、进白名单但标 cliOnly，不进 --job all（也不取业务表租约） */
+    @Test
+    void 审计清理可显式触发但不进全链路() {
+        assertTrue(LakeJobs.CHOICES.contains(LakeJobs.AUDIT_RETENTION));
+        assertTrue(LakeJobs.visible(List.of(LakeJobs.AUDIT_RETENTION)).get(0).cliOnly());
+        assertFalse(BatchApp.resolvePlan(Args.parse(new String[]{"--job", LakeJobs.ALL}))
+                .contains(LakeJobs.AUDIT_RETENTION));
+        assertEquals(List.of(LakeJobs.AUDIT_RETENTION),
+                BatchApp.resolvePlan(Args.parse(new String[]{"--job", LakeJobs.AUDIT_RETENTION})));
+    }
+
     /**
      * 常量同源：库存窗口与接口跨度的硬上限必须引用同一个 92。
      * 这条断言的作用不是测数，是防止作业里写 92、Controller 里再写 92——看起来对、实则复制两份。

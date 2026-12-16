@@ -191,8 +191,28 @@ export const api = {
     return request(`/api/pipeline/days/${encodeURIComponent(date)}${suffix ? `?${suffix}` : ''}`, { signal })
   },
 
-  /** 最近审计事件（列表 QUERY / AUDITOR 均可；原文调阅/保全另需 AUDITOR） */
-  audit: (limit = 100) => request(`/api/audit?limit=${limit}`),
+  /**
+   * 审计事件分页查询（列表 QUERY / AUDITOR 均可；原文调阅/保全另需 AUDITOR）。
+   *
+   * @param {object} params limit / cursor / actor / event / outcome / eventId / from / to
+   * @returns {Promise<{items: Array, nextCursor: ?string, source: string, degraded: boolean}>}
+   */
+  audit: (params = {}) => {
+    const query = new URLSearchParams()
+    for (const [key, value] of Object.entries(params)) {
+      if (value !== null && value !== undefined && value !== '') query.set(key, value)
+    }
+    const suffix = query.toString()
+    return request(`/api/audit${suffix ? `?${suffix}` : ''}`)
+  },
+  /** 哈希链校验（需 AUDITOR）：返回 {ok, chainsChecked, rowsChecked, chainId, seq, ...} */
+  auditVerify: ({ from, to } = {}) => {
+    const query = new URLSearchParams()
+    if (from) query.set('from', from)
+    if (to) query.set('to', to)
+    const suffix = query.toString()
+    return request(`/api/audit/verify${suffix ? `?${suffix}` : ''}`)
+  },
   auditText: (eventId, reason = 'compliance-review') =>
     request(`/api/audit/sql/${encodeURIComponent(eventId)}?reason=${encodeURIComponent(reason)}`),
   auditHold: (eventId, hold) =>

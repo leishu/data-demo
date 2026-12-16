@@ -1090,8 +1090,49 @@ const server = http.createServer(async (req, res) => {
 
   if (p === '/api/audit') {
     const n = Number(url.searchParams.get('limit') || 100)
-    const limit = Math.max(1, Math.min(Number.isFinite(n) ? n : 100, 200))
-    return send(res, 200, AUDIT_EVENTS.slice(0, limit))
+    const limit = Math.max(1, Math.min(Number.isFinite(n) ? n : 100, 500))
+    const actor = url.searchParams.get('actor') || ''
+    const event = url.searchParams.get('event') || ''
+    const outcome = url.searchParams.get('outcome') || ''
+    const eventId = url.searchParams.get('eventId') || ''
+    const cursor = url.searchParams.get('cursor') || ''
+    const from = url.searchParams.get('from') || ''
+    const to = url.searchParams.get('to') || ''
+    const fromMs = from ? Date.parse(`${from}T00:00:00Z`) : null
+    const toMs = to ? Date.parse(`${to}T00:00:00Z`) + 86400_000 : null
+    const cursorMs = cursor ? Number(Buffer.from(cursor, 'base64url').toString().split(':')[0]) : null
+    const matched = AUDIT_EVENTS.filter((item) => {
+      const fields = item.fields || {}
+      const atMs = Date.parse(item.at)
+      if (actor && item.actor !== actor) return false
+      if (event && item.event !== event) return false
+      if (outcome && (fields.outcome || '') !== outcome) return false
+      if (eventId && fields.event_id !== eventId) return false
+      if (fromMs !== null && atMs < fromMs) return false
+      if (toMs !== null && atMs >= toMs) return false
+      if (cursorMs !== null && atMs >= cursorMs) return false
+      return true
+    })
+    const page = matched.slice(0, limit)
+    const hasMore = matched.length > limit
+    const nextCursor = hasMore && page.length
+      ? Buffer.from(`${Date.parse(page[page.length - 1].at)}:${(page[page.length - 1].fields || {}).event_id || ''}`)
+        .toString('base64url')
+      : null
+    return send(res, 200, { items: page, nextCursor, source: 'db', degraded: false })
+  }
+
+  if (p === '/api/audit/verify') {
+    return send(res, 200, {
+      ok: true,
+      chainsChecked: 1,
+      rowsChecked: AUDIT_EVENTS.length,
+      chainId: null,
+      seq: null,
+      expectedHash: null,
+      actualHash: null,
+      reason: null
+    })
   }
 
   const auditMatch = p.match(/^\/api\/audit\/sql\/([^/]+)(\/hold)?$/)

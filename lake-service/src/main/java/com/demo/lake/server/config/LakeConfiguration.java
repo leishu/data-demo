@@ -135,6 +135,38 @@ public class LakeConfiguration {
         return new JdbcTemplate(ds);
     }
 
+    /**
+     * 审计专用小连接池（G04_DESIGN §3.7.2 / §3.8.2）：生产用角色 {@code lake_audit_app}，
+     * 在 {@code lake_audit.events} 上只有 INSERT / SELECT，没有 UPDATE / DELETE / CREATE。
+     *
+     * <p>配置留空时回退到 {@code lake.batch.state}（本地 demo 单账号）；生产环境必须配独立账号，
+     * 否则 append-only 只是代码约定、不是数据库约束。</p>
+     */
+    @Bean(name = "auditDataSource", destroyMethod = "close")
+    public HikariDataSource auditDataSource(LakeProperties properties) {
+        LakeProperties.Batch.State state = properties.getBatch().getState();
+        LakeProperties.Audit.Db auditDb = properties.getAudit().getDb();
+        boolean dedicated = auditDb.getUrl() != null && !auditDb.getUrl().isBlank();
+        HikariConfig hikari = new HikariConfig();
+        hikari.setPoolName("lake-audit");
+        hikari.setJdbcUrl(dedicated ? auditDb.getUrl() : state.getUrl());
+        hikari.setUsername(dedicated ? auditDb.getUser() : state.getUser());
+        hikari.setPassword(dedicated ? auditDb.getPassword() : state.getPassword());
+        hikari.setDriverClassName("org.postgresql.Driver");
+        hikari.setMaximumPoolSize(dedicated ? auditDb.getPoolSize() : Math.max(2, auditDb.getPoolSize()));
+        hikari.setConnectionTimeout(dedicated ? auditDb.getConnectionTimeoutMs() : state.getConnectionTimeoutMs());
+        hikari.setInitializationFailTimeout(-1);
+        log.info("审计库 -> {} (user={}, pool={}, dedicated={})",
+                hikari.getJdbcUrl(), hikari.getUsername(), hikari.getMaximumPoolSize(), dedicated);
+        return new HikariDataSource(hikari);
+    }
+
+    /** 审计事件存取专用（{@code AuditEventStore}）：不要拿它写业务状态表 */
+    @Bean
+    public JdbcTemplate auditJdbc(@Qualifier("auditDataSource") DataSource ds) {
+        return new JdbcTemplate(ds);
+    }
+
     /** 状态库事务管理器：事务包住「查键+插记录+锁行+登记幂等键」等跨语句操作 */
     @Bean
     public PlatformTransactionManager stateTxManager(@Qualifier("stateDataSource") DataSource ds) {

@@ -474,6 +474,7 @@ bin/stack.sh down        # 停服务与 infra，保留数据卷
   DolphinScheduler 与 crontab 也有对应入口（详见 [`scheduler/README.md`](scheduler/README.md)）。
 - **权限（`docs/SECURITY.md`）**：服务支持 `lake.security.mode=external`，只信任网关注入的身份头 +
   共享密钥（无密钥 fail closed）；另附 Trino LDAP + 表级授权规则与 HMS Ranger 插件模板。
+  生产化的权限 / 审计 / 合规设计见 [`docs/G04_DESIGN.md`](docs/G04_DESIGN.md)。
 - **并发写（`docs/CONCURRENCY.md`）**：`IcebergConcurrentWriteTest` 用两个写入者并发提交同一张表，
   验证乐观锁不会产生静默数据丢失；HMS catalog 的提交语义与集群手动确认步骤也写在文档里。
 - **湖表指标**：`IcebergTableMetrics` 每 60s 查 `$files` / `$snapshots`，把文件数、平均文件大小、

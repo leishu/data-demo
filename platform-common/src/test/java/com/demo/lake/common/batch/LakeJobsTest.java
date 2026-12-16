@@ -75,7 +75,7 @@ class LakeJobsTest {
         assertEquals(RunSemantics.AUDIT_WRITE, LakeJobs.semanticsOf(LakeJobs.READINESS_SCAN));
         assertEquals(RunSemantics.DDL_IDEMPOTENT, LakeJobs.semanticsOf(LakeJobs.INIT));
         for (String writeJob : List.of(LakeJobs.INGEST, LakeJobs.TRANSFORM, LakeJobs.EVOLVE,
-                LakeJobs.MAINTAIN, LakeJobs.RETENTION, LakeJobs.ALL)) {
+                LakeJobs.MAINTAIN, LakeJobs.RETENTION, LakeJobs.ALL, LakeJobs.AUDIT_RETENTION)) {
             assertEquals(RunSemantics.WRITE_BUSINESS, LakeJobs.semanticsOf(writeJob),
                     writeJob + " 会改业务表，不能按可重跑处理");
         }
@@ -95,7 +95,8 @@ class LakeJobsTest {
             assertEquals(LakeJobs.ORDERS_PIPELINE, LakeJobs.lockKeyOf(job), job + " 必须持有 orders 租约");
         }
         for (String job : List.of(LakeJobs.SHOW, LakeJobs.VERIFY_SQL, LakeJobs.RESTORE_VERIFY,
-                LakeJobs.READINESS, LakeJobs.READINESS_SCAN, LakeJobs.FIXTURE_SOURCE, "unknown")) {
+                LakeJobs.READINESS, LakeJobs.READINESS_SCAN, LakeJobs.AUDIT_RETENTION,
+                LakeJobs.FIXTURE_SOURCE, "unknown")) {
             assertNull(LakeJobs.lockKeyOf(job), job + " 不写业务表，不应取锁");
         }
         assertNull(LakeJobs.lockKeyOf(null));
