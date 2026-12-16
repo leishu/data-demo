@@ -81,7 +81,7 @@ function errorFromResponse(res, data, text) {
  */
 const etagCache = new Map()
 
-async function request(path, { method = 'GET', body, headers, etag } = {}) {
+async function request(path, { method = 'GET', body, headers, etag, signal } = {}) {
   const useEtag = etag === undefined ? method === 'GET' : etag
   let res
   try {
@@ -93,9 +93,12 @@ async function request(path, { method = 'GET', body, headers, etag } = {}) {
     res = await fetch(BASE + path, {
       method,
       headers: Object.keys(finalHeaders).length ? finalHeaders : undefined,
-      body: body === undefined ? undefined : JSON.stringify(body)
+      body: body === undefined ? undefined : JSON.stringify(body),
+      signal
     })
   } catch (e) {
+    // 调用方主动取消（换窗口/刷新/切抽屉）不是网络故障，原样抛出让调用方静默忽略
+    if (e?.name === 'AbortError') throw e
     throw new ApiError('请求发不出去：' + e.message, {
       code: NETWORK_ERROR_CODE,
       status: 0,
@@ -173,19 +176,19 @@ export const api = {
    * 全省略 → 服务端按角色取默认视图与窗口（矩阵近 14 天 / 月历整月），前端不自己算窗口。
    * POST + body：5 个业务参数收拢到请求类，空值不塞进 body（后端按缺省语义处理）。
    */
-  pipelineCalendar: (params = {}) => {
+  pipelineCalendar: (params = {}, signal) => {
     const body = {}
     for (const [key, value] of Object.entries(params)) {
       if (value !== null && value !== undefined && value !== '') body[key] = value
     }
-    return request('/api/pipeline/calendar', { method: 'POST', body })
+    return request('/api/pipeline/calendar', { method: 'POST', body, signal })
   },
   /** 单日详情：runs / dq / bronzeBatches / nextAction，只给文本不触发作业 */
-  pipelineDay: (date, source) => {
+  pipelineDay: (date, source, signal) => {
     const query = new URLSearchParams()
     if (source) query.set('source', source)
     const suffix = query.toString()
-    return request(`/api/pipeline/days/${encodeURIComponent(date)}${suffix ? `?${suffix}` : ''}`)
+    return request(`/api/pipeline/days/${encodeURIComponent(date)}${suffix ? `?${suffix}` : ''}`, { signal })
   },
 
   /** 最近审计事件（列表 QUERY / AUDITOR 均可；原文调阅/保全另需 AUDITOR） */

@@ -107,6 +107,10 @@ class PipelineControllerTest {
                 "无需操作",
                 PipelineCalendarView.CompletionView.unknown(),
                 List.of(),
+                List.of(),
+                false,
+                false,
+                null,
                 List.of());
     }
 

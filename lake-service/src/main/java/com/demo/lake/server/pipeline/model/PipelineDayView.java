@@ -3,6 +3,8 @@ package com.demo.lake.server.pipeline.model;
 import com.demo.lake.server.pipeline.model.PipelineCalendarView.CellView;
 import com.demo.lake.server.pipeline.model.PipelineCalendarView.CompletionView;
 import com.demo.lake.server.pipeline.model.PipelineCalendarView.LatencyView;
+import com.demo.lake.server.pipeline.model.PipelineCalendarView.ReconciliationView;
+import com.demo.lake.server.pipeline.model.PipelineCalendarView.WarningView;
 import io.swagger.v3.oas.annotations.media.Schema;
 
 import java.time.LocalDate;
@@ -38,7 +40,17 @@ public record PipelineDayView(
         List<PipelineLandingScanView> landingScans,
         @Schema(description = "DWD/ADS 的写入痕迹：最早留存写入 / 首次完成 / 最近写入（按实际存在的时刻去重，每层至多三条）；"
                 + "格上的「写入 ×N 次」与「首末」必须能在这张表里逐条对上")
-        List<PipelineLayerWriteView> layerWrites) {
+        List<PipelineLayerWriteView> layerWrites,
+        @Schema(description = "未来日期（按 UTC 今天判）；与日历同口径，抽屉独立打开时也能判断")
+        boolean future,
+        @Schema(description = "应到未到：与日历同口径，按单日详情自己的库存新鲜度判定")
+        boolean overdue,
+        @Schema(description = "跨层对账：按单日抽屉的 [D, D+7] 窗口计算，与 cells 同一份口径；"
+                + "查询失败或该日窗口内没有事件归属时为 null")
+        ReconciliationView reconcile,
+        @Schema(description = "本次单日查询的降级原因（复用的日历查询 + 5 条自有查询）；"
+                + "页面据此区分「确实没有记录」与「查询失败没读到」")
+        List<WarningView> warnings) {
 
     /** 单日运行明细；durationMs 只在这里出现，不能按 logical_date 冒充某层完成耗时。 */
     @Schema(description = "一条运行记录；logical_date 是运行日，不是被写的那一天")

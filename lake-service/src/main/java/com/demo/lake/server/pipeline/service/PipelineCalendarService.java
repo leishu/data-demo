@@ -57,6 +57,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
@@ -429,22 +430,23 @@ public class PipelineCalendarService {
                 .filter(candidate -> candidate.date().equals(date))
                 .findFirst()
                 .orElseThrow();
-        List<PipelineRunView> runs = queryRuns(date).rows().stream()
+        List<WarningView> warnings = new ArrayList<>(calendar.warnings());
+        List<PipelineRunView> runs = queryRuns(date, warnings).rows().stream()
                 .map(PipelineCalendarService::toRunView)
                 .toList();
-        // queryRuns 返回查询失败时空列表；状态信号在 calendar 已给出 warning。
-        QueryOutcome dqOutcome = queryDq(date);
+        QueryOutcome dqOutcome = queryDq(date, warnings);
         // 与日历的 dq.checks 同口径：每项只留最近一次观测，否则抽屉列出 12 行而摘要说 6 项
         List<PipelineDqCheckView> dq = latestDqRows(dqOutcome.rows()).stream()
                 .map(PipelineCalendarService::toDqCheckView)
                 .toList();
-        QueryOutcome bronzeBatches = queryBronzeBatches(date);
+        QueryOutcome bronzeBatches = queryBronzeBatches(date, warnings);
         List<PipelineBronzeBatchView> batches = bronzeBatches.rows().stream()
                 .map(PipelineCalendarService::toBronzeBatchView)
                 .toList();
-        List<PipelineLandingScanView> landingScans = toLandingScans(queryLandingScans(date, source).rows());
+        List<PipelineLandingScanView> landingScans =
+                toLandingScans(queryLandingScans(date, source, warnings).rows());
         List<PipelineLayerWriteView> layerWrites =
-                toLayerWrites(day, queryProgress(date).rows());
+                toLayerWrites(day, queryProgress(date, warnings).rows());
         return new PipelineDayView(
                 date,
                 source,
@@ -457,7 +459,11 @@ public class PipelineCalendarService {
                 nextAction(date, day),
                 day.completion(),
                 landingScans,
-                layerWrites);
+                layerWrites,
+                day.future(),
+                day.overdue(),
+                day.reconcile(),
+                warnings.stream().distinct().toList());
     }
 
     private PipelineCalendarView cached(CacheKey key) {
@@ -585,7 +591,7 @@ public class PipelineCalendarService {
                 List.of(Date.valueOf(key.from()), Date.valueOf(key.to())),
                 warnings);
         QueryOutcome reconcile = query(
-                PipelineQueryKind.DWD,
+                PipelineQueryKind.RECONCILE,
                 reconcileSql(),
                 reconcileParams(key.from(), key.to(), queryTo),
                 warnings);
@@ -698,10 +704,13 @@ public class PipelineCalendarService {
                     completion));
         }
 
+        // §6.3：只有四层的查询全部失败才 503。ODS 有两条事实源（入湖账 + 对账），任一成功
+        // 就仍有可解释的数字；不能用「对账失败」把已经读到的 silver/gold 或入湖批次一起判死。
         boolean landingAvailable = landing.available();
-        boolean odsAvailable = odsSourceDt.available() && reconcile.available();
-        boolean dwdAvailable = reconcile.available() && silver.available();
-        if (!landingAvailable && !odsAvailable && !dwdAvailable) {
+        boolean odsAvailable = odsSourceDt.available() || reconcile.available();
+        boolean dwdAvailable = silver.available();
+        boolean adsAvailable = gold.available();
+        if (!landingAvailable && !odsAvailable && !dwdAvailable && !adsAvailable) {
             throw new ApiException(ErrorCode.QUERY_ENGINE_UNAVAILABLE, "管道日历四层均无法读取", Map.of());
         }
 
@@ -1460,47 +1469,56 @@ public class PipelineCalendarService {
         }
     }
 
-    private QueryOutcome queryRuns(LocalDate date) {
+    private QueryOutcome queryRuns(
+            LocalDate date,
+            List<WarningView> warnings) {
         // runs 不按 source 过滤；ops.batch_runs 不携带 source。
         return query(
                 PipelineQueryKind.RUN,
                 String.format(RUNS_SQL, opsTable(LakeTables.BATCH_RUNS)),
                 List.of(Date.valueOf(date), Date.valueOf(date)),
-                new ArrayList<>());
+                warnings);
     }
 
-    private QueryOutcome queryDq(LocalDate date) {
+    private QueryOutcome queryDq(
+            LocalDate date,
+            List<WarningView> warnings) {
         return query(
                 PipelineQueryKind.DQ,
                 String.format(DQ_SQL, opsTable(LakeTables.DQ_RESULTS)),
                 List.of(Date.valueOf(date), Date.valueOf(date)),
-                new ArrayList<>());
+                warnings);
     }
 
-    private QueryOutcome queryBronzeBatches(LocalDate date) {
+    private QueryOutcome queryBronzeBatches(
+            LocalDate date,
+            List<WarningView> warnings) {
         return query(
                 PipelineQueryKind.ODS,
                 String.format(BRONZE_BATCHES_SQL, databaseTable(LakeTables.BRONZE_ORDERS)),
                 List.of(Date.valueOf(date)),
-                new ArrayList<>());
+                warnings);
     }
 
     private QueryOutcome queryLandingScans(
             LocalDate date,
-            String source) {
+            String source,
+            List<WarningView> warnings) {
         return query(
                 PipelineQueryKind.LANDING,
                 String.format(LANDING_SCANS_SQL, opsTable(LakeTables.DATA_READINESS)),
                 List.of(source, Date.valueOf(date)),
-                new ArrayList<>());
+                warnings);
     }
 
-    private QueryOutcome queryProgress(LocalDate date) {
+    private QueryOutcome queryProgress(
+            LocalDate date,
+            List<WarningView> warnings) {
         return query(
                 PipelineQueryKind.PROGRESS,
                 String.format(PROGRESS_SQL, opsTable(LakeTables.LAYER_PROGRESS)),
                 List.of(Date.valueOf(date), Date.valueOf(date)),
-                new ArrayList<>());
+                warnings);
     }
 
     /**
@@ -1689,7 +1707,7 @@ public class PipelineCalendarService {
             return PipelineAxis.BIZ_DATE;
         }
         try {
-            return PipelineAxis.valueOf(axisRaw.trim().toUpperCase());
+            return PipelineAxis.valueOf(axisRaw.trim().toUpperCase(Locale.ROOT));
         } catch (IllegalArgumentException e) {
             throw badRequest("axis 只能取 BIZ_DATE 或 ARRIVAL_DATE: " + axisRaw);
         }

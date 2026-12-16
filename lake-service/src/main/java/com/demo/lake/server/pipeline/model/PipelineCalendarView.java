@@ -82,7 +82,7 @@ public record PipelineCalendarView(
     /** 单个 warning 对应哪一层、稳定错误码与可读说明。 */
     @Schema(description = "本次查询里某一层的降级原因；页面顶部要显式列出，不能只写 console")
     public record WarningView(
-            @Schema(description = "层 LANDING / ODS / DWD / ADS / RUN / DQ / PROGRESS")
+            @Schema(description = "层 LANDING / ODS / DWD / ADS / RECONCILE / KPI / RUN / DQ / PROGRESS")
             String layer,
             @Schema(description = "QUERY_FAILED（读取失败）或 QUERY_CANCELLED（请求被取消，前端 10s 后补查）")
             String code,

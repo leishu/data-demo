@@ -554,6 +554,10 @@ function buildPipelineDay(rawDate, source) {
     cells: day.cells,
     latency: day.latency,
     completion: day.completion,
+    future: day.future,
+    overdue: day.overdue,
+    reconcile: day.reconcile,
+    warnings: [],
     runs: [
       {
         runId,

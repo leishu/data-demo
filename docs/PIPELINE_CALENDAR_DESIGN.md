@@ -819,7 +819,15 @@ V9b 回填了历史 `source_dt`、手工补过数——任何一条发生在汇�
   只能看最近一次。任一层都列不出中间每一次处理，接口不拿作业运行记录冒充；
 - `nextAction`：一句话 + 可复制的命令文本（如 `bin/dev-batch.sh --job ingest --backfill --logical-date 2026-12-01`）。
   只给文本，**不在页面触发作业**。触发是 `BATCH` 角色 + 队列/租约的既有路径，页面再走一遍等于
-  造第二个调度入口（§11 非目标：不做"从页面修复数据"）；P2 评估过一次，结论是不加。
+  造第二个调度入口（§11 非目标：不做"从页面修复数据"）；P2 评估过一次，结论是不加；
+- `future` / `overdue`：与日历 `DayView` 同口径，让抽屉窗口外独立打开时也能判断未来日期与应到未到，不依赖主表行；
+- `reconcile`：按单日抽屉的 `[D, D+7]` 窗口算好的跨层对账（与 `cells` 同一份口径），不再让前端从 120s 缓存的
+  日历行里凑；对账查询失败或该日窗口内没有事件归属时为 `null`；
+- `warnings[]`：本次单日查询的降级原因（复用的 9 条日历查询 + 5 条自有查询）。抽屉据此区分「确实没有记录」
+  与「查询失败没读到」，不能把自有查询失败静默成空列表。
+
+`warnings[].layer` 的取值：`LANDING / ODS / RECONCILE / DWD / ADS / KPI / RUN / DQ / PROGRESS`；
+对账查询（ODS 业务日 + 跨层对账）失败归因到 `RECONCILE`，不再误归到 `DWD`。
 
 单日接口一共 5 条自有查询（runs / dq / bronzeBatches / landingScans / layerProgress）+ 复用的 9 条
 日历查询；它不进缓存，每次现查（§6.4）。**复用的 9 条查询跑的是 `[D, D+7]` 窗口**（`DRAWER_LOOKAHEAD_DAYS`）：
@@ -837,7 +845,9 @@ V9b 回填了历史 `source_dt`、手工补过数——任何一条发生在汇�
 看板是只读观测面，**单层失败不应让整页打不开**：
 
 - 某一层查询抛错 → 该层所有格子 `UNKNOWN`，`warnings` 加一条，HTTP 仍是 200；
-- 四层全部失败 → 503 `QUERY_ENGINE_UNAVAILABLE`（这时页面没有任何可用信息，200 会误导）；
+- 四层全部失败 → 503 `QUERY_ENGINE_UNAVAILABLE`（这时页面没有任何可用信息，200 会误导）。
+  判定按四层各自的可用性：LANDING、ODS（入湖账或对账任一成功）、DWD（silver）、ADS（gold）；
+  只有全部不可用才 503，不能因为对账查询失败就把已经读到的入湖批次 / silver / gold 一起判死；
 - `ops` 表还没建（没跑过 `init`）→ 按"该层无记录"处理：LANDING/ODS 等能查的先查，
   `batch_runs`/`dq_results` 缺失只影响信号行，`warnings` 说明原因。这沿用 `DqResultService`
   的旁路降级风格，但比它多一个 `warnings` 出口（否则用户分不清"全绿"和"没读到"）。

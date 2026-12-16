@@ -170,6 +170,36 @@ class PipelineCalendarServiceTest {
     }
 
     @Test
+    void odsIngestAccountingKeepsPageAliveWhenOtherLayerQueriesFail() {
+        // 四层全失败才 503；只有对账失败时入湖账仍然可用，不能因为 reconcile 连带把页面判死
+        FakeQueries queryFake = completeDayQueries();
+        queryFake.failedQueries = Set.of(0, 3, 4, 5); // LANDING / 对账 / silver / gold 失败
+        PipelineCalendarView view = service(queryFake, new LakeProperties(), NOW, 0, 0)
+                .calendar(DATE, DATE, "orders", null);
+        CellView ods = view.days().getFirst().cells().get(1);
+        assertEquals(1200L, ods.ingestRows(), "入湖账成功时行数不能随对账失败一起消失");
+        assertEquals(1L, ods.batches());
+        assertEquals(PipelineStatus.UNKNOWN, ods.status(), "业务日口径缺失仍然降级未知");
+    }
+
+    @Test
+    void reconcileFailureIsAttributedToReconcileNotDwd() {
+        FakeQueries queryFake = completeDayQueries();
+        queryFake.failedQueries = Set.of(3); // query 4 = 对账
+        PipelineCalendarView view = service(queryFake, new LakeProperties(), NOW, 0, 0)
+                .calendar(DATE, DATE, "orders", null);
+        assertEquals(1, view.warnings().stream()
+                .filter(warning -> "RECONCILE".equals(warning.layer())).count());
+        assertEquals(0, view.warnings().stream()
+                .filter(warning -> "DWD".equals(warning.layer())).count(), "对账失败不能归到 DWD");
+        DayView day = view.days().getFirst();
+        assertEquals(PipelineStatus.UNKNOWN, day.cells().get(1).status());
+        assertEquals(PipelineStatus.UNKNOWN, day.cells().get(2).status());
+        assertEquals(1L, day.cells().get(1).batches(), "入湖账事实不随对账缺失消失");
+        assertNull(day.reconcile());
+    }
+
+    @Test
     void opsSignalFailuresDoNotTurnDataIntoNoData() {
         FakeQueries queryFake = completeDayQueries();
         queryFake.failedQueries = Set.of(6, 7); // RUN DQ
@@ -956,6 +986,22 @@ class PipelineCalendarServiceTest {
         DayView dayWithFailedQuery = service(failed, new LakeProperties(), NOW, 0, 0)
                 .calendar(DATE, DATE, "orders", null).days().getFirst();
         assertNull(dayWithFailedQuery.reconcile(), "对账查询失败 → 读不到不等于对平");
+    }
+
+    @Test
+    void singleDayCarriesOwnReconcileAndWarnsWhenOwnQueryFails() {
+        FakeQueries queryFake = completeDayQueries();
+        queryFake.failedQueries = Set.of(11); // 抽屉第 5 条自有查询：bronzeBatches
+        PipelineDayView view = service(queryFake, new LakeProperties(), NOW, 0, 0).day(DATE, "orders");
+
+        assertNotNull(view.reconcile(), "抽屉必须带回按 [D, D+7] 窗口算好的对账，不能只靠主表行");
+        assertEquals(1170L, view.reconcile().expected());
+        assertFalse(view.future());
+        assertFalse(view.overdue());
+        assertTrue(view.bronzeBatches().isEmpty());
+        assertTrue(view.warnings().stream()
+                .anyMatch(warning -> "ODS".equals(warning.layer()) && "QUERY_FAILED".equals(warning.code())),
+                "自有查询失败要进 warnings，不能静默成「该日没有 bronze 行」");
     }
 
     @Test
