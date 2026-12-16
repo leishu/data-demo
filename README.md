@@ -122,7 +122,9 @@ bin/infra.sh up monitoring     # Prometheus http://localhost:9090 / Grafana http
 
 本地模式用 **Hadoop catalog**：元数据就是 `warehouse/lake/*/metadata/*.metadata.json`，
 数据是 Parquet。`data/fixtures/orders/dt=*/` 是**显式契约夹具**（测试替身，不是生产数据），
-由 `fixture-source` 作业生成；`ingest` 只读外部落地目录，不再造数、不创建落地区。
+由 `fixture-source` 作业生成（按天幂等：分区已有 `_SUCCESS` 且 `_fixture_meta` 里的
+`orders-per-day` 与本次一致就跳过重算，`--orders-per-day` 变了或加 `--force` 才覆盖重建）；
+`ingest` 只读外部落地目录，不再造数、不创建落地区。
 真实接入只需把 `--ingest-source` 指向上游落地根目录（如 `s3a://lake/landing/orders`），
 生产配置固定 `platform.ingest.mode=external + allow-fixture=false`。全程不需要任何外部服务。
 
@@ -490,7 +492,7 @@ bin/stack.sh down        # 停服务与 infra，保留数据卷
 |---|---|---|
 | `init` | 建库 + 三层表 + `ops.batch_runs` | 幂等；表属性含 `format-version=2`、CoW 写模式；运行历史表放独立 `ops` namespace，不进业务表清单 |
 | `ingest` | 只读外部落地目录 → 写入 ODS | 日常窗口从 bronze 的 `max(source_dt)` 水位线之后增量列 `dt=` 目录（无水位线回退 7 天，`--days` 可显式覆盖；追平今天则成功跳过；另按落地文件 mtime 探测水位线之前的重投日一并重读），不造数、不创建落地区；目录缺失/窗口内无文件/schema 与契约不兼容即失败；上游新增列自动 `ADD COLUMNS` 后当次写入，改类型/缺列拒绝；每行带 `run_id` 可回溯批次 |
-| `fixture-source` | 生成显式契约夹具（CLI 专用） | 测试替身，不是生产数据；需 `--allow-fixture` + 路径含 `fixtures/`，不进服务白名单；含 3% 重复单 + 10% 迟到，用于验重投收敛与按事件时间入分区 |
+| `fixture-source` | 生成显式契约夹具（CLI 专用） | 测试替身，不是生产数据；需 `--allow-fixture` + 路径含 `fixtures/`，不进服务白名单；含 3% 重复单 + 10% 迟到，用于验重投收敛与按事件时间入分区；按天幂等跳过：已有 `_SUCCESS` 且 `_fixture_meta` 的 `orders-per-day` 一致就跳过，`--force` 强制重建 |
 | `transform` | ODS→DWD `MERGE`，DWD→ADS `INSERT OVERWRITE` | 两个入口用**同一个 `--days` 窗口**（默认 7）；只扫近 N 天分区、只更新变化的行。gold 若比 silver 宽一天就会每天全表重写，把所有分区的 `updated_at` 刷成同一时刻。每层写完后把本轮写过的业务日记进 `ops.layer_progress`（只插不改，所以首条记录就是首次完成时刻；`--logical-date` 回填不记） |
 | `evolve` | 加 `channel` 列并回填 | 纯元数据变更 + CoW 重写，用来演示 schema 演进 |
 | `maintain` | 默认只做安全压缩：`rewrite_data_files` / `rewrite_manifests`；`--cleanup` 才清过期快照 + 孤儿文件 | 建议按天调度；`--cleanup` 是破坏性操作，必须带 `--approval <ticket>` 并通过新鲜备份门（不通过退出码 4），阈值由 `platform.maintain.*` 配置，`orphan-retention-hours >= snapshot-retention-days * 24 + 24`（默认 7 天 / 10 个快照 / 240h） |

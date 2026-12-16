@@ -24,6 +24,11 @@ import java.time.ZoneOffset;
  *
  * <p>沿用原 demo 的确定性规则：order_id 带业务日期、随机种子按日期取；约 3% 重复单 + 10% 迟到。
  * 同一天重跑得到同一份数据，方便验收「同一批重投两次 silver 行数一致」。</p>
+ *
+ * <p>生成按天幂等：已有 {@code _SUCCESS} 且 {@code _fixture_meta} 里记录的
+ * {@code orders-per-day} 与本次一致的分区直接跳过，不再重算；参数变了（或传了
+ * {@code --force}）才覆盖重建。完整性口径与 readiness/ingest 一致用 {@code _SUCCESS}，
+ * {@code _fixture_meta} 以下划线开头，Spark 读分区时会忽略它。</p>
  */
 public class FixtureSourceJob implements LakeJob {
 
@@ -63,6 +68,7 @@ public class FixtureSourceJob implements LakeJob {
 
         int days = args.getInt("days", 7);
         int perDay = args.getInt("orders-per-day", 2000);
+        boolean force = args.flag("force");
         if (days < 1 || perDay < 1) {
             throw new IllegalArgumentException("--days 与 --orders-per-day 都必须大于 0");
         }
@@ -71,13 +77,43 @@ public class FixtureSourceJob implements LakeJob {
         System.out.println("[fixture-source] 显式契约夹具（测试替身，非生产数据）: " + root);
         System.out.println("[fixture-source] 生成 " + days + " 天 x " + perDay + " 单；含 3% 重复单 + 10% 迟到");
 
+        String expectedMeta = "orders-per-day=" + perDay;
         for (int offset = days - 1; offset >= 0; offset--) {
             // 会话时区固定 UTC（platform.spark.timezone），业务日期也必须用 UTC，避免跨零点错位
             LocalDate dt = LocalDate.now(ZoneOffset.UTC).minusDays(offset);
-            Dataset<Row> df = buildDay(spark, dt, perDay);
             Path directory = root.resolve("dt=" + dt);
+            // 跳过判定放在 run()：buildDay 是纯变换，是否重建属于 I/O 决策。
+            // 完整性与 readiness/ingest 同口径用 _SUCCESS；参数一致才跳过，--orders-per-day 变了要重建。
+            if (!force && isComplete(directory)) {
+                String actualMeta = readMeta(directory);
+                if (expectedMeta.equals(actualMeta)) {
+                    System.out.printf("  dt=%s 已存在（%s），跳过%n", dt, expectedMeta);
+                    continue;
+                }
+                System.out.printf("  dt=%s 生成参数已变（%s -> %s），重新生成%n", dt, actualMeta, expectedMeta);
+            }
+            Dataset<Row> df = buildDay(spark, dt, perDay);
             df.write().mode("overwrite").option("compression", "snappy").parquet(directory.toString());
+            // 必须在 write 之后写：overwrite 会清空目录。下划线前缀保证 Spark 读分区时忽略它
+            Files.writeString(directory.resolve(META_MARKER), expectedMeta + "\n");
             System.out.printf("  dt=%s 行数=%d -> %s%n", dt, df.count(), directory);
+        }
+    }
+
+    private static final String SUCCESS_MARKER = "_SUCCESS";
+    private static final String META_MARKER = "_fixture_meta";
+
+    /** 分区是否完整：目录存在且有 _SUCCESS（readiness/ingest 的同一约定） */
+    private static boolean isComplete(Path directory) {
+        return Files.isRegularFile(directory.resolve(SUCCESS_MARKER));
+    }
+
+    private static String readMeta(Path directory) {
+        try {
+            Path meta = directory.resolve(META_MARKER);
+            return Files.isRegularFile(meta) ? Files.readString(meta).trim() : "";
+        } catch (Exception e) {
+            return "";
         }
     }
 
