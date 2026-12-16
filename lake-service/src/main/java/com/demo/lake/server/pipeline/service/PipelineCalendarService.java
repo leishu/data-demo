@@ -22,6 +22,7 @@ import com.demo.lake.server.pipeline.model.PipelineCalendarView.LatencyView;
 import com.demo.lake.server.pipeline.model.PipelineCalendarView.RangeKpiView;
 import com.demo.lake.server.pipeline.model.PipelineCalendarView.ReconciliationView;
 import com.demo.lake.server.pipeline.model.PipelineCalendarView.RunSignalView;
+import com.demo.lake.server.pipeline.model.PipelineCalendarView.ScanReminderView;
 import com.demo.lake.server.pipeline.model.PipelineCalendarView.ScanView;
 import com.demo.lake.server.pipeline.model.PipelineCalendarView.TodayKpiView;
 import com.demo.lake.server.pipeline.model.PipelineCalendarView.WarningView;
@@ -447,6 +448,10 @@ public class PipelineCalendarService {
                 toLandingScans(queryLandingScans(date, source, warnings).rows());
         List<PipelineLayerWriteView> layerWrites =
                 toLayerWrites(day, queryProgress(date, warnings).rows());
+        ScanReminderView scanReminder = calendar.scanReminders().stream()
+                .filter(candidate -> candidate.date().equals(date))
+                .findFirst()
+                .orElse(null);
         return new PipelineDayView(
                 date,
                 source,
@@ -456,14 +461,15 @@ public class PipelineCalendarService {
                 dq,
                 batches,
                 loaded.unattributedBronzeRows(),
-                nextAction(date, day),
+                nextAction(date, day, scanReminder),
                 day.completion(),
                 landingScans,
                 layerWrites,
                 day.future(),
                 day.overdue(),
                 day.reconcile(),
-                warnings.stream().distinct().toList());
+                warnings.stream().distinct().toList(),
+                scanReminder);
     }
 
     private PipelineCalendarView cached(CacheKey key) {
@@ -638,6 +644,7 @@ public class PipelineCalendarService {
         int arrivalDeadlineHour = arrivalDeadlineHour();
         int reconcileGraceDays = reconcileGraceDays();
         List<DayView> days = new ArrayList<>();
+        List<ScanReminderView> scanReminders = new ArrayList<>();
         int windowDays = (int) (key.to().toEpochDay() - key.from().toEpochDay() + 1);
         for (int i = 0; i < windowDays; i++) {
             LocalDate date = key.from().plusDays(i);
@@ -690,6 +697,11 @@ public class PipelineCalendarService {
                     || landingCell.ready() != Boolean.TRUE;
             boolean expected = expected(date, now, arrivalDeadlineHour);
             boolean overdue = expected && inventoryFresh && landingNeedsAttention;
+            ScanReminderView scanReminder = scanReminderFor(
+                    date, landing.available(), landingRow, odsCell, dwdCell, adsCell);
+            if (scanReminder != null) {
+                scanReminders.add(scanReminder);
+            }
             days.add(new DayView(
                     date,
                     sourceDt,
@@ -724,7 +736,8 @@ public class PipelineCalendarService {
                 List.copyOf(warnings),
                 kpi,
                 List.copyOf(days),
-                calendarView(days, key.from(), key.to()));
+                calendarView(days, key.from(), key.to()),
+                List.copyOf(scanReminders));
         return new LoadedCalendar(view, unattributedBronzeRows);
     }
 
@@ -1618,7 +1631,96 @@ public class PipelineCalendarService {
                 lastIngestMs == null ? null : Instant.ofEpochMilli(lastIngestMs).toString());
     }
 
-    private static String nextAction(LocalDate date, DayView day) {
+    /**
+     * 有新数据但缺少 readiness-scan 库存覆盖时的提醒。
+     *
+     * <p>LANDING 格完全由 INVENTORY 行物化；库存查询本身失败（landingAvailable=false）时
+     * 不提醒——那是「这次没读到」，不是「没执行扫描」。只有查询成功、且 bronze/silver/gold
+     * 任一有行（说明数据确实到了），而该日没有可用的 INVENTORY 行时，或者有扫描但入湖晚于
+     * 最近一次扫描时，才提醒用户先执行 readiness-scan。</p>
+     */
+    private static ScanReminderView scanReminderFor(
+            LocalDate date,
+            boolean landingAvailable,
+            List<String> landingRow,
+            CellView odsCell,
+            CellView dwdCell,
+            CellView adsCell) {
+        if (!landingAvailable) {
+            return null;
+        }
+        String evidence = dataEvidence(odsCell, dwdCell, adsCell);
+        if (evidence == null) {
+            return null;
+        }
+        if (landingRow == null) {
+            return new ScanReminderView(
+                    date,
+                    ScanReminderView.NOT_SCANNED,
+                    null,
+                    null,
+                    evidence,
+                    "该日已有新数据（" + evidence + "），但还没有执行 readiness-scan（没有库存记录）；"
+                            + "判断数据是否到达依赖库存扫描，请先执行 readiness-scan 任务。");
+        }
+        Long checkedMs = nullableLong(landingRow, 7);
+        if (checkedMs == null) {
+            return new ScanReminderView(
+                    date,
+                    ScanReminderView.NOT_SCANNED,
+                    null,
+                    null,
+                    evidence,
+                    "该日已有新数据（" + evidence + "），但库存记录缺少扫描时刻（readiness-scan 未完整执行）；"
+                            + "请先执行 readiness-scan 任务刷新库存。");
+        }
+        Long ingestMs = odsCell.lastTimeMs();
+        if (ingestMs != null && ingestMs > checkedMs) {
+            return new ScanReminderView(
+                    date,
+                    ScanReminderView.NEW_DATA_AFTER_SCAN,
+                    Instant.ofEpochMilli(checkedMs).toString(),
+                    ingestMs,
+                    evidence,
+                    "该日已有新数据（" + evidence + "），但最近一次 readiness-scan 扫描早于入湖时刻；"
+                            + "请先执行 readiness-scan 任务刷新库存后再判断到达状态。");
+        }
+        return null;
+    }
+
+    /** 已读到的非零数据量证据；只有查询成功且字段非 null 才计入，读不到不能当「有新数据」。 */
+    private static String dataEvidence(
+            CellView odsCell,
+            CellView dwdCell,
+            CellView adsCell) {
+        List<String> parts = new ArrayList<>();
+        Long ingestRows = odsCell.ingestRows();
+        if (ingestRows != null && ingestRows > 0) {
+            Long batches = odsCell.batches();
+            String batchNote = batches == null ? "" : "（" + batches + " 批）";
+            parts.add("bronze 入湖 " + ingestRows + " 行" + batchNote);
+        } else if (odsCell.bizRows() != null && odsCell.bizRows() > 0) {
+            parts.add("bronze 业务日 " + odsCell.bizRows() + " 行");
+        }
+        if (dwdCell.rows() != null && dwdCell.rows() > 0) {
+            parts.add("silver " + dwdCell.rows() + " 行");
+        }
+        if (adsCell.rows() != null && adsCell.rows() > 0) {
+            parts.add("gold " + adsCell.rows() + " 行");
+        }
+        if (parts.isEmpty()) {
+            return null;
+        }
+        return String.join("、", parts);
+    }
+
+    private static String nextAction(
+            LocalDate date,
+            DayView day,
+            ScanReminderView scanReminder) {
+        if (scanReminder != null) {
+            return scanReminder.message() + "\nbin/dev-batch.sh --job readiness-scan";
+        }
         List<PipelineStatus> states = day.cells().stream().map(CellView::status).toList();
         PipelineStatus overall = PipelineStatus.overall(states);
         if (overall == PipelineStatus.OK && !day.overdue()) {

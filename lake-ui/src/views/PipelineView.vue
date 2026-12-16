@@ -99,6 +99,7 @@ const todayKpi = computed(() => kpi.value.today || {})
 const rangeKpi = computed(() => kpi.value.range || {})
 const scanKpi = computed(() => kpi.value.scan || {})
 const warnings = computed(() => calendar.value?.warnings || [])
+const scanReminders = computed(() => calendar.value?.scanReminders || [])
 const days = computed(() => calendar.value?.days || [])
 /**
  * 生效视图：**用户的选择优先**，没选过才用服务端回显的角色默认。
@@ -1314,6 +1315,35 @@ watch(
       </el-alert>
 
       <el-alert
+        v-if="scanReminders.length"
+        type="warning"
+        :closable="false"
+        show-icon
+        :title="`有新数据但缺少 readiness-scan 库存：${scanReminders.length} 个业务日无法判断到达状态`"
+      >
+        <div class="overdue-note">
+          判断数据是否到达依赖 readiness-scan 任务写入的库存行。以下业务日已有数据，但没有对应的库存扫描
+          （未执行 readiness-scan，或最近一次扫描早于入湖时刻）：请先执行 readiness-scan（库存扫描）任务，再判断到达状态。
+        </div>
+        <div class="overdue-dates">
+          <button
+            v-for="reminder in scanReminders"
+            :key="`scan-${reminder.date}`"
+            type="button"
+            class="date-chip"
+            :title="`${reminder.message}（${reminder.evidence}）`"
+            @click="openDrawer(reminder.date)"
+          >
+            {{ reminder.date }}
+          </button>
+          <span class="overdue-note">
+            命令：<span class="mono">bin/dev-batch.sh --job readiness-scan</span>
+            （也可在批次页提交「库存扫描」）
+          </span>
+        </div>
+      </el-alert>
+
+      <el-alert
         v-if="overdueDays.length"
         type="error"
         :closable="false"
@@ -1935,6 +1965,21 @@ watch(
         >
           <div v-for="(warning, index) in detailWarnings" :key="index" class="warn-line">
             <span class="mono">{{ warning.layer }}</span> · {{ warning.code }} · {{ warning.message }}
+          </div>
+        </el-alert>
+        <el-alert
+          v-if="detail.scanReminder"
+          type="warning"
+          :closable="false"
+          show-icon
+          :title="detail.scanReminder.message"
+        >
+          <div class="warn-line">
+            <span>{{ detail.scanReminder.evidence }}</span>
+            <span v-if="detail.scanReminder.checkedAt">
+              上次库存扫描 {{ fmtMinute(detail.scanReminder.checkedAt) }}
+            </span>
+            <span class="mono">bin/dev-batch.sh --job readiness-scan</span>
           </div>
         </el-alert>
         <el-alert

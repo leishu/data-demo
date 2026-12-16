@@ -538,7 +538,8 @@ function buildPipelineCalendar(params, auth) {
       scan: { lastScannedAt: new Date(scanMs).toISOString(), stale: false }
     },
     days,
-    calendar: calendarWeeksOf(days)
+    calendar: calendarWeeksOf(days),
+    scanReminders: []
   }
 }
 
@@ -557,6 +558,7 @@ function buildPipelineDay(rawDate, source) {
     future: day.future,
     overdue: day.overdue,
     reconcile: day.reconcile,
+    scanReminder: null,
     warnings: [],
     runs: [
       {

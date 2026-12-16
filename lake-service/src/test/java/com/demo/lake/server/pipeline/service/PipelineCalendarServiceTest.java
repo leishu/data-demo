@@ -7,6 +7,7 @@ import com.demo.lake.server.exception.ApiException;
 import com.demo.lake.server.exception.ErrorCode;
 import com.demo.lake.server.pipeline.model.PipelineCalendarView;
 import com.demo.lake.server.pipeline.model.PipelineCalendarView.CellView;
+import com.demo.lake.server.pipeline.model.PipelineCalendarView.ScanReminderView;
 import com.demo.lake.server.pipeline.model.PipelineCalendarView.DayView;
 import com.demo.lake.server.pipeline.model.PipelineDayView;
 import com.demo.lake.server.pipeline.model.PipelineLayer;
@@ -1148,6 +1149,77 @@ class PipelineCalendarServiceTest {
         assertEquals(PipelineCalendarView.CompletionView.LAST_WRITE, day.completion().basis());
         assertEquals("ADS", day.completion().layer());
         assertEquals(adsLastWrite, day.completion().doneMs());
+    }
+
+    @Test
+    void newDataWithoutInventoryRowRemindsUserToRunReadinessScan() {
+        FakeQueries queryFake = emptyQueries();
+        queryFake.respond(2, result(List.of(Arrays.asList(DAY, "1200", "1",
+                String.valueOf(arrivedMs(DATE) + 30 * 60 * 1000),
+                String.valueOf(arrivedMs(DATE) + 30 * 60 * 1000), "ingest-1"))));
+        PipelineCalendarService service = service(queryFake, new LakeProperties(), NOW, 0, 0);
+
+        PipelineCalendarView view = service.calendar(DATE, DATE, "orders", null);
+        DayView day = view.days().getFirst();
+
+        assertEquals(PipelineStatus.UNKNOWN, day.cells().getFirst().status(), "没有 INVENTORY 行仍然是未扫描");
+        assertEquals(1, view.scanReminders().size());
+        ScanReminderView reminder = view.scanReminders().getFirst();
+        assertEquals(DATE, reminder.date());
+        assertEquals(ScanReminderView.NOT_SCANNED, reminder.reason());
+        assertNull(reminder.checkedAt());
+        assertTrue(reminder.evidence().contains("bronze 入湖 1200 行"), reminder.evidence());
+        assertTrue(reminder.message().contains("readiness-scan"), reminder.message());
+
+        FakeQueries detailQueries = emptyQueries();
+        detailQueries.respond(2, result(List.of(Arrays.asList(DAY, "1200", "1",
+                String.valueOf(arrivedMs(DATE) + 30 * 60 * 1000),
+                String.valueOf(arrivedMs(DATE) + 30 * 60 * 1000), "ingest-1"))));
+        PipelineDayView detail = service(detailQueries, new LakeProperties(), NOW, 0, 0).day(DATE, "orders");
+        assertNotNull(detail.scanReminder());
+        assertEquals(ScanReminderView.NOT_SCANNED, detail.scanReminder().reason());
+        assertTrue(detail.nextAction().contains("readiness-scan"), detail.nextAction());
+        assertTrue(detail.nextAction().contains("bin/dev-batch.sh --job readiness-scan"), detail.nextAction());
+        assertFalse(detail.nextAction().contains("--backfill"), detail.nextAction());
+    }
+
+    @Test
+    void newIngestAfterLastScanRemindsUserToRunReadinessScanAgain() {
+        long checkedMs = arrivedMs(DATE) + 60 * 60 * 1000L;
+        long ingestMs = checkedMs + 60 * 60 * 1000L;
+        FakeQueries queryFake = emptyQueries();
+        queryFake.respond(0, result(List.of(Arrays.asList(DAY, "true", null, "96", "1024",
+                String.valueOf(arrivedMs(DATE)), "SUCCESS_MARKER", String.valueOf(checkedMs), "scan-1"))));
+        queryFake.respond(2, result(List.of(Arrays.asList(DAY, "1200", "1",
+                String.valueOf(ingestMs), String.valueOf(ingestMs), "ingest-1"))));
+
+        PipelineCalendarView view = service(queryFake, new LakeProperties(), NOW, 0, 0)
+                .calendar(DATE, DATE, "orders", null);
+
+        assertEquals(1, view.scanReminders().size());
+        ScanReminderView reminder = view.scanReminders().getFirst();
+        assertEquals(DATE, reminder.date());
+        assertEquals(ScanReminderView.NEW_DATA_AFTER_SCAN, reminder.reason());
+        assertEquals(Instant.ofEpochMilli(checkedMs).toString(), reminder.checkedAt());
+        assertEquals(ingestMs, reminder.dataMs());
+        assertTrue(reminder.message().contains("readiness-scan"), reminder.message());
+    }
+
+    @Test
+    void scanRemindersDoNotFireWithoutDataOrWhenScanQueryFailed() {
+        PipelineCalendarView unscannedWithoutData = service(emptyQueries(), new LakeProperties(), NOW, 0, 0)
+                .calendar(DATE, DATE, "orders", null);
+        assertTrue(unscannedWithoutData.scanReminders().isEmpty(), "没有任何数据证据时不能催用户跑扫描");
+
+        PipelineCalendarView freshScan = service(completeDayQueries(), new LakeProperties(), NOW, 0, 0)
+                .calendar(DATE, DATE, "orders", null);
+        assertTrue(freshScan.scanReminders().isEmpty(), "扫描晚于入湖时不提醒");
+
+        FakeQueries landingFailed = completeDayQueries();
+        landingFailed.failedQueries = Set.of(0);
+        PipelineCalendarView unavailable = service(landingFailed, new LakeProperties(), NOW, 0, 0)
+                .calendar(DATE, DATE, "orders", null);
+        assertTrue(unavailable.scanReminders().isEmpty(), "库存查询失败是这次没读到，不是没执行扫描");
     }
 
     private static FakeQueries completeDayQueries() {        FakeQueries queryFake = emptyQueries();

@@ -213,6 +213,13 @@ transform 自动消失。一条迟到记录就让整行变黄，等于让页面�
 上一版把这两种都归到 `UNKNOWN`，结果是"上游确实少投了一天"永远不报红：§4.5 的 `overdue` 判据里
 `NO_DATA` 是参与判定的，而 `UNKNOWN` 不参与（"没扫过"不能当"没到"）。
 
+**有新数据但没有 readiness-scan 时主动提醒。** LANDING 是否到达完全依赖 INVENTORY 行；如果
+bronze/silver/gold 里已经有这一天的数据（`ingestRows > 0`、`bizRows > 0`、`rows > 0` 任一），
+但该日没有 INVENTORY 行（`NOT_SCANNED`），或最近一次扫描早于该日入湖（`NEW_DATA_AFTER_SCAN`），
+`scanReminders[]` 会给出该日的提醒（证据量 + 提示先执行 `readiness-scan`）。库存查询本身失败时
+不提醒——那是「这次没读到」，不是「没执行扫描」。日历页顶部与单日抽屉都用醒目提示展示，
+单日 `nextAction` 在命中提醒时优先给 `bin/dev-batch.sh --job readiness-scan` 而不是回填命令。
+
 ### 4.4 跨层对账：把差额拆到能行动
 
 对业务日 `D` 定义（`E` 的排序键与 `bronze_to_silver.sql` 逐字一致，不一致的话对账数和 silver 会永远差几行，
@@ -825,6 +832,8 @@ V9b 回填了历史 `source_dt`、手工补过数——任何一条发生在汇�
   日历行里凑；对账查询失败或该日窗口内没有事件归属时为 `null`；
 - `warnings[]`：本次单日查询的降级原因（复用的 9 条日历查询 + 5 条自有查询）。抽屉据此区分「确实没有记录」
   与「查询失败没读到」，不能把自有查询失败静默成空列表。
+- `scanReminder`：该日命中「有新数据但 readiness-scan 未覆盖」时的提醒（`date/reason/checkedAt/dataMs/evidence/message`），
+  没有则 `null`；与日历 `scanReminders[]` 同源。日历响应的顶层 `scanReminders[]` 列出窗口内所有命中的业务日。
 
 `warnings[].layer` 的取值：`LANDING / ODS / RECONCILE / DWD / ADS / KPI / RUN / DQ / PROGRESS`；
 对账查询（ODS 业务日 + 跨层对账）失败归因到 `RECONCILE`，不再误归到 `DWD`。

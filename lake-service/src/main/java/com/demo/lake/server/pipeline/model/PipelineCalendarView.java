@@ -27,7 +27,10 @@ public record PipelineCalendarView(
         @Schema(description = "逐业务日一行，按日期升序；cells 固定 LANDING→ODS→DWD→ADS 顺序")
         List<DayView> days,
         @Schema(description = "月历排版：days[] 的按周重排，窗口外为 null（不是 NO_DATA）")
-        CalendarView calendar) {
+        CalendarView calendar,
+        @Schema(description = "有新数据但没有 readiness-scan 库存覆盖的业务日；判断数据是否到达依赖库存扫描，"
+                + "页面要据此提醒先执行 readiness-scan 任务")
+        List<ScanReminderView> scanReminders) {
 
     /**
      * 月历排版（P2）：把 `days[]` 按周一到周日对齐成网格。
@@ -77,6 +80,37 @@ public record PipelineCalendarView(
             String dqStatus,
             @Schema(description = "库存是否已过期（checked_ms 超过 2 × readiness-ttl-minutes）")
             Boolean stale) {
+    }
+
+    /**
+     * 有新数据但缺少 readiness-scan 库存覆盖时的提醒。
+     *
+     * <p>页面的 LANDING 格完全由 {@code ops.data_readiness} 的 INVENTORY 行物化：没有扫描行时
+     * 只能是 UNKNOWN（未扫描），但 bronze/silver/gold 里已有数据本身就是「数据到了」的证据。
+     * 这时不能只把格子画成未知让运维猜，必须明确提醒先执行 readiness-scan 任务。</p>
+     *
+     * <p>两类触发：{@link #NOT_SCANNED} 该日完全没有 INVENTORY 行（或没有扫描时刻）；
+     * {@link #NEW_DATA_AFTER_SCAN} 最近一次扫描早于该日入湖（新数据还没被扫到）。</p>
+     */
+    @Schema(description = "有新数据但 readiness-scan 未覆盖该日时的提醒；请先执行 readiness-scan 任务")
+    public record ScanReminderView(
+            @Schema(description = "业务日 dt（UTC 日标签）")
+            LocalDate date,
+            @Schema(description = "NOT_SCANNED（没有 INVENTORY 行或缺少扫描时刻）/ NEW_DATA_AFTER_SCAN（入湖晚于最近一次扫描）")
+            String reason,
+            @Schema(description = "最近一次库存扫描时刻（ISO-8601）；没有扫描行时为 null")
+            String checkedAt,
+            @Schema(description = "新数据证据时刻（epoch 毫秒）：目前取最近一次入湖时刻；无法比较时为 null")
+            Long dataMs,
+            @Schema(description = "已观测到的新数据量证据（如 bronze 入湖 1200 行、silver 1170 行）")
+            String evidence,
+            @Schema(description = "给用户看的提醒文本：判断数据是否到达依赖库存扫描，请先执行 readiness-scan 任务")
+            String message) {
+
+        /** 该日完全没有可用的 INVENTORY 行（未扫描或缺少扫描时刻）。 */
+        public static final String NOT_SCANNED = "NOT_SCANNED";
+        /** 该日有 INVENTORY 行，但最近一次扫描早于新数据入湖。 */
+        public static final String NEW_DATA_AFTER_SCAN = "NEW_DATA_AFTER_SCAN";
     }
 
     /** 单个 warning 对应哪一层、稳定错误码与可读说明。 */

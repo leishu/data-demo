@@ -50,7 +50,9 @@ public record PipelineDayView(
         ReconciliationView reconcile,
         @Schema(description = "本次单日查询的降级原因（复用的日历查询 + 5 条自有查询）；"
                 + "页面据此区分「确实没有记录」与「查询失败没读到」")
-        List<WarningView> warnings) {
+        List<WarningView> warnings,
+        @Schema(description = "有新数据但 readiness-scan 未覆盖该日时的提醒；没有则 null")
+        PipelineCalendarView.ScanReminderView scanReminder) {
 
     /** 单日运行明细；durationMs 只在这里出现，不能按 logical_date 冒充某层完成耗时。 */
     @Schema(description = "一条运行记录；logical_date 是运行日，不是被写的那一天")

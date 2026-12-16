@@ -91,7 +91,8 @@ class PipelineControllerTest {
                         0,
                         new ScanView(null, true)),
                 List.of(),
-                new CalendarView(LocalDate.of(2026, 11, 30), LocalDate.of(2026, 12, 13), List.of()));
+                new CalendarView(LocalDate.of(2026, 11, 30), LocalDate.of(2026, 12, 13), List.of()),
+                List.of());
     }
 
     private static PipelineDayView dayView() {
@@ -111,7 +112,8 @@ class PipelineControllerTest {
                 false,
                 false,
                 null,
-                List.of());
+                List.of(),
+                null);
     }
 
     /** 不连任何外部资源；只捕获 Controller 传入参数。 */
