@@ -83,7 +83,7 @@
 
 - 运行/元数据时间的权威表示是 `bigint` 毫秒，编进 schema，**不靠任何会话时区解释**：
   `ops.batch_runs.started_ms / finished_ms / queued_ms`、`ops.dq_results.checked_ms`、
-  `ops.lineage_runs.recorded_ms`、`ops.layer_progress.first_done_ms / recorded_ms`、
+  `ops.lineage_runs.recorded_ms`、`ops.layer_progress.first_done_ms / recorded_ms`、`ops.layer_writes.written_ms / recorded_ms`、
   `ops.data_readiness.checked_ms / arrived_ms`、状态库的 `*_ms` 列全部如此。
 - 由 JVM 侧写：`Instant.toEpochMilli()` / `System.currentTimeMillis()`（唯一允许的「取当前时刻」写法）。
 - 旧的 `started_at / finished_at` 墙钟列已标 `[已废弃]`，只保留给历史行；V1b 迁移把老墙钟回填成 epoch。

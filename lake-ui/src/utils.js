@@ -2,11 +2,22 @@ import { reactive } from 'vue'
 
 export function fmtDuration(ms) {
   if (ms === null || ms === undefined) return '—'
-  if (ms < 1000) return `${ms} ms`
-  if (ms < 60000) return `${(ms / 1000).toFixed(1)} s`
-  const m = Math.floor(ms / 60000)
-  const s = Math.round((ms % 60000) / 1000)
-  return `${m}m ${s}s`
+  const value = Number(ms)
+  if (!Number.isFinite(value)) return '—'
+  const safe = Math.max(0, value)
+  if (safe < 1000) return `${Math.round(safe)}毫秒`
+  // 统一成 天/小时/分/秒，按总秒数四舍五入；开头与中间为 0 的单位不显示（0天23小时 → 23小时）
+  const totalSeconds = Math.round(safe / 1000)
+  const days = Math.floor(totalSeconds / 86400)
+  const hours = Math.floor((totalSeconds % 86400) / 3600)
+  const minutes = Math.floor((totalSeconds % 3600) / 60)
+  const seconds = totalSeconds % 60
+  const parts = []
+  if (days > 0) parts.push(`${days}天`)
+  if (hours > 0) parts.push(`${hours}小时`)
+  if (minutes > 0) parts.push(`${minutes}分`)
+  if (seconds > 0 || parts.length === 0) parts.push(`${seconds}秒`)
+  return parts.join('')
 }
 
 /**

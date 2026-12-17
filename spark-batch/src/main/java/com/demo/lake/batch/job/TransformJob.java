@@ -1,7 +1,7 @@
 package com.demo.lake.batch.job;
 
 import com.demo.lake.batch.LakeJob;
-import com.demo.lake.batch.LayerProgressWriter;
+import com.demo.lake.batch.LayerWriteRecordWriter;
 import com.demo.lake.common.batch.LogicalDateRange;
 import com.demo.lake.common.batch.LakeJobs;
 import com.demo.lake.common.batch.RunIds;
@@ -43,6 +43,9 @@ public class TransformJob implements LakeJob {
             PlatformConfig platformConfig,
             Args args) {
         int days = args.getInt("days", 7);
+        if (days <= 0) {
+            throw new IllegalArgumentException("--days 必须为正整数: " + days);
+        }
         LogicalDateRange range = null;
         if (args.has("logical-date")) {
             if (args.has("days")) {
@@ -56,12 +59,13 @@ public class TransformJob implements LakeJob {
         TableRef silver = TableRef.of(platformConfig, LakeTables.SILVER_ORDERS);
         TableRef gold = TableRef.of(platformConfig, LakeTables.GOLD_DAILY_REVENUE);
 
-        // 首次完成记账的窗口：日常是「最近 days 天」（含今天），回填就是那一个逻辑日。
-        // 回填不记账：它写的是历史日，记下来的会是「今天」，那是「最近写入」而不是「首次完成」。
+        // 写入账本的窗口：日常是「最近 days 个 UTC 自然日（含今天）」，回填就是那一个逻辑日。
+        // 窗口必须与 TransformSql 的过滤条件逐日对齐，否则窗口边缘的日子真写了却不记账。
+        // 回填也记账：它确实是一次写入，会带 run_id；目标日若在写入前已有数据则 first_done=false，
+        // 不会把历史重算伪造成「今天首次完成」。
         LocalDate today = LocalDate.now(ZoneOffset.UTC);
         LocalDate windowStart = range == null ? today.minusDays(days - 1L) : range.start();
         LocalDate windowTo = range == null ? today : range.start();
-        boolean recordProgress = range == null;
         String runId = args.get(RunIds.ARG);
 
         // 记账判据是「updated_at >= 本轮开始时刻」：必须在本轮写之前取，不能取 after。
@@ -73,10 +77,8 @@ public class TransformJob implements LakeJob {
                 ? TransformSql.mergeBronzeIntoSilver(platformConfig, days)
                 : TransformSql.mergeBronzeIntoSilver(platformConfig, range);
         spark.sql(mergeSql);
-        if (recordProgress) {
-            LayerProgressWriter.record(spark, platformConfig, runId, LayerProgressWriter.LAYER_DWD,
-                    silver, windowStart, windowTo, silverSince, existingSilverDays);
-        }
+        LayerWriteRecordWriter.record(spark, platformConfig, runId, LayerWriteRecordWriter.LAYER_DWD,
+                silver, windowStart, windowTo, silverSince, existingSilverDays);
 
         long silverAfter = spark.table(silver.fqn()).count();
         if (range == null) {
@@ -105,10 +107,8 @@ public class TransformJob implements LakeJob {
                 spark.sql(TransformSql.rebuildGold(platformConfig, range));
             }
         }
-        if (recordProgress) {
-            LayerProgressWriter.record(spark, platformConfig, runId, LayerProgressWriter.LAYER_ADS,
-                    gold, windowStart, windowTo, goldSince, existingGoldDays);
-        }
+        LayerWriteRecordWriter.record(spark, platformConfig, runId, LayerWriteRecordWriter.LAYER_ADS,
+                gold, windowStart, windowTo, goldSince, existingGoldDays);
 
         System.out.println("[transform] gold 明细 Top 10（按 GMV）：");
         spark.sql(String.format(GOLD_TOP_SQL, gold.fqn())).show(false);

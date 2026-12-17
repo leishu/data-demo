@@ -261,6 +261,7 @@ function batchTitle(row) {
 
 function writeBasisLabel(basis) {
   if (basis === 'FIRST_DONE') return '首次完成'
+  if (basis === 'REWRITE') return '重写'
   if (basis === 'EARLIEST_WRITE') return '最早留存写入'
   if (basis === 'LAST_WRITE') return '最近写入'
   return '—'
@@ -269,7 +270,7 @@ function writeBasisLabel(basis) {
 /** 完成时间有不同口径，页面上必须说清是哪一种（§7.2） */
 function doneTitle(row) {
   if (row.doneBasis === 'FIRST_DONE') {
-    return `${row.doneLayer} 首次完成：ops.layer_progress 里这个业务日的首条记账，不含后来重算的时间`
+    return `${row.doneLayer} 首次完成：ops.layer_writes 里这个业务日该层 first_done=true 的首条写入记录，不含后来重算的时间`
   }
   if (row.doneBasis === 'EARLIEST_WRITE') {
     return `${row.doneLayer} 最早留存写入：没有首次完成记账，由 silver 旧行保留的 min(updated_at) 推断`
@@ -288,6 +289,42 @@ function durationTitle(row) {
   }
   return '到达 → 最近写入。含后来重算的时间，不是这一次作业的耗时；作业耗时在「运行记录」里按 run 给'
 }
+
+const LATENCY_BASIS_META = {
+  FIRST_DONE: { tag: '真实延迟', type: 'success', hint: '首次到达 → 首次写入完成' },
+  EARLIEST_WRITE: { tag: '推断', type: 'warning', hint: '无首次完成记录，按最早留存写入估算' },
+  LAST_WRITE: { tag: '含重算', type: 'warning', hint: '无首次完成记录，按最近写入估算，含后来重算时间' }
+}
+
+/** 端到端延迟展示：每层带上口径标签，并解释为什么算不出来（而不是只给一个横线或裸秒数） */
+const latencyItems = computed(() => {
+  const current = detail.value
+  if (!current) return []
+  const cells = current.cells || []
+  const cellOf = (layer) => cells.find((cell) => cell.layer === layer) || null
+  const landingCell = cellOf('LANDING')
+  const landedMs = landingCell?.firstTimeMs ?? landingCell?.arrivedMs ?? null
+  const items = [
+    { layer: 'DWD', label: '到达 → DWD 写入', value: current.latency?.arriveToDwdMs ?? null },
+    { layer: 'ADS', label: '到达 → ADS 写入', value: current.latency?.arriveToAdsMs ?? null }
+  ]
+  return items.map((item) => {
+    const cell = cellOf(item.layer)
+    const meta = LATENCY_BASIS_META[cell?.lastWriteBasis] || {
+      tag: '不可算',
+      type: 'info',
+      hint: '缺少到达或写入时间'
+    }
+    if (item.value === null || item.value === undefined) {
+      const doneMs = cell?.lastUpdatedMs ?? null
+      const hint = landedMs !== null && doneMs !== null && doneMs < landedMs
+        ? '写入早于首次到达（更早一轮处理），不显示负延迟'
+        : '缺少首次到达或该层写入时间，暂时算不出'
+      return { ...item, tag: '不可算', tagType: 'info', hint }
+    }
+    return { ...item, tag: meta.tag, tagType: meta.type, hint: meta.hint }
+  })
+})
 
 /** 状态条取最近一个有数据的业务日：最近一天可能还没到达，拿它当「最新业务日」会全是空值 */
 const statusRow = computed(() => {
@@ -685,19 +722,19 @@ function cellTimeTitle(cell) {
   if (!cell || (cell.layer !== 'DWD' && cell.layer !== 'ADS')) return ''
   if (cell.lastWriteBasis === 'FIRST_DONE') {
     return cell.layer === 'DWD'
-      ? `DWD 有首次完成记账（ops.layer_progress）：完成时刻 ${fmtMinute(cell.lastUpdatedMs)}；`
-        + '首末列取 silver 留存写入的最早/最近时刻（MERGE 保留没被更新过的旧行，首可能早于完成）；'
-        + '×N 次是 silver 里留存的不同 updated_at 数，只是写入次数的下限'
-      : `ADS 有首次完成记账（ops.layer_progress）：首 = 首次完成，近 = 最近一次覆盖写；`
-        + '×N 是可观测到的写入时刻数（首次完成与最近覆盖写不同为 2、相同为 1），'
-        + 'gold 是 INSERT OVERWRITE，中间次数已被覆盖抹掉，N 只是下限'
+      ? `DWD 有首次完成记账（ops.layer_writes）：完成时刻 ${fmtMinute(cell.lastUpdatedMs)}；`
+        + '首末列取 silver 留存写入与账本事件的最早/最近时刻（MERGE 保留没被更新过的旧行，首可能早于完成）；'
+        + '×N 次是可观测到的写入时刻数（账本事件 + 留存的不同 updated_at，取并集去重），只是下限'
+      : `ADS 有首次完成记账（ops.layer_writes）：首 = 首次完成，近 = 最近一次写入；`
+        + '×N 是可观测到的写入时刻数（账本事件 + 最近覆盖写，取并集去重），'
+        + 'gold 是 INSERT OVERWRITE，中间次数只能靠账本补齐，N 仍是下限'
   }
   if (cell.lastWriteBasis === 'EARLIEST_WRITE') {
-    return `${cell.layer} 无首次完成记账：首由 silver 留存旧行的 min(updated_at) 推断（MERGE 只更新有变化的行），弱于记账；`
-      + `×N 次是 silver 里留存的不同 updated_at 数，只是写入次数的下限`
+    return `${cell.layer} 无首次完成记账：首由 silver 留存旧行的 min(updated_at) 与账本里最早的写入事件推断，弱于首次完成记账；`
+      + `×N 次是可观测到的写入时刻数下限`
   }
   if (cell.lastWriteBasis === 'LAST_WRITE') {
-    return `${cell.layer} 无首次完成记账：ADS 是 INSERT OVERWRITE 覆盖写，只剩 max(updated_at)，按 1 次算`
+    return `${cell.layer} 无首次完成记账：ADS 是 INSERT OVERWRITE 覆盖写，只剩 max(updated_at)（以及账本里若有的事件），按可见时刻数次`
   }
   return ''
 }
@@ -2051,18 +2088,19 @@ watch(
         </div>
 
         <div class="section-title">端到端延迟</div>
-        <div class="latency-line">
-          <span class="faint">到达 → DWD</span>
-          <b class="mono">{{ (detail.latency?.arriveToDwdMs ?? null) !== null ? fmtDuration(detail.latency.arriveToDwdMs) : '—' }}</b>
-          <span class="faint">到达 → ADS</span>
-          <b class="mono">{{ (detail.latency?.arriveToAdsMs ?? null) !== null ? fmtDuration(detail.latency.arriveToAdsMs) : '—' }}</b>
-          <span class="faint note">{{
-            detail.completion?.basis === 'FIRST_DONE'
-              ? '数据派生（首次完成记账 − 首次到达），是真实端到端延迟，不是作业耗时'
-              : detail.completion?.basis === 'EARLIEST_WRITE'
-                ? '数据派生（DWD 最早留存写入 − 首次到达）：没有首次完成记账，由 silver 旧行的 min(updated_at) 推断，弱于记账'
-                : '数据派生（silver/gold 的 max(updated_at) − 首次到达）：这一天没有首次完成记账，含后来重算的时间'
-          }}</span>
+        <div class="latency-grid">
+          <div v-for="item in latencyItems" :key="item.layer" class="latency-card">
+            <div class="latency-head">
+              <span class="faint">{{ item.label }}</span>
+              <el-tag size="small" effect="plain" :type="item.tagType">{{ item.tag }}</el-tag>
+            </div>
+            <b class="mono latency-value">{{ item.value !== null && item.value !== undefined ? fmtDuration(item.value) : '—' }}</b>
+            <span class="faint latency-hint">{{ item.hint }}</span>
+          </div>
+        </div>
+        <div class="faint note latency-note">
+          端到端延迟 = 首次到达 → 首次写入完成，看的是数据落地后多久能被下游查到，不是作业运行耗时（作业耗时看下方「当日运行」）。
+          只有标「真实延迟」才是按首次完成记录算的；「推断 / 含重算」是缺少首次完成记录时的估算，可能包含后续重算时间。
         </div>
 
         <div class="section-title">当日运行</div>
@@ -2217,7 +2255,7 @@ watch(
               <el-tag
                 size="small"
                 effect="plain"
-                :type="row.basis === 'FIRST_DONE' ? 'success' : row.basis === 'EARLIEST_WRITE' ? 'warning' : 'info'"
+                :type="row.basis === 'FIRST_DONE' ? 'success' : row.basis === 'REWRITE' ? 'primary' : row.basis === 'EARLIEST_WRITE' ? 'warning' : 'info'"
               >
                 {{ writeBasisLabel(row.basis) }}
               </el-tag>
@@ -2229,17 +2267,18 @@ watch(
           <el-table-column label="运行" min-width="230">
             <template #default="{ row }">
               <a v-if="row.runId" class="run-link mono" :href="runHref(row.runId)">{{ row.runId }}</a>
-              <span v-else-if="row.basis === 'EARLIEST_WRITE'" class="faint">不记 run，由 silver 旧行的 min(updated_at) 推断</span>
-              <span v-else class="faint">不记 run，只剩 max(updated_at)</span>
+              <span v-else-if="row.basis === 'EARLIEST_WRITE'" class="faint">不记 run，由 silver 旧行的 min(updated_at) 与账本推断</span>
+              <span v-else class="faint">不记 run，只剩 max(updated_at) 推断</span>
             </template>
           </el-table-column>
         </el-table>
         <div v-else class="faint note">该日 DWD/ADS 没有写入痕迹</div>
         <div class="faint note">
-          DWD（silver）用 MERGE，只更新有变化的行，没被碰过的旧行保留当时的 updated_at，所以没有记账时
-          还能用 min(updated_at) 推断「最早留存写入」（弱于记账，标为推断）；ADS（gold）是 INSERT OVERWRITE
-          全量覆盖，所有行只剩最近一次写入时刻。任一层都列不出中间每一次处理——不是页面省了，
-          而是湖表里没有完整的写入历史。
+          transform 每写完 DWD/ADS 一层，都把本轮实际写过的业务日逐日记进 <code>ops.layer_writes</code>
+          （带 run_id；写入前该日尚无数据记「首次完成」，重写/回填记「重写」），抽屉里可点回对应运行。
+          账本启用之前的历史日没有写入事件：DWD（silver）用 MERGE 时没被碰过的旧行保留当时的 updated_at，
+          可用 min(updated_at) 推断「最早留存写入」（弱于账本，标为推断）；ADS（gold）是 INSERT OVERWRITE
+          全量覆盖，没有账本时只剩最近一次写入时刻。推断行不编造 run_id，页面如实标注。
         </div>
 
         <div class="section-title">下一步</div>
@@ -3004,12 +3043,43 @@ watch(
   line-height: 1.55;
 }
 
-.latency-line {
+.latency-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.latency-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px;
+  border: 1px solid var(--border-soft);
+  border-radius: 8px;
+  background: var(--panel-2);
+}
+
+.latency-head {
   display: flex;
   align-items: center;
-  gap: 10px;
-  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 8px;
   font-size: 12px;
+}
+
+.latency-value {
+  font-family: var(--mono);
+  font-size: 16px;
+}
+
+.latency-hint {
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.latency-note {
+  margin-top: 6px;
+  line-height: 1.55;
 }
 
 .next-action {

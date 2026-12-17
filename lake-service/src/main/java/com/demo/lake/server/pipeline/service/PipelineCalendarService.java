@@ -63,6 +63,7 @@ import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.regex.Pattern;
 
 /** P0-3：从 LANDING/ODS/DWD/ADS + RUN/DQ 派生日期 × 层矩阵；只读、短 TTL、单飞。 */
@@ -171,8 +172,8 @@ public class PipelineCalendarService {
             SELECT source_dt AS dt,
                    row_cnt AS ingest_rows,
                    batch_cnt AS batches,
-                   CAST(to_unixtime(first_ingest) * 1000 AS BIGINT) AS first_ingest_ms,
-                   CAST(to_unixtime(last_ingest) * 1000 AS BIGINT) AS last_ingest_ms,
+                   CAST(floor(to_unixtime(first_ingest) * 1000) AS BIGINT) AS first_ingest_ms,
+                   CAST(floor(to_unixtime(last_ingest) * 1000) AS BIGINT) AS last_ingest_ms,
                    last_run_id
             FROM (%s) AS accounting
             WHERE source_dt IS NULL OR source_dt BETWEEN ? AND ?
@@ -248,8 +249,8 @@ public class PipelineCalendarService {
                    count(*) AS row_cnt,
                    sum(CASE WHEN status = 'CANCELLED' THEN 1 ELSE 0 END) AS cancelled,
                    sum(CASE WHEN status <> 'CANCELLED' THEN amount ELSE CAST(0 AS DECIMAL(12,2)) END) AS silver_gmv,
-                   CAST(to_unixtime(max(updated_at)) * 1000 AS BIGINT) AS last_updated_ms,
-                   CAST(to_unixtime(min(updated_at)) * 1000 AS BIGINT) AS first_updated_ms,
+                   CAST(floor(to_unixtime(max(updated_at)) * 1000) AS BIGINT) AS last_updated_ms,
+                   CAST(floor(to_unixtime(min(updated_at)) * 1000) AS BIGINT) AS first_updated_ms,
                    count(DISTINCT updated_at) AS write_rounds
             FROM %s
             WHERE dt BETWEEN ? AND ?
@@ -262,7 +263,7 @@ public class PipelineCalendarService {
                    count(*) AS row_cnt,
                    sum(order_cnt) AS order_cnt,
                    sum(gmv) AS gmv,
-                   CAST(to_unixtime(max(updated_at)) * 1000 AS BIGINT) AS last_updated_ms
+                   CAST(floor(to_unixtime(max(updated_at)) * 1000) AS BIGINT) AS last_updated_ms
             FROM %s
             WHERE dt BETWEEN ? AND ?
             GROUP BY dt
@@ -285,14 +286,15 @@ public class PipelineCalendarService {
             """;
 
     /**
-     * 首次完成记账：一天最多两行（DWD / ADS）。没有行就是没有首条记录——启用记账之前就已处理完的日子
-     * （永远补不回来），或该层那一轮根本没写过；调用方退回「最近写入」并如实标注（§4.7 / §7.2）。
+     * 写入账本：一行一次实际写入 (业务日, 层, 运行)，带 {@code first_done} 标记。
+     * 没有事件的历史日（账本启用之前就已处理完、之后也没再写过）退回 {@code updated_at} 推断，
+     * 并如实标注；首次完成优先取 {@code first_done=true} 的最早事件（§4.7 / §7.2）。
      */
     private static final String PROGRESS_SQL = """
-            SELECT logical_date, layer, first_done_ms, first_run_id
+            SELECT logical_date, layer, first_done, written_ms, run_id
             FROM %s
             WHERE logical_date BETWEEN ? AND ?
-            ORDER BY logical_date
+            ORDER BY logical_date, written_ms, run_id
             """;
 
     /**
@@ -326,8 +328,8 @@ public class PipelineCalendarService {
     private static final String BRONZE_BATCHES_SQL = """
             SELECT run_id,
                    count(*) AS row_cnt,
-                   CAST(to_unixtime(min(ingest_time)) * 1000 AS BIGINT) AS first_ingest_ms,
-                   CAST(to_unixtime(max(ingest_time)) * 1000 AS BIGINT) AS last_ingest_ms
+                   CAST(floor(to_unixtime(min(ingest_time)) * 1000) AS BIGINT) AS first_ingest_ms,
+                   CAST(floor(to_unixtime(max(ingest_time)) * 1000) AS BIGINT) AS last_ingest_ms
             FROM %s
             WHERE source_dt = ?
             GROUP BY run_id
@@ -343,6 +345,8 @@ public class PipelineCalendarService {
     private final ConcurrentHashMap<CacheKey, CacheEntry> cache = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<CacheKey, CompletableFuture<PipelineCalendarView>> inFlight =
             new ConcurrentHashMap<>();
+    /** 作业结束触发失效；在途加载完成时若代数变了就不能写回缓存（避免把旧库存盖回新结果）。 */
+    private final AtomicLong cacheGeneration = new AtomicLong();
 
     @Autowired
     public PipelineCalendarService(
@@ -484,6 +488,7 @@ public class PipelineCalendarService {
             return await(inProgress);
         }
         try {
+            long generation = cacheGeneration.get();
             CacheEntry checked = cache.get(key);
             if (checked != null && checked.isFresh(System.nanoTime(), cacheTtlNanos())) {
                 proposed.complete(checked.value());
@@ -491,7 +496,7 @@ public class PipelineCalendarService {
             }
             PipelineCalendarView loaded = load(key).view();
             long cachedAtNanos = System.nanoTime();
-            if (cacheable(loaded)) {
+            if (generation == cacheGeneration.get() && cacheable(loaded)) {
                 pruneCache(cachedAtNanos, cacheTtlNanos());
                 cache.put(key, new CacheEntry(cachedAtNanos, loaded));
             }
@@ -503,6 +508,19 @@ public class PipelineCalendarService {
         } finally {
             inFlight.remove(key, proposed);
         }
+    }
+
+    /**
+     * 作业结束（尤其 readiness-scan / ingest / transform）后清空日历缓存，让下一次请求立刻看到新数据。
+     *
+     * <p>缓存 TTL 默认 120s，而页面 60s 轮询一次；如果作业完成时只等 TTL 自然过期，
+     * 「刚跑完库存扫描」的页面会继续命中旧结果，提醒文案还会指着已经补齐的日期催用户再扫一遍。
+     * 同时清掉 in-flight 并推进代数：旧的在途查询仍会返回给等待它的调用方，但结果不能再写回缓存。</p>
+     */
+    public void invalidate() {
+        cacheGeneration.incrementAndGet();
+        cache.clear();
+        inFlight.clear();
     }
 
     /**
@@ -623,7 +641,7 @@ public class PipelineCalendarService {
                 warnings);
         QueryOutcome progress = query(
                 PipelineQueryKind.PROGRESS,
-                String.format(PROGRESS_SQL, opsTable(LakeTables.LAYER_PROGRESS)),
+                String.format(PROGRESS_SQL, opsTable(LakeTables.LAYER_WRITES)),
                 List.of(Date.valueOf(key.from()), Date.valueOf(key.to())),
                 warnings);
 
@@ -661,17 +679,17 @@ public class PipelineCalendarService {
             List<List<String>> dayDq = dqByDate.getOrDefault(date, List.of());
             List<List<String>> dayProgress = progressByDate.getOrDefault(date, List.of());
 
-            // 首次完成记账要先取：DWD/ADS 格的时间列要用它决定「首次完成」还是「最近写入」
-            Long dwdFirstDoneMs = firstDone(dayProgress, "DWD");
-            Long adsFirstDoneMs = firstDone(dayProgress, "ADS");
+            // 写入账本先汇总：DWD/ADS 格的时间列要用它判断「首次完成」还是「最近写入」，也要算次数
+            LayerWriteSummary dwdWrites = layerWriteSummary(dayProgress, "DWD");
+            LayerWriteSummary adsWrites = layerWriteSummary(dayProgress, "ADS");
 
             CellView landingCell = landingCell(landing.available(), landingRow, staleCutoffMs);
             CellView odsCell = odsCell(odsSourceDt.available(), reconcile.available(), odsRow, reconcileRow,
                     landingCell.files() != null && landingCell.files() > 0);
             CellView dwdCell = dwdCell(reconcile.available(), silver.available(), reconcileRow, silverRow,
-                    date, utcToday, reconcileGraceDays, dwdFirstDoneMs, odsCell.status());
+                    date, utcToday, reconcileGraceDays, dwdWrites, odsCell.status());
             CellView adsCell = adsCell(reconcile.available(), silver.available(), gold.available(),
-                    reconcileRow, silverRow, goldRow, adsFirstDoneMs, odsCell.status(), dwdCell.status());
+                    reconcileRow, silverRow, goldRow, adsWrites, odsCell.status(), dwdCell.status());
             List<CellView> cells = List.of(landingCell, odsCell, dwdCell, adsCell);
             if (future && landing.available() && odsSourceDt.available() && reconcile.available()
                     && silver.available() && gold.available() && landingRow == null && odsRow == null
@@ -688,8 +706,10 @@ public class PipelineCalendarService {
                     : null;
             RunSignalView run = runSignal(dayRuns);
             DqSignalView dqSignal = dqSignal(dayDq);
-            CompletionView completion = completion(dwdCell, adsCell, dwdFirstDoneMs, adsFirstDoneMs);
-            LatencyView latency = latency(landingCell, dwdCell, adsCell, dwdFirstDoneMs, adsFirstDoneMs);
+            CompletionView completion = completion(
+                    dwdCell, adsCell, dwdWrites.firstDoneMs(), adsWrites.firstDoneMs());
+            LatencyView latency = latency(
+                    landingCell, dwdCell, adsCell, dwdWrites.firstDoneMs(), adsWrites.firstDoneMs());
             boolean inventoryFresh = landingCell.checkedAt() != null
                     && !landingCell.stale();
             boolean landingNeedsAttention = cells.getFirst().status() == PipelineStatus.NO_DATA
@@ -965,7 +985,7 @@ public class PipelineCalendarService {
             LocalDate date,
             LocalDate today,
             int reconcileGraceDays,
-            Long firstDoneMs,
+            LayerWriteSummary writes,
             PipelineStatus odsStatus) {
         if (!reconcileAvailable || !silverAvailable) {
             return CellView.unknown(PipelineLayer.DWD);
@@ -980,38 +1000,40 @@ public class PipelineCalendarService {
                 PipelineStatus.downstream(rows, bizRows > 0, staleMissing > 0 || lateMissingEscalated),
                 odsStatus,
                 rows);
-        Long lastWriteMs = silverRow == null ? null : nullableLong(silverRow, 4);
-        Long earliestWriteMs = silverRow == null ? null : nullableLong(silverRow, 5);
-        // 写入次数：silver 用 MERGE 只更新有变化的行，每次会改动的 run 留下一种 updated_at，
-        // 所以不同 updated_at 的个数是「留存写入次数」的下限（完全没改动任何行的 run 不留痕）。
-        // 数不出时给 null，不编一个 1；ADS 是 INSERT OVERWRITE 覆盖写，数不出（见 adsCell）。
-        Long writeRounds = silverRow == null ? null : nullableLong(silverRow, 6);
+        Long rawLastWriteMs = silverRow == null ? null : nullableLong(silverRow, 4);
+        Long rawEarliestWriteMs = silverRow == null ? null : nullableLong(silverRow, 5);
+        Long rawRounds = silverRow == null ? null : nullableLong(silverRow, 6);
+        Long firstDoneMs = writes.firstDoneMs();
         // silver 走 MERGE，只更新有变化的行：没被迟到数据碰过的旧行保留首次写入时的
         // updated_at，所以 min(updated_at) 就是这一天现存最早的一次写入。
         // 只有一种 updated_at 时 min == max，也照实标最早留存写入（可能只写过一次），
         // 不再写成「最近写入」——那会让同一天四层里 DWD 的标签跟 ADS 的首次完成对不上。
-        // 它仍弱于记账（更早的行若全被后续更新覆盖就推不准），所以单独标 EARLIEST_WRITE，
+        // 它仍弱于账本（更早的行若全被后续更新覆盖就推不准），所以单独标 EARLIEST_WRITE，
         // 不冒充 FIRST_DONE；ADS 是 INSERT OVERWRITE 全量刷新，min == max，用不上这条。
-        boolean inferEarliest = firstDoneMs == null && earliestWriteMs != null;
+        Long ledgerEarliestMs = writes.earliestMs();
+        Long ledgerLatestMs = writes.latestMs();
+        Long lastTimeMs = maxNullable(rawLastWriteMs, ledgerLatestMs);
+        boolean inferEarliest = firstDoneMs == null && rawEarliestWriteMs != null;
         Long shownMs;
         String basis;
         Long firstTimeMs;
         if (firstDoneMs != null) {
             shownMs = firstDoneMs;
             basis = CompletionView.FIRST_DONE;
-            // 首 = 本层最早留下的写入时刻：silver MERGE 保留未被更新过的旧行，
-            // 所以 min(updated_at) 可能早于首次完成记账（比如 12-15 的行 12-14 就写进来过），
-            // 首末列与写入次数（distinct updated_at）必须用同一套留存痕迹，不能一个说 2 次一个只给一个时刻。
-            firstTimeMs = earliestWriteMs != null ? Math.min(firstDoneMs, earliestWriteMs) : firstDoneMs;
+            // 首 = 本层最早留下的写入时刻：silver MERGE 保留未被更新过的旧行 / 账本保留重写事件，
+            // 所以最早时刻可能早于首次完成账本行（12-15 的行 12-14 就写进来过）。
+            firstTimeMs = minNullable(firstDoneMs, rawEarliestWriteMs, ledgerEarliestMs);
         } else if (inferEarliest) {
-            shownMs = earliestWriteMs;
+            shownMs = rawEarliestWriteMs;
             basis = CompletionView.EARLIEST_WRITE;
-            firstTimeMs = earliestWriteMs;
+            firstTimeMs = minNullable(rawEarliestWriteMs, ledgerEarliestMs);
         } else {
-            shownMs = lastWriteMs;
-            basis = lastWriteMs == null ? null : CompletionView.LAST_WRITE;
-            firstTimeMs = null;
+            shownMs = rawLastWriteMs != null ? rawLastWriteMs : ledgerLatestMs;
+            basis = shownMs == null ? null : CompletionView.LAST_WRITE;
+            firstTimeMs = ledgerEarliestMs;
         }
+        Integer rounds = writeRounds(rawEarliestWriteMs, rawLastWriteMs, rawRounds,
+                firstDoneMs, firstTimeMs, lastTimeMs, writes);
         return new CellView(
                 PipelineLayer.DWD,
                 status,
@@ -1023,8 +1045,8 @@ public class PipelineCalendarService {
                 shownMs,
                 basis,
                 firstTimeMs,
-                lastWriteMs,
-                writeRounds == null ? null : writeRounds.intValue());
+                lastTimeMs,
+                rounds);
     }
 
     private static CellView adsCell(
@@ -1034,7 +1056,7 @@ public class PipelineCalendarService {
             List<String> reconcileRow,
             List<String> silverRow,
             List<String> goldRow,
-            Long firstDoneMs,
+            LayerWriteSummary writes,
             PipelineStatus odsStatus,
             PipelineStatus dwdStatus) {
         if (!reconcileAvailable || !silverAvailable || !goldAvailable) {
@@ -1050,19 +1072,24 @@ public class PipelineCalendarService {
         if (upstreamBroken) {
             status = rows > 0 ? PipelineStatus.PARTIAL : PipelineStatus.MISSING;
         }
-        Long lastWriteMs = goldRow == null ? null : nullableLong(goldRow, 4);
-        Long shownMs = firstDoneMs != null ? firstDoneMs : lastWriteMs;
+        Long rawLastWriteMs = goldRow == null ? null : nullableLong(goldRow, 4);
+        Long firstDoneMs = writes.firstDoneMs();
+        Long ledgerEarliestMs = writes.earliestMs();
+        Long ledgerLatestMs = writes.latestMs();
+        Long lastTimeMs = maxNullable(rawLastWriteMs, ledgerLatestMs);
+        Long shownMs = firstDoneMs != null
+                ? firstDoneMs
+                : (rawLastWriteMs != null ? rawLastWriteMs : ledgerLatestMs);
         String basis = firstDoneMs != null
                 ? CompletionView.FIRST_DONE
-                : (lastWriteMs == null ? null : CompletionView.LAST_WRITE);
+                : (shownMs == null ? null : CompletionView.LAST_WRITE);
+        // ADS 是 INSERT OVERWRITE 覆盖写，表里只剩最近一次的 updated_at；账本补回了历次写入事件。
+        // 首 = 首次完成（有账本行时）或最早一条账本写入；没有账本时仍只有 max(updated_at)，给不出首。
+        Long firstTimeMs = firstDoneMs != null ? firstDoneMs : ledgerEarliestMs;
         BigDecimal gmv = goldRow == null ? BigDecimal.ZERO : decimalValue(goldRow);
         long orderCnt = goldRow == null ? 0 : longValue(goldRow, 2);
-        // ADS 是 INSERT OVERWRITE 覆盖写，表里只剩最近一次的 updated_at，中间历史没有；
-        // 能看到的写入时刻只有「首次完成记账」与「最近写入」两个：不同就是 2 次，相同或没记账就是 1 次。
-        // 这是可观测次数的下限，不能说成精确处理次数，但至少与首末列/其它层的 ×N 对齐。
-        Integer adsRounds = lastWriteMs == null
-                ? null
-                : (firstDoneMs != null && !firstDoneMs.equals(lastWriteMs) ? 2 : 1);
+        Integer rounds = writeRounds(null, rawLastWriteMs, null,
+                firstDoneMs, firstTimeMs, lastTimeMs, writes);
         return new CellView(
                 PipelineLayer.ADS,
                 status,
@@ -1074,9 +1101,67 @@ public class PipelineCalendarService {
                 gmv,
                 shownMs,
                 basis,
-                firstDoneMs,
-                lastWriteMs,
-                adsRounds);
+                firstTimeMs,
+                lastTimeMs,
+                rounds);
+    }
+
+    /** 可见写入时刻数（下限）：账本事件 + updated_at 留存痕迹 + 首末口径，按时刻去重。 */
+    private static Integer writeRounds(
+            Long rawEarliestMs,
+            Long rawLastMs,
+            Long rawDistinctRounds,
+            Long firstDoneMs,
+            Long firstTimeMs,
+            Long lastTimeMs,
+            LayerWriteSummary writes) {
+        java.util.Set<Long> moments = new java.util.LinkedHashSet<>();
+        if (firstDoneMs != null) {
+            moments.add(firstDoneMs);
+        }
+        if (rawEarliestMs != null) {
+            moments.add(rawEarliestMs);
+        }
+        if (rawLastMs != null) {
+            moments.add(rawLastMs);
+        }
+        if (firstTimeMs != null) {
+            moments.add(firstTimeMs);
+        }
+        if (lastTimeMs != null) {
+            moments.add(lastTimeMs);
+        }
+        for (LayerWriteEvent event : writes.events()) {
+            moments.add(event.writtenMs());
+        }
+        if (moments.isEmpty() && rawDistinctRounds == null) {
+            return null;
+        }
+        int rounds = moments.size();
+        if (rawDistinctRounds != null) {
+            rounds = Math.max(rounds, rawDistinctRounds.intValue());
+        }
+        return rounds;
+    }
+
+    private static Long minNullable(Long... values) {
+        Long min = null;
+        for (Long value : values) {
+            if (value != null && (min == null || value < min)) {
+                min = value;
+            }
+        }
+        return min;
+    }
+
+    private static Long maxNullable(Long... values) {
+        Long max = null;
+        for (Long value : values) {
+            if (value != null && (max == null || value > max)) {
+                max = value;
+            }
+        }
+        return max;
     }
 
     /**
@@ -1188,16 +1273,67 @@ public class PipelineCalendarService {
         return CompletionView.unknown();
     }
 
-    /** 记账行：[logical_date, layer, first_done_ms]；同一天每个层至多一行。 */
-    private static Long firstDone(
+    /** 一条账本事件：某次运行在 writtenMs 写完了某业务日的某层。 */
+    private record LayerWriteEvent(
+            String layer,
+            boolean firstDone,
+            long writtenMs,
+            String runId) {
+    }
+
+    /** 某业务日某层的账本汇总（按写入时刻升序）。 */
+    private record LayerWriteSummary(
+            List<LayerWriteEvent> events,
+            Long firstDoneMs,
+            String firstDoneRunId,
+            Long earliestMs,
+            Long latestMs) {
+
+        static LayerWriteSummary empty() {
+            return new LayerWriteSummary(List.of(), null, null, null, null);
+        }
+    }
+
+    /** 账本行：[logical_date, layer, first_done, written_ms, run_id]。 */
+    private static LayerWriteSummary layerWriteSummary(
             List<List<String>> progressRows,
             String layer) {
+        List<LayerWriteEvent> events = new ArrayList<>();
         for (List<String> row : progressRows) {
-            if (layer.equals(text(row, 1))) {
-                return nullableLong(row, 2);
+            if (!layer.equals(text(row, 1))) {
+                continue;
+            }
+            Long writtenMs = nullableLong(row, 3);
+            if (writtenMs == null) {
+                continue;
+            }
+            events.add(new LayerWriteEvent(
+                    layer,
+                    Boolean.TRUE.equals(booleanValueAt(row, 2)),
+                    writtenMs,
+                    text(row, 4)));
+        }
+        if (events.isEmpty()) {
+            return LayerWriteSummary.empty();
+        }
+        events.sort(java.util.Comparator
+                .comparingLong(LayerWriteEvent::writtenMs)
+                .thenComparing(event -> event.runId() == null ? "" : event.runId()));
+        Long firstDoneMs = null;
+        String firstDoneRunId = null;
+        for (LayerWriteEvent event : events) {
+            if (event.firstDone()) {
+                firstDoneMs = event.writtenMs();
+                firstDoneRunId = event.runId();
+                break;
             }
         }
-        return null;
+        return new LayerWriteSummary(
+                List.copyOf(events),
+                firstDoneMs,
+                firstDoneRunId,
+                events.getFirst().writtenMs(),
+                events.getLast().writtenMs());
     }
 
     /**
@@ -1529,7 +1665,7 @@ public class PipelineCalendarService {
             List<WarningView> warnings) {
         return query(
                 PipelineQueryKind.PROGRESS,
-                String.format(PROGRESS_SQL, opsTable(LakeTables.LAYER_PROGRESS)),
+                String.format(PROGRESS_SQL, opsTable(LakeTables.LAYER_WRITES)),
                 List.of(Date.valueOf(date), Date.valueOf(date)),
                 warnings);
     }
@@ -1558,34 +1694,39 @@ public class PipelineCalendarService {
     }
 
     /**
-     * DWD/ADS 的写入痕迹：只可能有两类——首次完成记账与 {@code max(updated_at)}。
-     * 覆盖写不留中间记录，这里如实只列这两条，不拿作业运行记录冒充「这一天的处理次数」。
+     * DWD/ADS 的写入记录：优先列账本里的每次真实写入（带 run_id；首次完成 / 重写），
+     * 账本没覆盖到的留存时刻再如实补成推断行（最早留存写入 / 最近写入，runId=null）。
+     *
+     * <p>一张子表必须能解释格上的「写入 ×N 次」与「首末」：格上给几个时刻，这里就列几条
+     * （同刻去重）——账本事件优先占位，节点上的首末口径如果不在账本里再补推断行。
+     * 这样 2026-12-16 这类被重写过的日子至少能关联到实际写过它的运行，而账本启用前
+     * 无法反推的运行仍诚实留空，不编一个 run。</p>
      */
     private static List<PipelineLayerWriteView> toLayerWrites(
             DayView day,
             List<List<String>> progressRows) {
-        java.util.Map<String, String> firstRunIds = new java.util.HashMap<>();
-        for (List<String> row : progressRows) {
-            String layer = text(row, 1);
-            if (layer != null) {
-                firstRunIds.putIfAbsent(layer, text(row, 3));
-            }
-        }
         List<PipelineLayerWriteView> writes = new ArrayList<>();
         for (CellView cell : day.cells()) {
             if (cell.layer() != PipelineLayer.DWD && cell.layer() != PipelineLayer.ADS) {
                 continue;
             }
             String layer = cell.layer().name();
+            LayerWriteSummary summary = layerWriteSummary(progressRows, layer);
             String basis = cell.lastWriteBasis();
             Long basisMs = cell.lastUpdatedMs();
             Long first = cell.firstTimeMs();
             Long last = cell.lastTimeMs();
-            // 一张子表必须能解释格上的「写入 ×N 次」与「首末」：格上给几个时刻，这里就列几条
-            // （同刻去重）——1) 留存痕迹的最早一条、2) 口径对应的时刻、3) 最近一次。
-            // 早先只用 lastUpdatedMs + lastTimeMs 两条，于是「首 12-14 / 最近 12-15」而
-            // layerWrites 只有一条，读者会以为页面算错了（§7.2）。
             java.util.Set<Long> seen = new java.util.HashSet<>();
+            for (LayerWriteEvent event : summary.events()) {
+                if (!seen.add(event.writtenMs())) {
+                    continue;
+                }
+                writes.add(new PipelineLayerWriteView(
+                        layer,
+                        event.firstDone() ? CompletionView.FIRST_DONE : PipelineLayerWriteView.REWRITE,
+                        event.writtenMs(),
+                        event.runId()));
+            }
             if (first != null && !first.equals(basisMs) && seen.add(first)) {
                 // 比首次完成更早的旧行痕迹：DWD 的 MERGE 会保留没被更新过的行，只可能是「最早留存写入」
                 writes.add(new PipelineLayerWriteView(layer, CompletionView.EARLIEST_WRITE, first, null));
@@ -1596,7 +1737,7 @@ public class PipelineCalendarService {
                         layer,
                         rowBasis,
                         basisMs,
-                        CompletionView.FIRST_DONE.equals(rowBasis) ? firstRunIds.get(layer) : null));
+                        CompletionView.FIRST_DONE.equals(rowBasis) ? summary.firstDoneRunId() : null));
             }
             if (last != null && seen.add(last)) {
                 writes.add(new PipelineLayerWriteView(layer, CompletionView.LAST_WRITE, last, null));

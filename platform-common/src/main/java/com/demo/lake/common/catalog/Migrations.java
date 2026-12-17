@@ -172,12 +172,24 @@ public final class Migrations {
         return one(SqlResources.MIGRATE_BRONZE_ADD_SOURCE_DT_PARTITION, vars(platformConfig));
     }
 
+    /**
+     * V13：把老表 ops.layer_progress 的首次完成记录搬进 ops.layer_writes。
+     * 调用方只在 layer_writes 为空时执行一次；新写入器不再写老表。
+     */
+    public static String migrateLayerProgressToWrites(PlatformConfig platformConfig) {
+        return one(SqlResources.MIGRATE_LAYER_PROGRESS_TO_WRITES, vars(platformConfig));
+    }
+
     private static Map<String, String> vars(PlatformConfig platformConfig) {
         Map<String, String> vars = new LinkedHashMap<>(LakeTables.baseVars(platformConfig));
         vars.put("batch_runs_table",
                 TableRef.of(platformConfig.catalogName(), LakeTables.OPS_SCHEMA, LakeTables.BATCH_RUNS).fqn());
         vars.put("bronze_table", TableRef.of(platformConfig, LakeTables.BRONZE_ORDERS).fqn());
         vars.put("silver_table", TableRef.of(platformConfig, LakeTables.SILVER_ORDERS).fqn());
+        vars.put("layer_progress_table",
+                TableRef.of(platformConfig.catalogName(), LakeTables.OPS_SCHEMA, LakeTables.LAYER_PROGRESS).fqn());
+        vars.put("layer_writes_table",
+                TableRef.of(platformConfig.catalogName(), LakeTables.OPS_SCHEMA, LakeTables.LAYER_WRITES).fqn());
         return vars;
     }
 

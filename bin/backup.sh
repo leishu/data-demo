@@ -165,7 +165,7 @@ TRINO_PORT="$(first_nonempty "$(conf_value platform.trino.port)" "8080")"
 TRINO_URL="$(first_nonempty "${LAKE_BACKUP_TRINO_URL:-}" "http://${TRINO_HOST}:${TRINO_PORT}")"
 TRINO_USER="$(first_nonempty "$(conf_value platform.trino.user)" "demo")"
 BACKUP_TABLES="$(first_nonempty "$(conf_value platform.backup.tables)" \
-  "${DATABASE_NAME}.bronze_orders,${DATABASE_NAME}.silver_orders,${DATABASE_NAME}.gold_daily_revenue,ops.batch_runs,ops.dq_results,ops.lineage_runs,ops.retention_audit,ops.data_readiness,ops.layer_progress")"
+  "${DATABASE_NAME}.bronze_orders,${DATABASE_NAME}.silver_orders,${DATABASE_NAME}.gold_daily_revenue,ops.batch_runs,ops.dq_results,ops.lineage_runs,ops.retention_audit,ops.data_readiness,ops.layer_progress,ops.layer_writes")"
 
 PG_HOST="$(first_nonempty "${PG_HOST_OPT}" "${LAKE_BACKUP_PG_HOST:-}" "$(conf_value platform.backup.pg.host)" "localhost")"
 PG_PORT="$(first_nonempty "${PG_PORT_OPT}" "${LAKE_BACKUP_PG_PORT:-}" "$(conf_value platform.backup.pg.port)" "5432")"

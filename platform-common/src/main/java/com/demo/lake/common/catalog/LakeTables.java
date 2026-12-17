@@ -26,7 +26,8 @@ import java.util.Map;
  * 这条链路零兼容问题（代价是写放大）。</p>
  *
  * <p>另有一个 ops 层（独立 namespace {@value #OPS_SCHEMA}）：{@code ops.batch_runs} 记录批作业
- * 的终态运行历史，{@code ops.layer_progress} 记录「业务日 × 层」的首次完成时刻。
+ * 的终态运行历史，{@code ops.layer_writes} 是 DWD/ADS 的 append-only 写入账本（一次实际写入一行，
+ * 带 run_id 与首次完成标记）；{@code ops.layer_progress} 是只有首次完成记录的老表，由 V13 迁移。
  * 放在业务库之外，就不会出现在 lake-service 的表浏览清单里。</p>
  *
  * <p>DDL 文本放在 classpath 的 {@code sql/ddl/} 下，由本类绑定配置参数后交给 Spark；
@@ -57,10 +58,12 @@ public final class LakeTables {
     public static final String RETENTION_AUDIT = "retention_audit";
     /** 数据就绪信号：readiness 作业写、调度器/服务端读 */
     public static final String DATA_READINESS = "data_readiness";
-    /** 业务日 × 层的首次完成记账：transform 只插不改，管道日历据此算真实完成时刻 */
+    /** 老表：业务日 × 层的首次完成记账（只插不改，已由 layer_writes 取代） */
     public static final String LAYER_PROGRESS = "layer_progress";
+    /** DWD/ADS 写入账本：append-only，一次实际写入一行（带 run_id 与首次完成标记） */
+    public static final String LAYER_WRITES = "layer_writes";
 
-    /** 建库 2 条 + 建表 9 条，顺序即执行顺序。 */
+    /** 建库 2 条 + 建表 10 条，顺序即执行顺序。 */
     public static List<String> all(PlatformConfig platformConfig) {
         List<String> out = new ArrayList<>();
         out.addAll(ddl(platformConfig, SqlResources.DDL_DATABASES, false));
@@ -73,6 +76,7 @@ public final class LakeTables {
         out.addAll(ddl(platformConfig, SqlResources.DDL_RETENTION_AUDIT, false));
         out.addAll(ddl(platformConfig, SqlResources.DDL_DATA_READINESS, false));
         out.addAll(ddl(platformConfig, SqlResources.DDL_LAYER_PROGRESS, false));
+        out.addAll(ddl(platformConfig, SqlResources.DDL_LAYER_WRITES, false));
         return out;
     }
 

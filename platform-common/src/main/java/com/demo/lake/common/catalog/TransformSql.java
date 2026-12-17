@@ -21,11 +21,20 @@ public final class TransformSql {
 
     /**
      * ODS -&gt; DWD：按 order_id 取最新事件做 upsert。
-     * 只扫最近 days 天的分区，靠 Iceberg 的分区裁剪控制扫描量。
+     * 只扫最近 days 个 UTC 自然日（含今天）的分区，靠 Iceberg 的分区裁剪控制扫描量。
+     *
+     * <p>窗口必须与 TransformJob 的写入记账窗口逐日对齐：{@code [today - (days - 1), today]}。
+     * 上界 {@code < CURRENT_DATE() + INTERVAL 1 DAY}
+     * 防止夹具里未来事件时间的数据被提前写进明天/后天的分区——那种写入不落在任何当天窗口内，
+     * 既会被记账过滤掉，又会让那一天在真正到来前就「已有数据」。</p>
      */
     public static String mergeBronzeIntoSilver(PlatformConfig platformConfig, int days) {
+        if (days <= 0) {
+            throw new IllegalArgumentException("转换窗口天数必须为正数: " + days);
+        }
         Map<String, String> vars = vars(platformConfig);
-        vars.put("event_time_filter", "event_time >= CURRENT_DATE() - INTERVAL " + days + " DAYS");
+        vars.put("event_time_filter", "event_time >= CURRENT_DATE() - INTERVAL " + (days - 1)
+                + " DAYS AND event_time < CURRENT_DATE() + INTERVAL 1 DAY");
         vars.put("matched_condition", "s.event_time > t.event_time");
         return one(SqlResources.TRANSFORM_MERGE, vars);
     }
@@ -74,7 +83,8 @@ public final class TransformSql {
         vars.put("gold_partition", "");
         vars.put("gold_columns", GOLD_COLUMNS);
         vars.put("gold_select", "dt, merchant_id, category,");
-        vars.put("gold_filter", "event_time >= CURRENT_DATE() - INTERVAL " + days + " DAYS "
+        vars.put("gold_filter", "event_time >= CURRENT_DATE() - INTERVAL " + (days - 1)
+                + " DAYS AND event_time < CURRENT_DATE() + INTERVAL 1 DAY "
                 + "AND status <> 'CANCELLED'");
         return one(SqlResources.TRANSFORM_GOLD, vars);
     }

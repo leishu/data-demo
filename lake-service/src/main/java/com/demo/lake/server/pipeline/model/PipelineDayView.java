@@ -38,7 +38,8 @@ public record PipelineDayView(
         CompletionView completion,
         @Schema(description = "该日的全部库存扫描行（append-only，一次扫描一行）；页面按 arrivedMs 聚成到达批次")
         List<PipelineLandingScanView> landingScans,
-        @Schema(description = "DWD/ADS 的写入痕迹：最早留存写入 / 首次完成 / 最近写入（按实际存在的时刻去重，每层至多三条）；"
+        @Schema(description = "DWD/ADS 的写入记录：账本里的每次实际写入（带 run_id，首次完成 / 重写）优先，"
+                + "账本未覆盖的留存时刻再补最早留存写入 / 最近写入（推断，无 run_id）；"
                 + "格上的「写入 ×N 次」与「首末」必须能在这张表里逐条对上")
         List<PipelineLayerWriteView> layerWrites,
         @Schema(description = "未来日期（按 UTC 今天判）；与日历同口径，抽屉独立打开时也能判断")
@@ -136,20 +137,25 @@ public record PipelineDayView(
     }
 
     /**
-     * 一层的写入痕迹。
+     * 一层的写入记录。
      *
-     * @param basis {@code FIRST_DONE}（有记账）/ {@code EARLIEST_WRITE}（DWD 无记账时
-     *              silver 旧行的 {@code min(updated_at)} 推断）/ {@code LAST_WRITE}（{@code max(updated_at)}）
+     * @param basis {@code FIRST_DONE}（账本首条首次完成）/ {@code REWRITE}（账本里后来的真实写入，
+     *              带 {@code runId}）/ {@code EARLIEST_WRITE}（无账本时由 silver 旧行
+     *              {@code min(updated_at)} 推断）/ {@code LAST_WRITE}（无账本时 {@code max(updated_at)}）
      */
-    @Schema(description = "一层的一次可见写入；中间次数被 MERGE/INSERT OVERWRITE 合并，只能给最早留存 / 首次完成 / 最近写入三条以内")
+    @Schema(description = "一层的一次可见写入：账本事件带 run_id（首次完成 / 重写），推断行无 run_id")
     public record PipelineLayerWriteView(
             @Schema(description = "层 DWD / ADS")
             String layer,
-            @Schema(description = "FIRST_DONE 首次完成记账 / EARLIEST_WRITE 最早留存写入（仅 DWD）/ LAST_WRITE 最近写入")
+            @Schema(description = "FIRST_DONE 首次完成 / REWRITE 账本里的重写 / EARLIEST_WRITE 最早留存写入（推断）/ "
+                    + "LAST_WRITE 最近写入（推断）")
             String basis,
             @Schema(description = "该口径对应的时刻（epoch 毫秒）")
             Long atMs,
-            @Schema(description = "首次完成时的运行 ID；推断或最近写入时为 null")
+            @Schema(description = "写入该层的运行 ID（账本事件）；推断行为 null")
             String runId) {
+
+        /** 账本里的重写/重算/回填事件：是真实写入但不冒充首次完成 */
+        public static final String REWRITE = "REWRITE";
     }
 }

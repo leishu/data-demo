@@ -642,6 +642,51 @@ class PipelineCalendarServiceTest {
     }
 
     @Test
+    void invalidateDropsCachedCalendarImmediately() {
+        // readiness-scan / ingest 完成后必须让下一次请求立刻重查，不能等 120s TTL 自然过期
+        // （否则页面会继续显示旧的 scanReminders，催用户重跑刚跑完的库存扫描）。
+        FakeQueries queryFake = emptyQueries();
+        LakeProperties properties = new LakeProperties();
+        properties.getPipeline().setCacheSeconds(120);
+        PipelineCalendarService service = service(queryFake, properties, NOW, 0, 0);
+
+        service.calendar(DATE, DATE, "orders", "BIZ_DATE");
+        assertEquals(9, queryFake.queryCount);
+
+        service.invalidate();
+        service.calendar(DATE, DATE, "orders", "BIZ_DATE");
+        assertEquals(18, queryFake.queryCount, "失效后下一次请求必须立即重查");
+    }
+
+    @Test
+    void invalidateDiscardsInFlightLoadInsteadOfLettingItRepopulateCache() throws Exception {
+        FakeQueries queryFake = emptyQueries();
+        queryFake.delayMs = 80;
+        LakeProperties properties = new LakeProperties();
+        properties.getPipeline().setCacheSeconds(120);
+        PipelineCalendarService service = service(queryFake, properties, NOW, 0, 0);
+
+        var executor = java.util.concurrent.Executors.newSingleThreadExecutor();
+        try {
+            java.util.concurrent.CompletableFuture<PipelineCalendarView> stale =
+                    java.util.concurrent.CompletableFuture.supplyAsync(
+                            () -> service.calendar(DATE, DATE, "orders", "BIZ_DATE"), executor);
+            long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(5);
+            while (queryFake.queryCount == 0 && System.nanoTime() < deadline) {
+                Thread.sleep(5);
+            }
+            service.invalidate();
+            stale.get();
+        } finally {
+            executor.shutdownNow();
+        }
+
+        queryFake.delayMs = 0;
+        service.calendar(DATE, DATE, "orders", "BIZ_DATE");
+        assertEquals(18, queryFake.queryCount, "失效前的在途结果不能写回缓存");
+    }
+
+    @Test
     void singleDayBypassesCacheInBothDirections() {
         // §6.2 / §6.4：抽屉不进缓存，每次现查——既不命中矩阵的缓存，也不把自己的结果喂给矩阵
         FakeQueries queryFake = completeDayQueries();
@@ -744,8 +789,8 @@ class PipelineCalendarServiceTest {
                 Arrays.asList(String.valueOf(firstIngestMs - 600_000L),
                         String.valueOf(firstIngestMs), "96", "73400320", "true", null, "scan-3"))));
         // 第 13 条：首次完成记账（带 run_id）
-        queryFake.respond(13, result(List.of(Arrays.asList(DAY, "DWD", String.valueOf(firstIngestMs + 3000),
-                "run-1"))));
+        queryFake.respond(13, result(List.of(Arrays.asList(DAY, "DWD", "true",
+                String.valueOf(firstIngestMs + 3000), "run-1"))));
         PipelineCalendarService service = service(queryFake, new LakeProperties(), NOW, 0, 0);
 
         PipelineDayView view = service.day(DATE, "orders");
@@ -787,15 +832,21 @@ class PipelineCalendarServiceTest {
         assertFalse(view.landingScans().get(2).repeat(), "arrived_ms 变了才是真重投");
         assertEquals("scan-3", view.landingScans().get(2).runId());
 
-        // 写入记录：这一天没有首次完成记账，DWD 由 silver 的 min(updated_at) 给最早留存写入，
-        // ADS 只能给 max(updated_at)；两者都不能编一个 run
-        assertEquals(2, view.layerWrites().size());
+        // 写入记录：账本里的首次完成事件带 run_id 优先列出；账本没覆盖到的留存时刻
+        // （silver 的 min/max updated_at）仍如实补成推断行，不把两者混成一条
+        assertEquals(3, view.layerWrites().size());
         PipelineDayView.PipelineLayerWriteView dwdWrite = view.layerWrites().getFirst();
         assertEquals("DWD", dwdWrite.layer());
-        assertEquals("EARLIEST_WRITE", dwdWrite.basis());
-        assertNull(dwdWrite.runId(), "覆盖写不记 run，不能拿最近写入编一个");
-        assertEquals(arrivedMs(DATE) + 4 * 60 * 60 * 1000L, dwdWrite.atMs());
-        assertEquals("ADS", view.layerWrites().get(1).layer());
+        assertEquals("FIRST_DONE", dwdWrite.basis());
+        assertEquals("run-1", dwdWrite.runId(), "账本事件必须带得出 run_id");
+        assertEquals(firstIngestMs + 3000, dwdWrite.atMs());
+        PipelineDayView.PipelineLayerWriteView dwdInferred = view.layerWrites().get(1);
+        assertEquals("DWD", dwdInferred.layer());
+        assertEquals("EARLIEST_WRITE", dwdInferred.basis());
+        assertNull(dwdInferred.runId(), "账本没覆盖的留存时刻仍是推断，不能编一个 run");
+        assertEquals(arrivedMs(DATE) + 4 * 60 * 60 * 1000L, dwdInferred.atMs());
+        assertEquals("ADS", view.layerWrites().get(2).layer());
+        assertEquals("LAST_WRITE", view.layerWrites().get(2).basis());
         assertNotNull(view.nextAction());
         assertFalse(view.nextAction().contains("POST /api/batch"), view.nextAction());
     }
@@ -860,8 +911,10 @@ class PipelineCalendarServiceTest {
         long doneMs = arrivedMs(DATE) + 20 * 60 * 1000L;
         queryFake.respond(4, result(List.of(Arrays.asList(DAY, "1170", "8", "128000.00",
                 String.valueOf(doneMs), String.valueOf(earliestMs), "2"))));
-        queryFake.respond(8, result(List.of(Arrays.asList(DAY, "DWD", String.valueOf(doneMs), "run-dwd-first"))));
-        queryFake.respond(13, result(List.of(Arrays.asList(DAY, "DWD", String.valueOf(doneMs), "run-dwd-first"))));
+        queryFake.respond(8, result(List.of(Arrays.asList(DAY, "DWD", "true",
+                String.valueOf(doneMs), "run-dwd-first"))));
+        queryFake.respond(13, result(List.of(Arrays.asList(DAY, "DWD", "true",
+                String.valueOf(doneMs), "run-dwd-first"))));
 
         DayView day = service(queryFake, new LakeProperties(), NOW, 0, 0)
                 .calendar(DATE, DATE, "orders", null).days().getFirst();
@@ -877,8 +930,10 @@ class PipelineCalendarServiceTest {
         FakeQueries dayFake = completeDayQueries();
         dayFake.respond(4, result(List.of(Arrays.asList(DAY, "1170", "8", "128000.00",
                 String.valueOf(doneMs), String.valueOf(earliestMs), "2"))));
-        dayFake.respond(8, result(List.of(Arrays.asList(DAY, "DWD", String.valueOf(doneMs), "run-dwd-first"))));
-        dayFake.respond(13, result(List.of(Arrays.asList(DAY, "DWD", String.valueOf(doneMs), "run-dwd-first"))));
+        dayFake.respond(8, result(List.of(Arrays.asList(DAY, "DWD", "true",
+                String.valueOf(doneMs), "run-dwd-first"))));
+        dayFake.respond(13, result(List.of(Arrays.asList(DAY, "DWD", "true",
+                String.valueOf(doneMs), "run-dwd-first"))));
         PipelineDayView view = service(dayFake, new LakeProperties(), NOW, 0, 0).day(DATE, "orders");
         List<PipelineDayView.PipelineLayerWriteView> dwdWrites = view.layerWrites().stream()
                 .filter(write -> "DWD".equals(write.layer()))
@@ -934,8 +989,10 @@ class PipelineCalendarServiceTest {
         FakeQueries queryFake = completeDayQueries();
         long doneMs = arrivedMs(DATE) + 4 * 60 * 60 * 1000;
         // 与 silver 的 max(updated_at) 同一时刻：首次与最近重合，不应重复列两条
-        queryFake.respond(8, result(List.of(Arrays.asList(DAY, "DWD", String.valueOf(doneMs), "run-dwd-first"))));
-        queryFake.respond(13, result(List.of(Arrays.asList(DAY, "DWD", String.valueOf(doneMs), "run-dwd-first"))));
+        queryFake.respond(8, result(List.of(Arrays.asList(DAY, "DWD", "true",
+                String.valueOf(doneMs), "run-dwd-first"))));
+        queryFake.respond(13, result(List.of(Arrays.asList(DAY, "DWD", "true",
+                String.valueOf(doneMs), "run-dwd-first"))));
 
         PipelineDayView view = service(queryFake, new LakeProperties(), NOW, 0, 0).day(DATE, "orders");
 
@@ -945,6 +1002,87 @@ class PipelineCalendarServiceTest {
         assertEquals("FIRST_DONE", write.basis());
         assertEquals(doneMs, write.atMs());
         assertEquals("run-dwd-first", write.runId(), "首次完成要能点回那次运行");
+    }
+
+    /**
+     * 账本里的每次真实重写都要能点回自己的 run：首次完成与重写是两条事件，
+     * 不是格子上的一个口径（这正是 12-16 写入记录全部 runId=null 的修复）。
+     */
+    @Test
+    void singleDayListsLedgerRewritesWithTheirRunIds() {
+        FakeQueries queryFake = completeDayQueries();
+        long firstDoneMs = arrivedMs(DATE) + 20 * 60 * 1000L;
+        long rewriteMs = arrivedMs(DATE) + 4 * 60 * 60 * 1000L;
+        queryFake.respond(4, result(List.of(Arrays.asList(DAY, "1170", "8", "128000.00",
+                String.valueOf(rewriteMs), String.valueOf(firstDoneMs), "2"))));
+        List<List<String>> events = List.of(
+                Arrays.asList(DAY, "DWD", "true", String.valueOf(firstDoneMs), "run-first"),
+                Arrays.asList(DAY, "DWD", "false", String.valueOf(rewriteMs), "run-rewrite"));
+        queryFake.respond(8, result(events));
+        queryFake.respond(13, result(events));
+
+        DayView day = service(queryFake, new LakeProperties(), NOW, 0, 0)
+                .calendar(DATE, DATE, "orders", null).days().getFirst();
+        assertEquals("FIRST_DONE", day.cells().get(2).lastWriteBasis());
+        assertEquals(firstDoneMs, day.cells().get(2).lastUpdatedMs());
+        assertEquals(2, day.cells().get(2).rounds(), "账本两次写入都算得上，首次完成与重写各一条");
+
+        FakeQueries detailFake = completeDayQueries();
+        detailFake.respond(4, result(List.of(Arrays.asList(DAY, "1170", "8", "128000.00",
+                String.valueOf(rewriteMs), String.valueOf(firstDoneMs), "2"))));
+        detailFake.respond(8, result(events));
+        detailFake.respond(13, result(events));
+        PipelineDayView view = service(detailFake, new LakeProperties(), NOW, 0, 0).day(DATE, "orders");
+        List<PipelineDayView.PipelineLayerWriteView> dwdWrites = view.layerWrites().stream()
+                .filter(write -> "DWD".equals(write.layer()))
+                .toList();
+        assertEquals(2, dwdWrites.size(), "首次完成 + 重写各一条，且都带 run_id: " + dwdWrites);
+        assertEquals("FIRST_DONE", dwdWrites.get(0).basis());
+        assertEquals("run-first", dwdWrites.get(0).runId());
+        assertEquals("REWRITE", dwdWrites.get(1).basis());
+        assertEquals("run-rewrite", dwdWrites.get(1).runId());
+        assertEquals(rewriteMs, dwdWrites.get(1).atMs());
+    }
+
+    /**
+     * 历史日只有重写事件（账本启用前就已存在，如 2026-12-16）：重写照常关联到 run，
+     * 但不冒充首次完成；格子口径仍退回 EARLIEST_WRITE 推断。
+     */
+    @Test
+    void ledgerRewriteOnLegacyDayLinksRunWithoutFakingFirstDone() {
+        FakeQueries queryFake = completeDayQueries();
+        long earliestMs = arrivedMs(DATE) - 24 * 60 * 60 * 1000L;
+        long rewriteMs = arrivedMs(DATE) + 4 * 60 * 60 * 1000L;
+        List<List<String>> events = List.of(
+                Arrays.asList(DAY, "DWD", "false", String.valueOf(rewriteMs), "run-legacy-rewrite"));
+        queryFake.respond(4, result(List.of(Arrays.asList(DAY, "1170", "8", "128000.00",
+                String.valueOf(rewriteMs), String.valueOf(earliestMs), "2"))));
+        queryFake.respond(8, result(events));
+        queryFake.respond(13, result(events));
+
+        DayView day = service(queryFake, new LakeProperties(), NOW, 0, 0)
+                .calendar(DATE, DATE, "orders", null).days().getFirst();
+        CellView dwd = day.cells().get(2);
+        assertEquals("EARLIEST_WRITE", dwd.lastWriteBasis(), "没有 first_done 事件就不能冒充首次完成");
+        assertEquals(earliestMs, dwd.lastUpdatedMs());
+        assertEquals(earliestMs, dwd.firstTimeMs());
+        assertEquals(rewriteMs, dwd.lastTimeMs());
+        assertEquals(2, dwd.rounds());
+
+        FakeQueries detailFake = completeDayQueries();
+        detailFake.respond(4, result(List.of(Arrays.asList(DAY, "1170", "8", "128000.00",
+                String.valueOf(rewriteMs), String.valueOf(earliestMs), "2"))));
+        detailFake.respond(8, result(events));
+        detailFake.respond(13, result(events));
+        PipelineDayView view = service(detailFake, new LakeProperties(), NOW, 0, 0).day(DATE, "orders");
+        List<PipelineDayView.PipelineLayerWriteView> dwdWrites = view.layerWrites().stream()
+                .filter(write -> "DWD".equals(write.layer()))
+                .toList();
+        assertEquals(2, dwdWrites.size(), "推断的最早留存写入 + 账本里的重写: " + dwdWrites);
+        assertEquals("EARLIEST_WRITE", dwdWrites.get(0).basis());
+        assertNull(dwdWrites.get(0).runId());
+        assertEquals("REWRITE", dwdWrites.get(1).basis());
+        assertEquals("run-legacy-rewrite", dwdWrites.get(1).runId(), "历史日被重写也要关联到真实任务");
     }
 
     @Test
@@ -1021,8 +1159,8 @@ class PipelineCalendarServiceTest {
         // 同一个数字在两种口径下是两个承诺，页面不能只拿到「12-14 10:38」这种裸时刻。
         FakeQueries withProgress = completeDayQueries();
         withProgress.respond(8, result(List.of(
-                Arrays.asList(DAY, "DWD", "1700000000000"),
-                Arrays.asList(DAY, "ADS", "1700001000000"))));
+                Arrays.asList(DAY, "DWD", "true", "1700000000000", "run-dwd"),
+                Arrays.asList(DAY, "ADS", "true", "1700001000000", "run-ads"))));
         DayView withFirstDone = service(withProgress, new LakeProperties(), NOW, 0, 0)
                 .calendar(DATE, DATE, "orders", null).days().getFirst();
         assertEquals(1_700_000_000_000L, withFirstDone.cells().get(2).lastUpdatedMs());
@@ -1107,6 +1245,16 @@ class PipelineCalendarServiceTest {
         assertFalse(renderedReconcileSql.contains("min(source_dt)"), renderedReconcileSql);
         // max_by 在最大计数那一行的 value 为 NULL 时整列返回 NULL，所以历史无投递日的行必须先排除
         assertTrue(renderedReconcileSql.contains("source_dt IS NOT NULL"), renderedReconcileSql);
+        // 时间戳转毫秒必须向下取整：Spark 记账写入的 first_done_ms 是截断微秒后的毫秒，
+        // Trino CAST(decimal AS BIGINT) 会四舍五入，.325644 秒会被读成 .326 秒，
+        // 与 first_done_ms 差 1ms，于是同一次写入被误判成「首次完成 + 最近写入」两条
+        for (String executedSql : queryFake.sql) {
+            if (executedSql.contains("to_unixtime")) {
+                assertTrue(executedSql.contains("floor(to_unixtime"), executedSql);
+            }
+        }
+        // 首次完成/写入记录改读 append-only 账本 ops.layer_writes（带 run_id），不再读老表
+        assertTrue(queryFake.sql.get(8).contains("ops.layer_writes"), queryFake.sql.get(8));
     }
 
     /**
@@ -1120,8 +1268,8 @@ class PipelineCalendarServiceTest {
         long dwdFirstDone = arrivedMs + 20 * 60 * 1000L;
         long adsFirstDone = arrivedMs + 30 * 60 * 1000L;
         queryFake.respond(8, result(List.of(
-                Arrays.asList(DAY, "DWD", String.valueOf(dwdFirstDone)),
-                Arrays.asList(DAY, "ADS", String.valueOf(adsFirstDone)))));
+                Arrays.asList(DAY, "DWD", "true", String.valueOf(dwdFirstDone), "run-dwd-first"),
+                Arrays.asList(DAY, "ADS", "true", String.valueOf(adsFirstDone), "run-ads-first"))));
 
         DayView day = service(queryFake, new LakeProperties(), NOW, 0, 0)
                 .calendar(DATE, DATE, "orders", null).days().getFirst();
@@ -1284,7 +1432,7 @@ class PipelineCalendarServiceTest {
 
     /** 不连 Trino：按调用序号返回数据，并记录 SQL 与参数。 */
     private static final class FakeQueries extends QueryService {
-        private int queryCount;
+        private volatile int queryCount;
         private int delayMs;
         private final List<String> sql = new ArrayList<>();
         private final List<Object[]> params = new ArrayList<>();

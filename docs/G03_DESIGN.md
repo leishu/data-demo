@@ -86,7 +86,7 @@ Airflow 自己。lake-service、Spark、Airflow 同时不可用时，备份仍�
 | Catalog 元数据 | HMS 的 Postgres（库/表/分区/表参数/`metadata_location`） | 表「消失」或指向错误位置；数据文件还在也读不到 | 无备份；HMS 单实例 | 定期 `pg_dump` + 空库恢复 + manifest 校验 |
 | 湖表数据 + Iceberg metadata | `warehouse/` 下的 `metadata/*.json`、manifest、数据文件 | 业务数据丢失；快照/时间旅行一起丢 | Iceberg 快照、`expire_snapshots` | 独立备份桶 + 对象复制 + 恢复后行数/口径校验 |
 | 服务状态库 | `lake_batch.batch_runs`、`idempotency`、`batch_log_lines`、锁/配额表；`lake_audit.query_text` | 运行历史、幂等键、日志尾部、查询原文保险箱丢失 | 状态库 DDL 版本化；`ops.batch_runs` 归档可对账 | 定期 dump + 恢复后重置临时表 + 与归档对账 |
-| `ops.*` 治理产物 | `batch_runs`、`dq_results`、`lineage_runs`、`retention_audit`、`data_readiness`、`layer_progress` | 质量/血缘/保留审计历史丢失；不影响业务表 | 随 warehouse 一起存在 | 纳入数据备份；恢复后重跑 readiness / quality，不信任旧信号 |
+| `ops.*` 治理产物 | `batch_runs`、`dq_results`、`lineage_runs`、`retention_audit`、`data_readiness`、`layer_progress`、`layer_writes` | 质量/血缘/保留审计历史丢失；不影响业务表 | 随 warehouse 一起存在 | 纳入数据备份；恢复后重跑 readiness / quality，不信任旧信号 |
 | 配置与密钥 | `conf/platform.properties`、`application.yml` 覆盖、环境变量、S3/HMS/Trino 凭据、审计密钥 | 恢复出来的系统连不上存储 / 解不开审计原文 | 部分在 Git；部分在本地未入库 | GitOps / Vault 版本化；备份只存引用，不存明文 |
 | 日志与审计 | `logs/batch/*.log`、`logs/audit.log`、`lake_audit.query_text` | 排障证据、合规审计丢失 | `JdbcLogStore` 存尾部 2000 行；审计另有本机文件 + 内存缓冲 | 日志集中采集；审计事件依赖 G04.8，G03 只备份可备份的部分 |
 

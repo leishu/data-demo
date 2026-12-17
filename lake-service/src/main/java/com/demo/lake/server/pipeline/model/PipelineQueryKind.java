@@ -11,6 +11,6 @@ public enum PipelineQueryKind {
     ADS,
     RUN,
     DQ,
-    /** ops.layer_progress：缺这一层只影响「完成时间」的口径（退回最近写入），不影响四层状态 */
+    /** ops.layer_writes：缺这一层只影响「完成时间/写入记录」的口径（退回推断），不影响四层状态 */
     PROGRESS
 }

@@ -226,7 +226,7 @@ class JobDispatcherTest {
             BatchJobServiceTest.InMemoryRunStateStore store,
             RunningRunRegistry liveRuns,
             Map<String, JobExecutor> executors) {
-        JobCompletionService completion = new JobCompletionService(store, liveRuns, null, null, null) {
+        JobCompletionService completion = new JobCompletionService(store, liveRuns, null, null, null, null) {
             @Override
             public void completed(
                     BatchRun run,
@@ -254,7 +254,7 @@ class JobDispatcherTest {
             RunningRunRegistry liveRuns,
             Map<String, JobExecutor> executors,
             AuditService audit) {
-        JobCompletionService completion = new JobCompletionService(store, liveRuns, null, null, null) {
+        JobCompletionService completion = new JobCompletionService(store, liveRuns, null, null, null, null) {
             @Override
             public void completed(
                     BatchRun run,

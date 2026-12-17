@@ -44,6 +44,7 @@ public class InitJob implements LakeJob {
         prepareBatchRuns(spark, platformConfig);
         prepareDqResults(spark, platformConfig);
         prepareReadiness(spark, platformConfig);
+        prepareLayerWrites(spark, platformConfig);
         // 分区演进同理：老表的分区 spec 不会因为 DDL 改了而跟着变
         prepareSilverPartition(spark, platformConfig);
         prepareBronzePartition(spark, platformConfig);
@@ -126,6 +127,30 @@ public class InitJob implements LakeJob {
             }
         }
         applyColumns(spark, platformConfig, Migrations::addReadinessScanColumns, "ops.data_readiness", missing);
+    }
+
+    /**
+     * V13：老仓库把 {@code ops.layer_progress} 的首次完成记录搬进新的 append-only 账本
+     * {@code ops.layer_writes}。只在账本为空且老表有行时执行一次；新写入器不再写老表。
+     */
+    private void prepareLayerWrites(
+            SparkSession spark,
+            PlatformConfig platformConfig) {
+        TableRef writes = TableRef.of(platformConfig.catalogName(), LakeTables.OPS_SCHEMA, LakeTables.LAYER_WRITES);
+        TableRef legacy = TableRef.of(platformConfig.catalogName(), LakeTables.OPS_SCHEMA, LakeTables.LAYER_PROGRESS);
+        if (!spark.catalog().tableExists(writes.fqn()) || !spark.catalog().tableExists(legacy.fqn())) {
+            return;
+        }
+        if (spark.table(writes.fqn()).count() > 0) {
+            return;
+        }
+        long legacyRows = spark.table(legacy.fqn()).count();
+        if (legacyRows == 0) {
+            return;
+        }
+        System.out.println("[init] 从 ops.layer_progress 迁移 " + legacyRows
+                + " 条首次完成记录到 ops.layer_writes（V13）");
+        spark.sql(Migrations.migrateLayerProgressToWrites(platformConfig));
     }
 
     /**

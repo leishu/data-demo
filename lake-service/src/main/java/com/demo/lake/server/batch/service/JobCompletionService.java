@@ -6,6 +6,7 @@ import com.demo.lake.server.batch.model.BatchRun;
 import com.demo.lake.server.batch.store.RunStateStore;
 import com.demo.lake.server.observability.service.AuditService;
 import com.demo.lake.server.observability.service.LakeMetrics;
+import com.demo.lake.server.pipeline.service.PipelineCalendarService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
@@ -21,6 +22,7 @@ public class JobCompletionService implements JobOutcomeListener {
     private final BatchHistoryService history;
     private final AuditService auditService;
     private final LakeMetrics metrics;
+    private final PipelineCalendarService pipelineCalendarService;
 
     @Override
     public void completed(
@@ -39,6 +41,9 @@ public class JobCompletionService implements JobOutcomeListener {
             log.error("运行态终态写入失败 {}", run.id(), e);
         }
         history.invalidate();
+        if (pipelineCalendarService != null) {
+            pipelineCalendarService.invalidate();
+        }
         metrics.batchCompleted(status, elapsedMs);
         auditService.record("batch.completed", "batch-service", java.util.Map.of(
                 "run_id", run.id(), "job", run.job(), "status", status.name(),

@@ -123,7 +123,7 @@ bronze/silver 分区是 `days(event_time)`，落地区是 `dt=YYYY-MM-DD`。同�
 | **业务日 `dt`** | `CAST(event_time AS DATE)`；silver 有 `dt` 列，gold 按 `dt` 分区 | 时间轴默认横轴；DWD/ADS 的格子 |
 | **投递日 `source_dt`** | 落地区 `dt=` 目录名，入湖时解析进 bronze | ODS 的数量与批次 |
 | **到达时间 `arrived_ms`** | 落地区的文件时间：有 `_SUCCESS` 取它的 mtime，否则取该目录内最新 parquet 的 mtime | 「到达日期」轴的归集键；端到端延迟的起点 |
-| **首次完成 `first_done_ms`** | `ops.layer_progress` 里该业务日该层的首条记账，由 transform 写完一层后**只插不改**地落 | 「到达 → 完成」的终点；端到端延迟用它（§4.7） |
+| **首次完成 `first_done_ms`** | `ops.layer_writes` 里该业务日该层最早一条 `first_done=true` 的写入事件，由 transform 写完一层后按 `(logical_date, layer, run_id)` 追加 | 「到达 → 完成」的终点；端到端延迟用它（§4.7） |
 | **分区最近写入 `updated_at`** | `max(silver.updated_at)` / `max(gold.updated_at)` | **只能回答「最后一次有人写它是几点」**；没有首次完成记账时退回它，并在页面上标注 |
 
 **两种量，绝不能混用：**
@@ -366,52 +366,65 @@ gold 由 `status <> 'CANCELLED'` 排除，差额落在恒等式 1 里，不进 `
 以前那张「服务端 `DISPLAY_ZONE` 与前端 `DISPLAY_TZ_OFFSET_MS` 必须成对改」的约定已经取消——
 两处各写一个数字就是柱子错位那类最难查的 bug。口径见 [TIME_SEMANTICS.md](TIME_SEMANTICS.md) 规则 6。
 
-### 4.7 首次完成记账：`ops.layer_progress`
+### 4.7 写入账本：`ops.layer_writes`（首次完成 + 每次实际写入）
 
-`max(updated_at) where dt = D` 回答不了「这天几点跑完」。日常转换按窗口重写分区，同一次运行的
-`CURRENT_TIMESTAMP()` 在一次查询内是常量，窗口内每天的 `updated_at` 都等于本次运行时刻，而且每天被刷新。
-结果是「完成时间」整列相同、耗时算成「越早的业务日越晚才跑完」——这条是 §7.2 里那段长注释的由来。
+`max(updated_at) where dt = D` 回答不了「这天几点跑完」，也答不出「是谁写的」。日常转换按窗口重写分区，
+同一次运行的 `CURRENT_TIMESTAMP()` 在一次查询内是常量，窗口内每天的 `updated_at` 都等于本次运行时刻，
+而且每天被刷新。结果是「完成时间」整列相同、耗时算成「越早的业务日越晚才跑完」；重写/回填那一次运行
+在表里也留不下痕迹——这正是 2026-12-16 抽屉里 DWD/ADS 写入记录连任务都关联不到的病根。
 
-要回答它只能另立一张按 `(dt, layer)` 的账，`updated_at` 反推不出来。表很小：
+要回答它只能另立一张按 `(logical_date, layer, run_id)` 的账，`updated_at` 反推不出来。表很小（append-only）：
 
 | 列 | 含义 |
 |---|---|
 | `logical_date` | 业务日 `dt`，与 `silver.dt` / `gold.dt` 同口径 |
 | `layer` | `DWD`（silver）/ `ADS`（gold） |
-| `first_done_ms` | 该业务日在该层首次写完成的时刻（epoch 毫秒，绝对时刻） |
-| `first_run_id` | 首次写完成它的 `run_id`，与 `ops.batch_runs` 对齐 |
-| `recorded_ms` | 记这一刻账的时间；与 `first_done_ms` 不同（老日期是启用后才补上的） |
+| `run_id` | 写这一层的 transform 运行 ID，与 `ops.batch_runs.run_id` 对齐 |
+| `written_ms` | 该运行写完这一层这个业务日的时刻（epoch 毫秒，绝对时刻） |
+| `first_done` | 是否该业务日该层首次完成（写入前该日尚无数据）；重写/回填为 `false` |
+| `recorded_ms` | 记这条账的落库时刻（旁路延迟时可能晚于 `written_ms`） |
 
-写侧纪律（`LayerProgressWriter`）：
+写侧纪律（`LayerWriteRecordWriter`）：
 
-0. **只记本轮之前本层没有行的日期**：本轮写入前先快照目标层窗口内已有的 `dt`；已经存在的日子
-   不是首次完成（典型：记账启用前就已处理完的老日子，今天因迟到数据被重写），跳过记账。
-   否则会把「重写」伪造成「12-15 首次完成」，端到端延迟跟着算成一个假的小值。
+0. **日常窗口与 SQL 过滤逐日对齐**：日常 transform 的 SQL 与记账窗口都是最近 `days` 个 UTC 自然日
+   `[today-(days-1), today]`，并且 SQL 有上界 `< tomorrow`——不再把夹具里的未来事件时间提前写进明天/后天的分区。
 1. **只记本轮真写过的日期**：写完一层后回查 `max(updated_at) per dt`，只把
    `updated_at >= 本轮写操作开始时刻` 的日子当候选。窗口里没被本轮写到的分区还挂着上一轮的时刻，
    拿它记账等于把「上次跑完」当成「这次跑完」。
-2. **只插不改**：`MERGE ... WHEN NOT MATCHED`，已有记账的日子原样保留。补跑、重跑、回填都改不掉首条。
-3. **旁路**：表不存在（老仓库没跑过 `init`）、catalog 挂了、权限不对都只打一行提示，不改作业退出码。
+2. **首次完成单独标记**：写入前快照本层窗口内已有的 `dt`；已存在的日子本轮是重写，照常记事件
+   （带 `run_id`，页面能点回这次运行）但 `first_done=false`；不存在的日子记 `first_done=true`。
+   重写/回填都不会被伪造成「首次完成」。
+3. **只插不改**：`MERGE ... WHEN NOT MATCHED`，键为 `(logical_date, layer, run_id)`；重复记账不会追加
+   同一运行的第二行，也不会改写首条记录。
+4. **旁路**：表不存在（老仓库没跑过 `init`）、catalog 挂了、权限不对都只打一行提示，不改作业退出码。
 
-`--logical-date` 的回填不记账：它写的是历史日，现在记下来只会得到「今天」，那正是
-「最近写入」冒充「首次完成」的老问题。回填日因此停在「最近写入」/「最早留存写入」口径，页面如实标注。
+`--logical-date` 的回填也记账：它确实是一次写入，会带 `run_id`；目标日若在写入前已有数据则
+`first_done=false`，不会把历史重算伪造成「今天首次完成」。
 
-读侧（`PipelineCalendarService`）：`completion.doneMs` 优先取记账（ADS 有就 ADS，否则 DWD），
-没有记账的日子退回 `max(updated_at)`，并用 `completion.basis` 显式区分：
+老表 `ops.layer_progress`（每业务日每层只有一条首次完成）已由 `InitJob` 的 V13 迁移进
+`ops.layer_writes` 作为 `first_done=true` 的事件；新写入器不再写老表，但老表保留（不删除），
+迁移只在账本为空时执行一次。
+
+读侧（`PipelineCalendarService`）：`completion.doneMs` 优先取账本里该日该层最早一条 `first_done=true`
+的事件（ADS 有就 ADS，否则 DWD），没有这类事件的日子退回 `max(updated_at)`，并用 `completion.basis`
+显式区分：
 
 | `basis` | 页面写 | 能承诺什么 |
 |---|---|---|
 | `FIRST_DONE` | 完成时间 | 这天几点跑完、端到端用了多久（真实延迟） |
-| `EARLIEST_WRITE` | 最早留存写入 | 仅 DWD（silver）：无记账时由 `min(updated_at)` 推断的最早写入（`min == max` 也取它，可能只写过一次）；弱于记账，页面标「推断」；ADS 是覆盖写，推断不出 |
+| `EARLIEST_WRITE` | 最早留存写入 | 无 `first_done` 事件时由 `min(updated_at)`（仅 DWD，silver MERGE 保留旧行）与账本最早事件推断；弱于首次完成，页面标「推断」 |
 | `LAST_WRITE` | 最近写入 | 最后一次有人写它是几点（含后来重算的时间） |
 | `null` | — | 这一天什么都读不到，不编时刻 |
 
-**这张表的价值是「从启用之日起准确」，不是「补齐历史」。** 已存在的窗口业务日不会在迟到重写时被
-补记成「今天完成」——它们停在 `EARLIEST_WRITE`（DWD 有旧行可推断时）或 `LAST_WRITE` 分支，页面灰字标注。此后窗口每滚一天，
-新进来的一天就记到它自己的首次完成时刻；连续滚满 `days` 天之后，窗口内的记录全部等于真实首次完成，
-而更早的日子（记账前就已跑完、之后不再进窗口）永远没有记录，只能走 `LAST_WRITE` 分支。
+抽屉「写入记录」优先列账本里的每次真实写入：`FIRST_DONE`（首次完成）或 `REWRITE`（重写/回填），
+都带 `run_id` 可点回任务；账本未覆盖的留存时刻再补 `EARLIEST_WRITE` / `LAST_WRITE` 推断行
+（`runId=null`），并按时刻去重，保证与格上的「写入 ×N 次」和首末时刻对得上。
 
-硬凑比留空更糟：给 12-01 补一条「今天完成」，会让那一行的耗时显示成十几天——比没有这个数更容易误导。
+**这张表的价值是「从启用之日起完整」，不是「补齐历史」。** 账本启用前处理完的历史日没有写入事件，
+不会在迟到重写时被补记成「今天首次完成」——它们停在 `EARLIEST_WRITE`（DWD 有旧行可推断时）或
+`LAST_WRITE` 分支，页面灰字标注；若历史日后来被某次运行重写，那次重写会以 `REWRITE` 事件带 `run_id`
+出现在写入记录里，但不冒充首次完成。硬凑比留空更糟：给 12-01 补一条「今天完成」，会让那一行的耗时
+显示成十几天——比没有这个数更容易误导。
 
 ## 5. 上游落地分布的物化：`readiness-scan` 作业
 
@@ -893,7 +906,7 @@ V9b 回填了历史 `source_dt`、手工补过数——任何一条发生在汇�
   | 6 | ADS 按 `dt` 聚合 | gold 裁剪 |
   | 7 | RUNS（按 `logical_date` 收窄） | 小表 |
   | 8 | DQ（按 `logical_date` 收窄） | 小表 |
-  | 9 | 首次完成记账 `ops.layer_progress`（按 `logical_date` 收窄，§4.7） | 小表（业务日 × 2 行） |
+  | 9 | 写入账本 `ops.layer_writes`（按 `logical_date` 收窄，§4.7） | 小表（业务日 × 层 × 运行次数） |
 
   三条大范围扫描（3、4、5）是 92 天窗口下唯三会随数据量线性增长的地方。P2 用第二个分区字段消掉
   其中两条：#3 的 `GROUP BY source_dt` 与 #5 的 `GROUP BY dt` 现在能按分区裁剪（§5.7）。
@@ -1049,7 +1062,7 @@ FROM %s WHERE logical_date BETWEEN ? AND ? ORDER BY checked_ms;
 | 到达量 | `LANDING.bytes` / `files` | **不是行数**。行数只有入湖后才有，那是 `ingestRows`，重投会翻倍 |
 | ~~分区数~~ → **文件/批次** | `files` + `landing.rounds`（到达批次）+ `ods.batches`（入湖批次） | 单源单分区下"分区数"恒为 1，没有信息量；批次数才有。**两个批次必须分开写**：到达批次是落地库存按 `arrived_ms` 去重的批数（同一批被扫多次算 1 批，>1 = 重投过），入湖批次是 bronze 里该 `source_dt` 的 ingest run 数。两者不等是常态：到了还没处理（到达 1 · 入湖 0）、重投了但只 ingest 过第一批（到达 2 · 入湖 1）；只写一个「批次」会让人把入湖账误读成到达次数。`files` 与 `rounds` 来自库存扫描，`batches` 来自入湖账，对账查询失败不影响它们（§4.2）。`0 / 1` 是合法组合——落地目录没到过（0 文件），但 bronze 里有这一天历史回填的那一批 |
 | 状态 | `cells` 归约 | 取"最靠后的非 OK 层"，并显示该层名（如 `ADS 有残差`） |
-| **完成时间** | `ops.layer_progress` 的首条记账（§4.7）；没有记账退回 `gold.max(updated_at)` / `silver.max(updated_at)` | 两种来源必须由 `completion.basis` 区分：前者的列头写「完成时间」，后者灰字标注「最近写入」 |
+| **完成时间** | `ops.layer_writes` 里该日该层最早一条 `first_done=true` 写入事件（§4.7）；没有这类事件退回 `gold.max(updated_at)` / `silver.max(updated_at)` | 两种来源必须由 `completion.basis` 区分：前者的列头写「完成时间」，后者灰字标注「最近写入」 |
 | 耗时 | `完成时间 − 到达时间` | 有记账时是真实端到端延迟；退回最近写入时含后来重算的时间，**不是这一次作业的耗时**（作业耗时在抽屉里按 run 给） |
 | 操作 | — | 查看详情 / 复制回填命令 / 跳日志；**不在此处触发作业** |
 
@@ -1062,7 +1075,7 @@ FROM %s WHERE logical_date BETWEEN ? AND ? ORDER BY checked_ms;
 `mergeBronzeIntoSilver(config, days)`）；不限窗口的 `rebuildGold(config)` 只给一次性重建与测试夹具用。
 
 即使窗口一致，最近 `days` 天仍会共用同一次运行的时刻——这是"一次运行覆盖多天"的固有结果。
-所以「首次跑完的时刻」只能由作业在写完那一层时自己记下来（`ops.layer_progress`，§4.7），
+所以「首次跑完的时刻」只能由作业在写完那一层时自己记下来（`ops.layer_writes`，§4.7），
 `updated_at` 反推不出来。有了记账之后：
 
 - 有记账的日子 → 列头「完成时间」，值来自 `completion.doneMs`，`basis = FIRST_DONE`；
@@ -1099,8 +1112,8 @@ FROM %s WHERE logical_date BETWEEN ? AND ? ORDER BY checked_ms;
   会留下一类 `updated_at`（没被碰过的旧行保留当时的时刻）；完全没改动任何行的 run 不留痕，
   所以它是「留存写入次数」的下限。
 - **ADS 的 N** 是能观测到的写入时刻数：gold 是 INSERT OVERWRITE 全量刷新，表里只剩最后一次写入时刻，
-  但可对照 `ops.layer_progress` 的首次完成记账——两者时刻不同为 2（如 12-14 首次完成 13:28、最近覆盖写
-  12-15 11:30），相同或没有记账为 1。中间次数已被覆盖抹掉，所以同样只是下限。
+  可对照 `ops.layer_writes` 的写入事件与 `updated_at`/首次完成时刻取并集去重（如 12-14 首次完成 13:28、
+  账本里 12-15 11:30 的重写事件，就是 2 次）。账本启用前的中间次数已被覆盖抹掉，所以同样只是下限。
 - 口径不占第一行，放 tooltip 与图例：DWD/ADS 的 `lastWriteBasis`（`FIRST_DONE` / `EARLIEST_WRITE` /
   `LAST_WRITE`）说明「首」是从哪来的——有记账用首次完成；DWD 无记账时 `min(updated_at)` 作最早写入
   （标 `EARLIEST_WRITE`，弱于记账）；ADS 无记账时只能给 `LAST_WRITE`。
@@ -1119,7 +1132,7 @@ FROM %s WHERE logical_date BETWEEN ? AND ? ORDER BY checked_ms;
 |---|---|---|---|
 | 到达批次 | 落地区里同一个文件 mtime 的一批文件 | `ops.data_readiness` 该日 INVENTORY 行按 `arrived_ms` 聚合 | **不能。** 两次扫描之间的重投会被新 mtime 覆盖，只能给「至少几批」 |
 | 入湖记录 | 一次 ingest（一个 `run_id`） | `bronze_orders` 按 `source_dt` 分组 | 能。bronze 是 INSERT 追加，重投不覆盖 |
-| 写入记录 | 一次写入痕迹 | `layer_progress` + `min/max(updated_at)` | **不能。** DWD 能推断最早留存写入（MERGE 保留旧行），ADS 覆盖写只剩最近一次 |
+| 写入记录 | 一次实际写入（账本事件带 `run_id`；推断行注明依据） | `ops.layer_writes` + `min/max(updated_at)` | **账本启用之日起能**（每写完一层记本轮实际写过的每个业务日）；之前的只剩推断：DWD 最早留存写入（MERGE 保留旧行），ADS 覆盖写只剩最近一次 |
 
 第一张子表按 `arrived_ms` 聚合，不按扫描行铺开：`ops.data_readiness` 是一行一次扫描，同一批文件被扫
 5 次就有 5 行，直接铺出来只会让人数错批数。聚合后一行一批，列里的到达时刻就是落地区文件的真实时间
@@ -1135,8 +1148,8 @@ FROM %s WHERE logical_date BETWEEN ? AND ? ORDER BY checked_ms;
 没被迟到数据碰过的旧行保留第一次写入时的 `updated_at`，所以 `min(updated_at) < max(updated_at)` 时
 能把「最早留存写入」推断出来（例如 12-14 有 1813 行留在 10:38、195 行在 11:15 被更新，就能看出改过两次）；
 ADS（gold）用 INSERT OVERWRITE 全量覆盖，所有行只剩最近一次写入时刻，第一次只能靠记账。
-但任一层都列不出中间每一次处理——按同一时刻批量更新的多次运行会合并且不会留下痕迹，要完整记录得在
-transform 里按 `(dt, layer, run_id)` 追加日志，那是另一张表的事（§4.7 的扩展方向），本轮不做。
+`ops.layer_writes` 启用后，transform 每写完一层就按 `(dt, layer, run_id)` 追加本轮实际写过的业务日，写入记录因此能点回真实运行；
+账本启用之前的历史日没有事件，只能保留上面的推断口径并明确标注，不补造 `run_id`。
 
 ### 7.3 配色（dark 主题）
 
@@ -1501,14 +1514,14 @@ P1 第一条依赖本设计的口径：水位线本身就是"上游最新一天"
 | 10 | 月历数据 | **纯重排 `days[]`**，`calendar.weeks` 不引入任何新查询 | 给月历单独做聚合查询：两套口径，第一次遇到"月历有数、矩阵没数"就要开始查谁对（§7.5 用"整月仍是 9 条查询"钉住） |
 | 11 | 降低 92 天窗口成本 | **分区演进**（bronze `source_dt` / silver `dt`），老文件靠 `maintain` 逐步收敛 | 建日汇总表：与 retention/`V9b`/手工回填三处都要同步，且它是第二份事实；`dt`/`source_dt` 与 `days(event_time)` 1:1，分区数不涨 |
 | 12 | 页面时间口径 | **时刻按北京时间渲染**（`DISPLAY_ZONE`），数据契约（分区 / 业务日 / 期限）仍 UTC；缺省窗口与 `kpi.today`/`arrivalDays` 的日界跟展示时区，`future` 跟 UTC（§4.6） | 全页 UTC：运维每次心算八小时，且跨时区的两个人看同一个链接会对不上截图。全页北京日、连 `future` 也按北京今天：北京 08:00 前把"还没开始"染成「未扫描」，每天凌晨伪造一次缺口告警 |
-| 13 | 「完成时间」从哪来 | **另立 `ops.layer_progress`，transform 写完一层只插不改地记首条**（§4.7）；没有记账的日子退回 `max(updated_at)` 并标 `LAST_WRITE` | 继续用 `max(updated_at)` 当完成时间：日常转换按窗口重写分区，整列同值、耗时随业务日越早越夸张（§7.2）。给 `updated_at` 加「只在首次写时更新」的语义：得改每次 MERGE 的赋值表达式，且回填/重算会把它写乱，等于把两种语义塞进一列 |
+| 13 | 「完成时间」从哪来 | **另立 `ops.layer_writes`（append-only，按 `(logical_date, layer, run_id)` 记每次实际写入，`first_done` 标首次完成；老表 `layer_progress` 由 V13 迁入）**（§4.7）；没有首次完成事件的日子退回 `min/max(updated_at)` 并标推断 | 继续用 `max(updated_at)` 当完成时间：日常转换按窗口重写分区，整列同值、耗时随业务日越早越夸张（§7.2）。给 `updated_at` 加「只在首次写时更新」的语义：得改每次 MERGE 的赋值表达式，且回填/重算会把它写乱，等于把两种语义塞进一列 |
 | 14 | 单层读失败的结果 | **不写缓存**，失败层照 unknown 返回；取消单独记 `QUERY_CANCELLED`，前端 10 秒后补查（§6.4） | 照旧缓存：TTL 分钟级，一次瞬时失败被钉住整整一个 TTL，表现为「批次整列横线、抽屉却正常、怎么刷都不恢复」。把失败当 0：那是伪造事实 |
 | 15 | ODS 格的取数前提 | **入湖账与对账分开判**：入湖账读不到才整格 unknown；只有对账读不到时照给 `ingestRows`/`batches`，业务日口径置 null、状态降 `UNKNOWN`（§4.2） | 两条查询都成功才给数：一次对账失败就让「文件/批次」列整列变横线，而这两组数本来就来自两条查询 |
 | 16 | 历史日的首次完成 | **不补**：启用记账前处理完的日子走 `EARLIEST_WRITE`（仅 DWD 有旧行可推断）或 `LAST_WRITE`（灰字标注） | 回填一轮：回填写下的只是「今天」，会让 12-01 那行显示「首次完成 12-14」，比留空更假；而且这些天的首条记录早被全表重算覆盖，Iceberg 快照也已过期，反推不出来 |
 | 17 | 没有对账口径时的显示 | **`DayView.reconcile` 给 `null`**：查询失败或该日无事件归属时页面说「没有对账数据」，结论句同步分叉；缺层时两个恒等式显示 `—`（§4.4） | 给全 0 对象：`0` 残差读起来像「已经对平」；且抽屉说「没有对账数据」而结论说「对账无残差」，同一天两句话自相矛盾 |
 | 18 | 抽屉时间列怎么写 | **每格三行「次数 · 首末 · 相对到达」，口径（`cells[].lastWriteBasis`）放 tooltip 与图例，不占第一行**（§7.2） | 只写裸时刻：四层混着到达 / 入湖 / 落库，横向读必然得出「DWD 早于到达」的倒挂结论，读者只能怀疑程序算错了；第一行写「首次完成 / 最早留存写入 / 最近写入」这类口径词：同列 LANDING/ODS 第一行都是次数，DWD/ADS 变成口径名就没法横向读了 |
 | 19 | 时间列怎么表达「投了多次、处理多次」 | **每格三行：次数 · 首末 · 相对到达**（§7.2）。LANDING 按 `arrived_ms` 去重计数、ODS 按 `run_id` 计数；DWD 用 silver 的 `count(DISTINCT updated_at)`（留存写入次数，下限）；ADS 用首次完成与最近覆盖写两个时刻是否不同数出 1/2 次（下限） | 只写一个时刻（无论取首次还是最近）：12-04 的 bronze 入了 4 批、最早与最晚差三天多，一列一个时刻会把它读成「只来过一次」。给 ADS 把所有写入精确数次：覆盖写只留最后一次痕迹，中间次数不可知，只能按可见时刻给下限 |
-| 20 | 明细子表给到什么粒度 | **到达批次按 `arrived_ms` 聚成「一批一行」（时刻是文件 mtime，扫描次数只占一列）、入湖记录给全部 run；写入记录给最早留存写入 / 首次完成 / 最近写入（按格上时刻去重，至多三条），并写明为什么**（§7.2） | 铺扫描行：同一批文件被扫 5 次就有 5 行，读者会把它数成 5 批到达；`run_id` 是扫描批次，摆在「到达」表里只会引导人去追一个和投递无关的作业。用 `ops.batch_runs` 的 transform 运行凑「处理次数」同样错：`command` 不带窗口，一次运行覆盖多天。给 DWD/ADS 造 N 条假事件比只有两条更误导 |
+| 20 | 明细子表给到什么粒度 | **到达批次按 `arrived_ms` 聚成「一批一行」（时刻是文件 mtime，扫描次数只占一列）、入湖记录给全部 run；写入记录优先列 `ops.layer_writes` 里每次真实写入（带 `run_id`：首次完成 / 重写），账本未覆盖的留存时刻再补最早留存写入 / 最近写入推断行（`runId=null`），并写明为什么**（§7.2） | 铺扫描行：同一批文件被扫 5 次就有 5 行，读者会把它数成 5 批到达；`run_id` 是扫描批次，摆在「到达」表里只会引导人去追一个和投递无关的作业。用 `ops.batch_runs` 的 transform 运行凑「处理次数」同样错：`command` 不带窗口，一次运行覆盖多天。给 DWD/ADS 造 N 条假事件比只有两条更误导 |
 
 决定 11 的边界要记清：演进**只影响此后写入的文件**，历史文件的旧 spec 不会被读侧惩罚（Iceberg 按
 manifest 的 spec 解析），但也不会因为 `ADD PARTITION FIELD` 就变快——真正收敛要等 `rewrite_data_files`。

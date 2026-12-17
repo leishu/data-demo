@@ -54,6 +54,10 @@ class SqlResourcesTest {
         vars.put("gold_table", TableRef.of(platformConfig, LakeTables.GOLD_DAILY_REVENUE).fqn());
         vars.put("batch_runs_table",
                 TableRef.of(platformConfig.catalogName(), LakeTables.OPS_SCHEMA, LakeTables.BATCH_RUNS).fqn());
+        vars.put("layer_progress_table",
+                TableRef.of(platformConfig.catalogName(), LakeTables.OPS_SCHEMA, LakeTables.LAYER_PROGRESS).fqn());
+        vars.put("layer_writes_table",
+                TableRef.of(platformConfig.catalogName(), LakeTables.OPS_SCHEMA, LakeTables.LAYER_WRITES).fqn());
         return vars;
     }
 
@@ -96,7 +100,7 @@ class SqlResourcesTest {
     void ddlRenderingKeepsTableNamesAndPropertyDifferences() {
         PlatformConfig platformConfig = platformConfig();
         List<String> ddl = LakeTables.all(platformConfig);
-        assertEquals(11, ddl.size()); // 2 建库 + 9 建表（业务 3 + ops 6）
+        assertEquals(12, ddl.size()); // 2 建库 + 10 建表（业务 3 + ops 7）
         for (String stmt : ddl) {
             assertFalse(SqlTemplate.hasUnresolved(stmt), "DDL 残留占位符: " + stmt);
         }
@@ -112,6 +116,7 @@ class SqlResourcesTest {
         assertTrue(ddl.get(8).contains(LakeTables.OPS_SCHEMA + "." + LakeTables.RETENTION_AUDIT));
         assertTrue(ddl.get(9).contains(LakeTables.OPS_SCHEMA + "." + LakeTables.DATA_READINESS));
         assertTrue(ddl.get(10).contains(LakeTables.OPS_SCHEMA + "." + LakeTables.LAYER_PROGRESS));
+        assertTrue(ddl.get(11).contains(LakeTables.OPS_SCHEMA + "." + LakeTables.LAYER_WRITES));
 
         // bronze/silver 有行级写入属性，gold/ops 没有
         assertTrue(ddl.get(2).contains("'write.merge.mode'"));
@@ -124,7 +129,8 @@ class SqlResourcesTest {
     void transformRenderingSubstitutesDaysAndTableNames() {
         PlatformConfig platformConfig = platformConfig();
         String merge = TransformSql.mergeBronzeIntoSilver(platformConfig, 7);
-        assertTrue(merge.contains("INTERVAL 7 DAYS"));
+        assertTrue(merge.contains("INTERVAL 6 DAYS"));
+        assertTrue(merge.contains("CURRENT_DATE() + INTERVAL 1 DAY"));
         assertTrue(merge.contains(TableRef.of(platformConfig, LakeTables.SILVER_ORDERS).fqn()));
         assertFalse(SqlTemplate.hasUnresolved(merge));
         // 回归：target 会被加列，MERGE 必须显式列，不能用依赖完整 schema 的 *
@@ -162,8 +168,7 @@ class SqlResourcesTest {
     }
 
     /**
-     * 首次完成记账表同理：DDL 少一列，MERGE 的显式列清单就会以 arity mismatch 失败，
-     * 而且失败只在记账侧（旁路，吞掉异常）——页面会安静地退回「最近写入」，很难追。
+     * 首次完成记账老表（只读迁移源）：DDL 少一列，V13 搬运就会以 arity mismatch 失败。
      */
     @Test
     void layerProgressDdlContainsColumnsWrittenByLayerProgressWriter() {
@@ -173,8 +178,37 @@ class SqlResourcesTest {
                 "logical_date", "layer", "first_done_ms", "first_run_id", "recorded_ms");
         for (String column : required) {
             assertTrue(rendered.contains(column),
-                    "ops.layer_progress 基表 DDL 缺少 LayerProgressWriter 会写的列: " + column);
+                    "ops.layer_progress 基表 DDL 缺少老写入器会写的列: " + column);
         }
+    }
+
+    /**
+     * 写入账本同理：DDL 少一列，MERGE 的显式列清单就会以 arity mismatch 失败，
+     * 而且失败只在记账侧（旁路，吞掉异常）——页面会安静地退回「最近写入」，很难追。
+     */
+    @Test
+    void layerWritesDdlContainsColumnsWrittenByLayerWriteRecordWriter() {
+        String rendered = SqlTemplate.renderResource(
+                SqlResources.DDL_LAYER_WRITES, allVars(platformConfig()));
+        List<String> required = List.of(
+                "logical_date", "layer", "run_id", "written_ms", "first_done", "recorded_ms");
+        for (String column : required) {
+            assertTrue(rendered.contains(column),
+                    "ops.layer_writes 基表 DDL 缺少 LayerWriteRecordWriter 会写的列: " + column);
+        }
+    }
+
+    @Test
+    void layerProgressMigrationRendersBothTableNames() {
+        PlatformConfig platformConfig = platformConfig();
+        String migration = Migrations.migrateLayerProgressToWrites(platformConfig);
+        assertTrue(migration.contains("INSERT INTO "
+                + TableRef.of(platformConfig.catalogName(), LakeTables.OPS_SCHEMA, LakeTables.LAYER_WRITES).fqn()));
+        assertTrue(migration.contains("FROM "
+                + TableRef.of(platformConfig.catalogName(), LakeTables.OPS_SCHEMA, LakeTables.LAYER_PROGRESS).fqn()));
+        assertTrue(migration.contains("first_run_id"), migration);
+        assertTrue(migration.contains("first_done_ms"), migration);
+        assertFalse(SqlTemplate.hasUnresolved(migration), migration);
     }
 
     @Test

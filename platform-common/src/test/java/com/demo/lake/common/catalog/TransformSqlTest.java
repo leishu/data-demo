@@ -27,11 +27,14 @@ class TransformSqlTest {
     @Test
     void dailyRenderingKeepsLegacySql() {
         String sql = TransformSql.mergeBronzeIntoSilver(config(), 7);
-        assertTrue(sql.contains("WHERE event_time >= CURRENT_DATE() - INTERVAL 7 DAYS"), sql);
+        // 最近 7 个 UTC 自然日（含今天）：[today-6, today]，与 TransformJob 的记账窗口逐日对齐
+        assertTrue(sql.contains("WHERE event_time >= CURRENT_DATE() - INTERVAL 6 DAYS "
+                + "AND event_time < CURRENT_DATE() + INTERVAL 1 DAY"), sql);
         assertTrue(sql.contains("WHEN MATCHED AND s.event_time > t.event_time"), sql);
         assertFalse(sql.contains("t.dt ="), "日常渲染不能带回填的 target 守卫");
         assertFalse(sql.contains("TIMESTAMP '"), "日常渲染不能带字面量时间戳");
         assertFalse(SqlTemplate.hasUnresolved(sql), sql);
+        assertThrows(IllegalArgumentException.class, () -> TransformSql.mergeBronzeIntoSilver(config(), 0));
     }
 
     @Test
@@ -88,8 +91,8 @@ class TransformSqlTest {
     void goldBackfillUsesStaticPartitionAndDailyKeepsDynamicOverwrite() {
         PlatformConfig config = config();
         String daily = TransformSql.rebuildGold(config, 7);
-        assertTrue(daily.contains("event_time >= CURRENT_DATE() - INTERVAL 7 DAYS "
-                + "AND status <> 'CANCELLED'"), daily);
+        assertTrue(daily.contains("event_time >= CURRENT_DATE() - INTERVAL 6 DAYS "
+                + "AND event_time < CURRENT_DATE() + INTERVAL 1 DAY AND status <> 'CANCELLED'"), daily);
         assertFalse(daily.contains("PARTITION ("), "日常不应该写死分区");
         assertTrue(daily.contains("  dt, merchant_id, category, order_cnt"), daily);
         assertFalse(daily.contains("TIMESTAMP '"), "日常不能带回填谓词");

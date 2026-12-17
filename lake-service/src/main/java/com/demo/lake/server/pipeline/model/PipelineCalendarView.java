@@ -249,7 +249,7 @@ public record PipelineCalendarView(
     }
 
     /**
-     * 这一天的「完成」：优先取首次完成记账（{@code ops.layer_progress}），没有记账时退回最近写入。
+     * 这一天的「完成」：优先取写入账本（{@code ops.layer_writes}）里的首次完成，没有记账时退回最近写入。
      *
      * <p>{@code basis} 必须原样传到页面上：<b>「首次完成」和「最近写入」是两个不同的承诺</b>，
      * 前者能回答「这天几点跑完、端到端用了多久」，后者只能回答「最后一次有人写它是几点」。
@@ -267,7 +267,7 @@ public record PipelineCalendarView(
                     + "null 表示这一天什么都读不到")
             String basis) {
 
-        /** 首次完成记账（`ops.layer_progress` 里这一天的首条记录） */
+        /** 首次完成记账（`ops.layer_writes` 里这一天的首条 first_done=true 记录） */
         public static final String FIRST_DONE = "FIRST_DONE";
         /** DWD 没有记账时，由 silver 留存旧行的 `min(updated_at)` 推断的最早写入（弱于记账，不冒充首次完成） */
         public static final String EARLIEST_WRITE = "EARLIEST_WRITE";

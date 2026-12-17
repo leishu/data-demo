@@ -25,7 +25,10 @@ public final class SqlResources {
     public static final String DDL_LINEAGE_RUNS = "sql/ddl/60_ops_lineage_runs.sql";
     public static final String DDL_RETENTION_AUDIT = "sql/ddl/70_ops_retention_audit.sql";
     public static final String DDL_DATA_READINESS = "sql/ddl/55_ops_data_readiness.sql";
+    /** 老表：只保留首次完成（V13 会搬进 LAYER_WRITES，新写入器不再写它） */
     public static final String DDL_LAYER_PROGRESS = "sql/ddl/80_ops_layer_progress.sql";
+    /** 写入账本：append-only，一行一次 (业务日, 层, 运行) 的实际写入 */
+    public static final String DDL_LAYER_WRITES = "sql/ddl/85_ops_layer_writes.sql";
 
     public static final String VIEW_BRONZE_MASKED = "sql/view/10_bronze_orders_masked.sql";
     public static final String VIEW_BRONZE_RESTRICTED = "sql/view/11_bronze_orders_restricted.sql";
@@ -64,6 +67,8 @@ public final class SqlResources {
     public static final String MIGRATE_SILVER_ADD_DT_PARTITION = "sql/migrate/V11__silver_add_dt_partition.sql";
     public static final String MIGRATE_BRONZE_ADD_SOURCE_DT_PARTITION =
             "sql/migrate/V12__bronze_add_source_dt_partition.sql";
+    public static final String MIGRATE_LAYER_PROGRESS_TO_WRITES =
+            "sql/migrate/V13__ops_layer_progress_to_layer_writes.sql";
     public static final String MIGRATE_COL_LOGICAL_DATE = "sql/migrate/_col_logical_date.sql";
     public static final String MIGRATE_COL_DQ_LOGICAL_DATE = "sql/migrate/_col_logical_date_dq.sql";
     public static final String MIGRATE_COL_READINESS_CHECK_KIND = "sql/migrate/_col_check_kind_readiness.sql";
@@ -85,7 +90,7 @@ public final class SqlResources {
 
     private static final List<String> ALL = Collections.unmodifiableList(Arrays.asList(
             DDL_DATABASES, DDL_BRONZE, DDL_SILVER, DDL_GOLD, DDL_BATCH_RUNS, DDL_DQ_RESULTS,
-            DDL_LINEAGE_RUNS, DDL_RETENTION_AUDIT, DDL_DATA_READINESS, DDL_LAYER_PROGRESS,
+            DDL_LINEAGE_RUNS, DDL_RETENTION_AUDIT, DDL_DATA_READINESS, DDL_LAYER_PROGRESS, DDL_LAYER_WRITES,
             VIEW_BRONZE_MASKED, VIEW_BRONZE_RESTRICTED, VIEW_SILVER_MASKED, VIEW_SILVER_RESTRICTED,
             PROPS_ROW_LEVEL, PROPS_PLAIN,
             INGEST_BRONZE_INSERT, INGEST_BRONZE_SOURCE_DT_ACCOUNTING,
@@ -100,6 +105,7 @@ public final class SqlResources {
             MIGRATE_BRONZE_ADD_SOURCE_DT, MIGRATE_BRONZE_BACKFILL_SOURCE_DT,
             MIGRATE_DATA_READINESS_ADD_SCAN_COLUMNS,
             MIGRATE_SILVER_ADD_DT_PARTITION, MIGRATE_BRONZE_ADD_SOURCE_DT_PARTITION,
+            MIGRATE_LAYER_PROGRESS_TO_WRITES,
             MIGRATE_BATCH_RUNS_ADD_RUN_META, MIGRATE_BATCH_RUNS_ADD_FAILURE_CLASS,
             MIGRATE_BATCH_RUNS_ADD_RUN_SEQ, MIGRATE_DQ_RESULTS_ADD_LOGICAL_DATE,
             MIGRATE_COL_LOGICAL_DATE, MIGRATE_COL_DQ_LOGICAL_DATE,
