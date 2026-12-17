@@ -69,9 +69,6 @@ public class ApiAuthWebFilter implements WebFilter {
     /** 网关实例标识（可选）：写进审计的 gateway 字段，排查是哪台网关转发的 */
     public static final String HEADER_GATEWAY = "X-Gateway-Id";
 
-    /** external 模式下按 IP 限制错误共享密钥时的账号维度占位（不是真实用户） */
-    static final String GATEWAY_ACCOUNT = "gateway";
-
     /** 网关身份头白名单（G04_DESIGN §3.1.2 / §3.2.3）：非空、最长 64、只允许常见用户名安全字符 */
     private static final Pattern IDENTITY_PATTERN = Pattern.compile("[A-Za-z0-9._-]{1,64}");
 
@@ -115,7 +112,8 @@ public class ApiAuthWebFilter implements WebFilter {
         if (isExternal(conf)) {
             var headers = exchange.getRequest().getHeaders();
             String ip = clientAddress.ip();
-            if (authAttemptGuard.isLimited(GATEWAY_ACCOUNT, ip)) {
+            // external 下认证前没有可信账号：只查 IP 桶，不能用固定账号桶否则一个 IP 锁死所有 IP
+            if (authAttemptGuard.isLimited(null, ip)) {
                 return auditThenDeny("auth.denied", "anonymous",
                         Map.of("path", path, "reason", "rate-limited"), auditContext,
                         exchange, ErrorCode.AUTH_RATE_LIMITED, "认证失败次数过多，请稍后再试",
@@ -132,14 +130,13 @@ public class ApiAuthWebFilter implements WebFilter {
             // 密钥没配或不对就一律拒绝：绝不能因为「两边都是 null」而放过去
             if (conf.getSharedSecret() == null || conf.getSharedSecret().isBlank()
                     || !constantEquals(conf.getSharedSecret(), presentedSecret)) {
-                authAttemptGuard.recordFailure(GATEWAY_ACCOUNT, ip);
+                authAttemptGuard.recordFailure(null, ip);
                 log.debug("网关共享密钥校验失败: path={}", path);
                 return auditThenDeny("auth.denied", "anonymous",
                         Map.of("path", path, "reason", "bad-shared-secret"), auditContext,
                         exchange, ErrorCode.AUTH_GATEWAY_CREDENTIALS_INVALID, "网关凭据无效",
                         Map.of("reason", "bad-shared-secret"));
             }
-            authAttemptGuard.clear(GATEWAY_ACCOUNT);
             String candidateUser = firstNonBlank(
                     headers.getFirst(HEADER_FORWARDED_USER), headers.getFirst(HEADER_OAUTH_USER));
             if (candidateUser == null) {
@@ -163,7 +160,8 @@ public class ApiAuthWebFilter implements WebFilter {
             roles = parsed.roles();
             if (!parsed.unknown().isEmpty()) {
                 // 未知角色丢弃 + 告警：不 500，也不把未知名当管理员
-                authAttemptGuard.recordFailure(user, ip);
+                // external 只消费 IP 桶（isLimited(null, ip)），不要写入没有消费方的账号桶
+                authAttemptGuard.recordFailure(null, ip);
                 log.warn("丢弃未知角色: user={} unknown={}", user, parsed.unknown());
                 pendingAudit = recordAsync("auth.denied", user,
                         Map.of("path", path, "reason", "unknown-role",

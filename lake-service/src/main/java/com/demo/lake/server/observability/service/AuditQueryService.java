@@ -104,7 +104,7 @@ public class AuditQueryService {
             page = fallback(effective, cursor, limit, fromMs, toMs);
         }
 
-        recordRead(effective, page, actor, context);
+        recordRead(effective, page, limit, actor, context);
         return page;
     }
 
@@ -214,6 +214,7 @@ public class AuditQueryService {
     private void recordRead(
             AuditQueryRequest request,
             AuditPageView page,
+            int limit,
             String actor,
             AuditContext context) {
         String filterFingerprint = AuditService.fingerprint(String.join("|",
@@ -223,7 +224,7 @@ public class AuditQueryService {
                 String.valueOf(request.cursor())));
         auditService.record("audit.read", actor == null ? "anonymous" : actor,
                 Map.of("filter_fp", filterFingerprint,
-                        "limit", String.valueOf(request.limit() == null ? DEFAULT_LIMIT : request.limit()),
+                        "limit", String.valueOf(limit),
                         "rows", String.valueOf(page.items().size()),
                         "source", page.source()), context);
     }

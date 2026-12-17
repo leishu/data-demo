@@ -34,9 +34,11 @@ import java.util.UUID;
  * <ul>
  *   <li>默认 dry-run：只统计待删/受保全的行数，不改库；</li>
  *   <li>{@code --execute} 必须带 {@code --approval <ticket>}（破坏性操作防门，缺了退出码 4）；</li>
- *   <li>{@code legal_hold = TRUE} 的行永不被删（SQL 里显式过滤，不信调用方）；</li>
+ *   <li>{@code legal_hold = TRUE} 的行永不被删（SQL 里显式过滤，不信调用方）；为保哈希链连续，
+ *       一条链里只要有保全行就整链暂缓清理（不在保全行前后删出永久缺口）；</li>
  *   <li>每批先写 {@code audit.purged} 证据事件（记录被删区间的最后一条 {@code (seq, hash)}、
- *       条数、审批号、保留期），再删——删完才知道删了什么就晚了；</li>
+ *       条数、审批号、保留期），再删——证据写入与删除在同一事务里，删除失败回滚证据；
+ *       证据行自身（{@code audit.purged}）不参与后续保留期清理，否则删前缀的对齐依据会丢；</li>
  *   <li>分批删：{@code DELETE ... WHERE event_id IN (主键子查询)}，H2 单测与 Postgres 写法一致；</li>
  *   <li>不碰锚点、不碰 {@code query_text}、不做「修复链」。</li>
  * </ul>
@@ -58,14 +60,21 @@ public class AuditRetentionJob implements LakeJob {
     private static final String TABLE = "lake_audit.events";
     private static final String COLUMNS = "event_id, chain_id, seq, at_ms, event, actor, roles, client_ip, "
             + "request_id, outcome, sql_fp, fields_json, instance_id, prev_hash, hash, legal_hold";
-    private static final String COUNT_DUE =
-            "SELECT COUNT(*) FROM " + TABLE + " WHERE at_ms < ? AND legal_hold = FALSE";
-    private static final String COUNT_HELD =
-            "SELECT COUNT(*) FROM " + TABLE + " WHERE at_ms < ? AND legal_hold = TRUE";
-    private static final String SELECT_BATCH = "SELECT event_id, chain_id, seq, hash FROM " + TABLE
-            + " WHERE at_ms < ? AND legal_hold = FALSE ORDER BY at_ms, event_id LIMIT ?";
+    private static final String COUNT_DUE = "SELECT COUNT(*) FROM " + TABLE + " e"
+            + " WHERE e.at_ms < ? AND e.legal_hold = FALSE AND e.event <> '" + PURGED_EVENT + "'"
+            + " AND NOT EXISTS (SELECT 1 FROM " + TABLE + " h"
+            + " WHERE h.chain_id = e.chain_id AND h.legal_hold = TRUE)";
+    private static final String COUNT_HELD = "SELECT COUNT(*) FROM " + TABLE + " e"
+            + " WHERE e.at_ms < ? AND e.event <> '" + PURGED_EVENT + "'"
+            + " AND (e.legal_hold = TRUE OR EXISTS (SELECT 1 FROM " + TABLE + " h"
+            + " WHERE h.chain_id = e.chain_id AND h.legal_hold = TRUE))";
+    private static final String SELECT_BATCH = "SELECT e.event_id, e.chain_id, e.seq, e.hash FROM " + TABLE + " e"
+            + " WHERE e.at_ms < ? AND e.legal_hold = FALSE AND e.event <> '" + PURGED_EVENT + "'"
+            + " AND NOT EXISTS (SELECT 1 FROM " + TABLE + " h"
+            + " WHERE h.chain_id = e.chain_id AND h.legal_hold = TRUE)"
+            + " ORDER BY e.at_ms, e.event_id LIMIT ?";
     private static final String DELETE_BATCH = "DELETE FROM " + TABLE
-            + " WHERE event_id IN (%s) AND legal_hold = FALSE";
+            + " WHERE event_id IN (%s) AND legal_hold = FALSE AND event <> '" + PURGED_EVENT + "'";
     private static final String INSERT_EVENT = "INSERT INTO " + TABLE + " (" + COLUMNS + ")"
             + " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)";
 
@@ -102,7 +111,8 @@ public class AuditRetentionJob implements LakeJob {
         try (Connection connection = DriverManager.getConnection(target.url(), target.user(), target.password())) {
             long due = count(connection, COUNT_DUE, cutoffMs);
             long held = count(connection, COUNT_HELD, cutoffMs);
-            System.out.printf("[audit-retention] %s retention=%dd cutoff_ms=%d 待删=%d 行 legal_hold保留=%d 行 batch=%d%n",
+            System.out.printf("[audit-retention] %s retention=%dd cutoff_ms=%d 待删=%d 行 "
+                    + "legal_hold保留/整链跳过=%d 行 batch=%d%n",
                     dryRun ? "DRY-RUN" : "EXECUTE", days, cutoffMs, due, held, batchSize);
             if (dryRun) {
                 System.out.println("[audit-retention] DRY-RUN：未删除任何行；"
@@ -120,13 +130,40 @@ public class AuditRetentionJob implements LakeJob {
                 }
                 // 先写证据：记录每条被删链的区间末尾 (seq, hash)，校验时用它对齐
                 Map<String, ChainTail> tails = lastByChain(batch);
-                for (Map.Entry<String, ChainTail> entry : tails.entrySet()) {
-                    int chainRows = (int) batch.stream()
-                            .filter(item -> item.chainId().equals(entry.getKey())).count();
-                    markers.recordPurged(new PurgedRange(entry.getKey(), entry.getValue().seq(),
-                            entry.getValue().hash(), chainRows, cutoffMs, days, approval));
+                MarkerWriter.MarkerCheckpoint checkpoint = markers.checkpoint();
+                int deleted;
+                try {
+                    connection.setAutoCommit(false);
+                    for (Map.Entry<String, ChainTail> entry : tails.entrySet()) {
+                        int chainRows = (int) batch.stream()
+                                .filter(item -> item.chainId().equals(entry.getKey())).count();
+                        markers.recordPurged(new PurgedRange(entry.getKey(), entry.getValue().seq(),
+                                entry.getValue().hash(), chainRows, cutoffMs, days, approval));
+                    }
+                    deleted = deleteBatch(connection, batch);
+                    // SELECT 在事务外：若恰好在 SELECT 与 DELETE 之间有人把同链某行置为 legal_hold，
+                    // DELETE 会跳过该行；提交前重查同链是否出现保全行，有则整批回滚避免链中缺口
+                    for (String chainId : tails.keySet()) {
+                        if (hasLegalHoldInChain(connection, chainId)) {
+                            throw new SQLException("清理期间链上出现 legal_hold，回滚本批: chain=" + chainId);
+                        }
+                    }
+                    connection.commit();
+                } catch (SQLException batchError) {
+                    try {
+                        connection.rollback();
+                    } catch (SQLException rollbackError) {
+                        batchError.addSuppressed(rollbackError);
+                    }
+                    markers.restore(checkpoint);
+                    throw batchError;
+                } finally {
+                    try {
+                        connection.setAutoCommit(true);
+                    } catch (SQLException ignored) {
+                        // 连接已坏时由外层 SQLException 统一报错
+                    }
                 }
-                int deleted = deleteBatch(connection, batch);
                 deletedTotal += deleted;
                 batches++;
                 System.out.printf("[audit-retention] 批次 %d：删除 %d 行（marker 覆盖 %d 条链）%n",
@@ -181,6 +218,18 @@ public class AuditRetentionJob implements LakeJob {
         return tails;
     }
 
+    private static boolean hasLegalHoldInChain(
+            Connection connection,
+            String chainId) throws SQLException {
+        try (PreparedStatement statement = connection.prepareStatement(
+                "SELECT 1 FROM " + TABLE + " WHERE chain_id = ? AND legal_hold = TRUE LIMIT 1")) {
+            statement.setString(1, chainId);
+            try (ResultSet rs = statement.executeQuery()) {
+                return rs.next();
+            }
+        }
+    }
+
     private static int deleteBatch(
             Connection connection,
             List<EventHead> batch) throws SQLException {
@@ -212,6 +261,15 @@ public class AuditRetentionJob implements LakeJob {
             this.chainId = truncate("retention-" + runId, 64);
             this.instanceId = instanceId();
             resumeExistingChain();
+        }
+
+        MarkerCheckpoint checkpoint() {
+            return new MarkerCheckpoint(seq, prevHash);
+        }
+
+        void restore(MarkerCheckpoint checkpoint) {
+            this.seq = checkpoint.seq();
+            this.prevHash = checkpoint.prevHash();
         }
 
         /** 同 run-id 重跑时接着已有证据链写，避免 (chain_id, seq) 唯一约束冲突 */
@@ -286,6 +344,9 @@ public class AuditRetentionJob implements LakeJob {
                 String value,
                 int maxLength) {
             return value.length() <= maxLength ? value : value.substring(0, maxLength);
+        }
+
+        record MarkerCheckpoint(long seq, String prevHash) {
         }
     }
 

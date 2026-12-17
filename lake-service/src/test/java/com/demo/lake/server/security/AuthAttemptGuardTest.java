@@ -151,13 +151,14 @@ class AuthAttemptGuardTest {
     }
 
     @Test
-    void 只给IP没有账号时按IP维度限速() {
-        // external 模式下「缺身份头 / 错误共享密钥」只有 IP 可用（账号记 gateway 或 null）
+    void 只给IP没有账号时只限该IP不全局锁死() {
+        // external 模式下「缺身份头 / 错误共享密钥」只有 IP 可用，不能生成全局账号桶
         AtomicLong clock = new AtomicLong(0);
         AuthAttemptGuard guard = guard(new LakeProperties(), new SimpleMeterRegistry(), clock);
         for (int i = 0; i < 5; i++) {
             guard.recordFailure(null, "10.0.0.7");
         }
-        assertTrue(guard.isLimited(ApiAuthWebFilter.GATEWAY_ACCOUNT, "10.0.0.7"));
+        assertTrue(guard.isLimited(null, "10.0.0.7"));
+        assertFalse(guard.isLimited(null, "10.0.0.8"), "一个 IP 错密钥不能锁死其他 IP");
     }
 }

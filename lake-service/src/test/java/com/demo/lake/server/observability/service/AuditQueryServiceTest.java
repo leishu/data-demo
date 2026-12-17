@@ -148,6 +148,15 @@ class AuditQueryServiceTest {
     }
 
     @Test
+    void audit_read记录解析后的limit() {
+        seed(1);
+        queryService.page(request(9999, null, null, null, null, null), "auditor", AuditContext.system());
+        assertEquals("500", buffer.recent(1).getFirst().fields().get("limit"));
+        queryService.page(request(null, null, null, null, null, null), "auditor", AuditContext.system());
+        assertEquals("100", buffer.recent(1).getFirst().fields().get("limit"));
+    }
+
+    @Test
     void 库不可用时降级到内存缓冲并标degraded() {
         AuditEventStore broken = new AuditEventStore(new JdbcTemplate(), properties) {
             @Override

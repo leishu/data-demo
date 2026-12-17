@@ -45,7 +45,13 @@ class ApiAuthWebFilterContractTest {
     }
 
     private ServerWebExchange exchange(MockServerHttpRequest.BaseBuilder<?> builder) {
-        return MockServerWebExchange.from(builder.remoteAddress(new InetSocketAddress("10.1.2.3", 50000)).build());
+        return exchange(builder, "10.1.2.3");
+    }
+
+    private ServerWebExchange exchange(
+            MockServerHttpRequest.BaseBuilder<?> builder,
+            String remoteIp) {
+        return MockServerWebExchange.from(builder.remoteAddress(new InetSocketAddress(remoteIp, 50000)).build());
     }
 
     private HttpStatus status(ServerWebExchange exchange) {
@@ -85,6 +91,64 @@ class ApiAuthWebFilterContractTest {
         }
         assertEquals(HttpStatus.TOO_MANY_REQUESTS, last);
         assertTrue(buffer.recent(20).stream().anyMatch(item -> "rate-limited".equals(item.fields().get("reason"))));
+    }
+
+    @Test
+    void 一个IP错误密钥被限速不影响其他IP() {
+        external();
+        for (int i = 0; i < 5; i++) {
+            assertEquals(HttpStatus.UNAUTHORIZED, status(exchange(
+                    MockServerHttpRequest.get("/api/config")
+                            .header("X-Auth-Shared-Secret", "wrong-secret")
+                            .header("X-Forwarded-User", "alice")
+                            .header("X-Forwarded-Roles", "QUERY"),
+                    "10.1.2.3")));
+        }
+        assertEquals(HttpStatus.TOO_MANY_REQUESTS, status(exchange(
+                MockServerHttpRequest.get("/api/config")
+                        .header("X-Auth-Shared-Secret", "wrong-secret")
+                        .header("X-Forwarded-User", "alice")
+                        .header("X-Forwarded-Roles", "QUERY"),
+                "10.1.2.3")));
+
+        // 另一个 IP 的合法请求不能被第一个 IP 的失败连坐
+        assertEquals(HttpStatus.OK, status(exchange(
+                MockServerHttpRequest.get("/api/config")
+                        .header("X-Auth-Shared-Secret", SECRET)
+                        .header("X-Forwarded-User", "alice")
+                        .header("X-Forwarded-Roles", "QUERY"),
+                "10.1.2.4")));
+    }
+
+    @Test
+    void 合法请求不会清掉同IP的错误密钥计数() {
+        external();
+        for (int i = 0; i < 4; i++) {
+            assertEquals(HttpStatus.UNAUTHORIZED, status(exchange(
+                    MockServerHttpRequest.get("/api/config")
+                            .header("X-Auth-Shared-Secret", "wrong-secret")
+                            .header("X-Forwarded-User", "alice")
+                            .header("X-Forwarded-Roles", "QUERY"),
+                    "10.1.2.9")));
+        }
+        assertEquals(HttpStatus.OK, status(exchange(
+                MockServerHttpRequest.get("/api/config")
+                        .header("X-Auth-Shared-Secret", SECRET)
+                        .header("X-Forwarded-User", "alice")
+                        .header("X-Forwarded-Roles", "QUERY"),
+                "10.1.2.9")));
+        assertEquals(HttpStatus.UNAUTHORIZED, status(exchange(
+                MockServerHttpRequest.get("/api/config")
+                        .header("X-Auth-Shared-Secret", "wrong-secret")
+                        .header("X-Forwarded-User", "alice")
+                        .header("X-Forwarded-Roles", "QUERY"),
+                "10.1.2.9")));
+        assertEquals(HttpStatus.TOO_MANY_REQUESTS, status(exchange(
+                MockServerHttpRequest.get("/api/config")
+                        .header("X-Auth-Shared-Secret", "wrong-secret")
+                        .header("X-Forwarded-User", "alice")
+                        .header("X-Forwarded-Roles", "QUERY"),
+                "10.1.2.9")));
     }
 
     @Test

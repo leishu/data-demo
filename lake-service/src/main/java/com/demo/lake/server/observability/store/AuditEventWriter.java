@@ -92,7 +92,11 @@ public class AuditEventWriter {
                 Thread.currentThread().interrupt();
             }
         }
-        flushRemaining();
+        // 消费线程还活着会自己排空队列（running=false 但 queue 非空继续循环）；
+        // 此时不能再 flushRemaining 并发写，只有线程已退出或根本未启动时才由调用线程兜底
+        if (consumer == null || !consumer.isAlive()) {
+            flushRemaining();
+        }
     }
 
     /** 是否走库：lake.audit.store=db（默认）；file = 回滚开关，只留本机日志与内存缓冲 */
@@ -140,22 +144,51 @@ public class AuditEventWriter {
         long timeoutMs = Math.max(1, properties.getAudit().getWriteTimeoutMs());
         CompletableFuture<Boolean> done = new CompletableFuture<>();
         long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs);
+        QueuedEvent queued = new QueuedEvent(row, done);
+        boolean enqueued = false;
         try {
-            if (!queue.offer(new QueuedEvent(row, done), timeoutMs, TimeUnit.MILLISECONDS)) {
+            if (!queue.offer(queued, timeoutMs, TimeUnit.MILLISECONDS)) {
                 onFailure(row, "queue-full");
                 return false;
             }
+            enqueued = true;
             pendingCount.incrementAndGet();
             long remainingMs = Math.max(1, TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime()));
             return done.get(remainingMs, TimeUnit.MILLISECONDS);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            onFailure(row, "interrupted");
+            if (enqueued) {
+                abandonSync(queued, row, "interrupted");
+            } else {
+                onFailure(row, "interrupted");
+            }
             return false;
         } catch (Exception e) {
-            onFailure(row, "timeout");
+            if (enqueued) {
+                abandonSync(queued, row, "timeout");
+            } else {
+                onFailure(row, "timeout");
+            }
             return false;
         }
+    }
+
+    /**
+     * 同步等待超时 / 中断后的收尾：队列项还没被消费就取消并移出，避免「先报失败后又写入」的指标双计；
+     * 已经被消费线程领走（正在写）时不再计失败，由写线程按真实结果计一次。
+     */
+    private void abandonSync(
+            QueuedEvent queued,
+            AuditEventRow row,
+            String reason) {
+        if (!queued.cancelIfPending()) {
+            return;
+        }
+        if (queue.remove(queued)) {
+            releasePending(queued);
+        }
+        onFailure(row, reason);
+        complete(queued, false);
     }
 
     /** 库不可用 / 写入失败：健康检查据此把 audit 组件标成 DOWN */
@@ -194,9 +227,12 @@ public class AuditEventWriter {
                 batch.clear();
                 batch.add(first);
                 queue.drainTo(batch, batchSize - 1);
-                writeBatch(batch);
-                // 写完再减：awaitIdle 看到 0 时库里已经落完，不会读到 4/5 这种半成品
-                pendingCount.addAndGet(-batch.size());
+                try {
+                    writeBatch(batch);
+                } finally {
+                    // 写完再减：awaitIdle 看到 0 时库里已经落完，不会读到 4/5 这种半成品
+                    batch.forEach(this::releasePending);
+                }
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 return;
@@ -207,12 +243,24 @@ public class AuditEventWriter {
     }
 
     private void writeBatch(List<QueuedEvent> batch) {
-        List<AuditEventRow> rows = batch.stream().map(QueuedEvent::row).toList();
+        List<QueuedEvent> active = new ArrayList<>(batch.size());
+        for (QueuedEvent item : batch) {
+            if (item.start()) {
+                active.add(item);
+            } else {
+                // 同步等待超时后已取消的项：不写库，也不再重复计失败
+                complete(item, false);
+            }
+        }
+        if (active.isEmpty()) {
+            return;
+        }
+        List<AuditEventRow> rows = active.stream().map(QueuedEvent::row).toList();
         AuditEventStore.InsertBatchResult result = store.insertBatchTracked(rows);
         if (result.failure() == null) {
             writtenCounter.increment(rows.size());
             degraded = false;
-            batch.forEach(item -> complete(item, true));
+            active.forEach(item -> complete(item, true));
             return;
         }
         Set<String> insertedIds = new HashSet<>();
@@ -225,7 +273,7 @@ public class AuditEventWriter {
         degraded = true;
         log.warn("审计事件写入失败（本批 {} 条，已写入 {} 条，失败 {} 条，降级继续）: {}",
                 rows.size(), insertedIds.size(), failedCount, result.failure().getMessage());
-        for (QueuedEvent item : batch) {
+        for (QueuedEvent item : active) {
             if (insertedIds.contains(item.row().eventId())) {
                 complete(item, true);
                 continue;
@@ -258,11 +306,59 @@ public class AuditEventWriter {
         if (remaining.isEmpty()) {
             return;
         }
-        pendingCount.addAndGet(-remaining.size());
-        writeBatch(remaining);
+        try {
+            writeBatch(remaining);
+        } finally {
+            remaining.forEach(this::releasePending);
+        }
     }
 
-    /** 队列里的一条：高价值事件带 future，普通事件为 null */
-    private record QueuedEvent(AuditEventRow row, CompletableFuture<Boolean> done) {
+    /** 每条队列项只减一次 pendingCount（正常写完或同步超时移出队列都算结束） */
+    private void releasePending(QueuedEvent item) {
+        if (item.pendingReleased().compareAndSet(false, true)) {
+            pendingCount.decrementAndGet();
+        }
+    }
+
+    /** 队列里的一条：高价值事件带 future，普通事件为 null；同步等待超时可取消尚未开写的项 */
+    private static final class QueuedEvent {
+        private final AuditEventRow row;
+        private final CompletableFuture<Boolean> done;
+        private final AtomicBoolean pendingReleased = new AtomicBoolean(false);
+        private boolean started;
+        private boolean cancelled;
+
+        private QueuedEvent(AuditEventRow row, CompletableFuture<Boolean> done) {
+            this.row = row;
+            this.done = done;
+        }
+
+        private AuditEventRow row() {
+            return row;
+        }
+
+        private CompletableFuture<Boolean> done() {
+            return done;
+        }
+
+        private AtomicBoolean pendingReleased() {
+            return pendingReleased;
+        }
+
+        private synchronized boolean start() {
+            if (cancelled) {
+                return false;
+            }
+            started = true;
+            return true;
+        }
+
+        private synchronized boolean cancelIfPending() {
+            if (started || cancelled) {
+                return false;
+            }
+            cancelled = true;
+            return true;
+        }
     }
 }

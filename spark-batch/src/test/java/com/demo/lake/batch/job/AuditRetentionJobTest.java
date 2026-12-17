@@ -271,6 +271,91 @@ class AuditRetentionJobTest {
         assertEquals(1, count("SELECT COUNT(*) FROM lake_audit.events WHERE event = 'audit.purged'"));
     }
 
+    @Test
+    void legalHold夹在链中间时整链跳过避免链内缺口() throws SQLException {
+        long now = System.currentTimeMillis();
+        long old = now - 200L * 86_400_000L;
+        try (Connection connection = DriverManager.getConnection(url, "sa", "test-secret")) {
+            String prev = AuditChainHash.GENESIS_HASH;
+            for (int seq = 1; seq <= 3; seq++) {
+                prev = insertEvent(connection, "chain-mixed", seq, old + seq, seq == 2, prev);
+            }
+        }
+        seedChain("chain-due", 2, old, false);
+
+        new AuditRetentionJob().run(null, config(true), Args.parse(new String[]{
+                "--job", "audit-retention", "--execute", "--approval", "OPS-2026-HOLD",
+                "--retention-days", "180", "--run-id", "run-audit-purge-hold"}));
+
+        // 保全行前后的到期行也不能删，否则 verify 会在链中间报 seq-gap / prev-hash-mismatch
+        assertEquals(List.of(1L, 2L, 3L), seqsOf("chain-mixed"));
+        assertTrue(markersOf("chain-mixed").isEmpty());
+        assertEquals(0, count("SELECT COUNT(*) FROM lake_audit.events WHERE chain_id = 'chain-due'"));
+        assertEquals(1, markersOf("chain-due").size());
+    }
+
+    @Test
+    void 删除失败时同批证据行回滚不留下假证据() throws SQLException {
+        long now = System.currentTimeMillis();
+        long old = now - 200L * 86_400_000L;
+        seedChain("chain-fail", 2, old, false);
+        try (Connection connection = DriverManager.getConnection(url, "sa", "test-secret");
+             Statement statement = connection.createStatement()) {
+            statement.execute("CREATE USER maint PASSWORD 'maint-secret'");
+            statement.execute("GRANT SELECT, INSERT ON lake_audit.events TO maint");
+        }
+        System.setProperty("platform.audit-db.url", url);
+        System.setProperty("platform.audit-db.user", "maint");
+        System.setProperty("platform.audit-db.password", "maint-secret");
+
+        assertThrows(IllegalStateException.class, () -> new AuditRetentionJob().run(null, PlatformConfig.load(),
+                Args.parse(new String[]{"--job", "audit-retention", "--execute",
+                        "--approval", "OPS-2026-ROLLBACK", "--retention-days", "180",
+                        "--run-id", "run-audit-purge-rollback"})));
+
+        assertEquals(2, count("SELECT COUNT(*) FROM lake_audit.events WHERE chain_id = 'chain-fail'"));
+        assertEquals(0, count("SELECT COUNT(*) FROM lake_audit.events WHERE event = 'audit.purged'"));
+    }
+
+    @Test
+    void 旧证据行不会被后续保留期清理删除() throws SQLException {
+        long now = System.currentTimeMillis();
+        long old = now - 400L * 86_400_000L;
+        seedChain("chain-old", 1, old, false);
+        try (Connection connection = DriverManager.getConnection(url, "sa", "test-secret");
+             PreparedStatement statement = connection.prepareStatement(
+                     "INSERT INTO lake_audit.events (event_id, chain_id, seq, at_ms, event, actor, roles, "
+                             + "client_ip, request_id, outcome, sql_fp, fields_json, instance_id, prev_hash, hash, "
+                             + "legal_hold) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")) {
+            statement.setString(1, "old-marker");
+            statement.setString(2, "retention-old-run");
+            statement.setLong(3, 1L);
+            statement.setLong(4, old);
+            statement.setString(5, AuditRetentionJob.PURGED_EVENT);
+            statement.setString(6, "audit-retention");
+            statement.setString(7, null);
+            statement.setString(8, null);
+            statement.setString(9, "old-run");
+            statement.setString(10, "success");
+            statement.setString(11, null);
+            statement.setString(12, "{}");
+            statement.setString(13, "test-host-1");
+            statement.setString(14, AuditChainHash.GENESIS_HASH);
+            statement.setString(15, "legacy-hash");
+            statement.setBoolean(16, false);
+            statement.executeUpdate();
+        }
+
+        new AuditRetentionJob().run(null, config(true), Args.parse(new String[]{
+                "--job", "audit-retention", "--execute", "--approval", "OPS-2026-MARKER",
+                "--retention-days", "180", "--run-id", "run-audit-purge-old"}));
+
+        assertEquals(0, count("SELECT COUNT(*) FROM lake_audit.events WHERE chain_id = 'chain-old'"));
+        assertEquals(1, count("SELECT COUNT(*) FROM lake_audit.events WHERE event_id = 'old-marker'"));
+        assertEquals(1, count("SELECT COUNT(*) FROM lake_audit.events "
+                + "WHERE chain_id = 'retention-run-audit-purge-old'"));
+    }
+
     private Map<Long, String> seedChain(
             String chainId,
             int rows,

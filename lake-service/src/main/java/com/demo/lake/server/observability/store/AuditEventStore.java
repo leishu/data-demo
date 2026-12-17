@@ -185,30 +185,28 @@ public class AuditEventStore {
                 tailsByChain.put(row.chainId(), new ChainTail(nextSeq, hash));
                 return withHash;
             } catch (DuplicateKeyException e) {
-                if (tail.seq() > 0 && sequenceConflict(row.chainId(), nextSeq)) {
-                    // (chain_id, seq) 冲突：同链有别的写者，丢掉缓存重新取链头再试
-                    tailsByChain.remove(row.chainId());
-                    continue;
+                if (eventExists(row.eventId())) {
+                    // 主键冲突：同一条事件重复投递，幂等跳过，不覆盖已入库的行
+                    log.debug("审计事件重复（event_id={}），跳过: {}", row.eventId(), e.getMessage());
+                    return null;
                 }
-                // 主键冲突：同一条事件重复投递，幂等跳过，不覆盖已入库的行
-                log.debug("审计事件重复（event_id={}），跳过: {}", row.eventId(), e.getMessage());
-                return null;
+                // 不是重复事件就是 (chain_id, seq) 冲突（包括缓存链头 seq=0 时的首次写入），
+                // 同链有别的写者：丢掉缓存重新取链头再试，不能静默丢事件
+                tailsByChain.remove(row.chainId());
+                continue;
             }
         }
         throw new IllegalStateException("审计链分配序号冲突重试超过上限: chain=" + row.chainId());
     }
 
-    /** 冲突究竟是 (chain_id, seq) 还是主键：按事件 ID 是否能查到判断 */
-    private boolean sequenceConflict(
-            String chainId,
-            long seq) {
+    /** 冲突究竟是 (chain_id, seq) 还是主键：按事件 ID 是否能查到判断；查库失败按非重复处理走重试 */
+    private boolean eventExists(String eventId) {
         try {
-            List<String> ids = jdbc.queryForList("SELECT event_id FROM " + TABLE + " WHERE chain_id=? AND seq=?",
-                    String.class, chainId, seq);
+            List<String> ids = jdbc.queryForList("SELECT event_id FROM " + TABLE + " WHERE event_id=?",
+                    String.class, eventId);
             return !ids.isEmpty();
         } catch (DataAccessException e) {
-            tailsByChain.remove(chainId);
-            return true;
+            return false;
         }
     }
 
@@ -329,15 +327,6 @@ public class AuditEventStore {
             long seq) {
         List<String> hashes = jdbc.queryForList(SELECT_CHAIN_HASH, String.class, chainId, seq);
         return hashes.isEmpty() ? Optional.empty() : Optional.ofNullable(hashes.getFirst());
-    }
-
-    /** 该链在库里是否已有比 seq 更大的行（保留期清理后用来判断「缺口是删的还是被改的」） */
-    public boolean hasRowsBefore(
-            String chainId,
-            long seq) {
-        List<Long> counts = jdbc.queryForList("SELECT COUNT(*) FROM " + TABLE + " WHERE chain_id=? AND seq<?",
-                Long.class, chainId, seq);
-        return !counts.isEmpty() && counts.getFirst() != null && counts.getFirst() > 0;
     }
 
     private static AuditEventRow mapRow(

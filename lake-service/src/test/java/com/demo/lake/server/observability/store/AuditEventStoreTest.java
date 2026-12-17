@@ -85,6 +85,28 @@ class AuditEventStoreTest {
     }
 
     @Test
+    void 首次写链头撞序号冲突会重试而不是静默丢弃() {
+        AuditEventStore other = new AuditEventStore(new JdbcTemplate(ds), properties);
+        other.init();
+        store.insertBatch(List.of(row("dup", "chain-1", 1000, "query.execute", "viewer", "success")));
+        // 让 other 在 chain-2 第一次写就撞主键：链头缓存仍停在 seq=0
+        assertTrue(other.insertBatch(List.of(
+                row("dup", "chain-2", 2000, "query.execute", "viewer", "success"))).isEmpty());
+        // 另一个写者先写入 chain-2 的 seq=1
+        List<AuditEventRow> first = store.insertBatch(List.of(
+                row("e-new1", "chain-2", 3000, "query.execute", "viewer", "success")));
+        assertEquals(1L, first.getFirst().seq());
+
+        // other 缓存还是 seq=0，撞 (chain_id, seq) 后应丢掉缓存重试到 seq=2
+        List<AuditEventRow> inserted = other.insertBatch(List.of(
+                row("e-new2", "chain-2", 4000, "query.execute", "viewer", "success")));
+        assertEquals(1, inserted.size());
+        assertEquals(2L, inserted.getFirst().seq());
+        assertEquals(first.getFirst().hash(), inserted.getFirst().prevHash());
+        assertTrue(other.findById("e-new2").isPresent());
+    }
+
+    @Test
     void 重启后从库里续上链头() {
         store.insertBatch(List.of(row("e1", "chain-1", 1000, "query.execute", "viewer", "success")));
         // 新 Store 实例模拟重启：内存里的链头缓存为空
@@ -171,8 +193,6 @@ class AuditEventStoreTest {
         String firstHash = store.findById("e1").orElseThrow().hash();
         assertEquals(firstHash, store.hashAt("chain-1", 1).orElseThrow());
         assertTrue(store.hashAt("chain-1", 99).isEmpty());
-        assertTrue(store.hasRowsBefore("chain-1", 2));
-        assertFalse(store.hasRowsBefore("chain-1", 1));
     }
 
     @Test

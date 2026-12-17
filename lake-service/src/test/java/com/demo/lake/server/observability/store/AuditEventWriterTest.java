@@ -92,6 +92,33 @@ class AuditEventWriterTest {
     }
 
     @Test
+    void 同步等待超时后队列项被取消且不双计() {
+        LakeProperties properties = new LakeProperties();
+        properties.getAudit().setWriteTimeoutMs(20);
+        AuditEventStore store = h2Store(properties);
+        SimpleMeterRegistry registry = new SimpleMeterRegistry();
+        AuditEventWriter writer = new AuditEventWriter(store, properties, registry);
+        // 不 init：等待窗口内不会有消费线程取走队列项，必然走取消分支
+        assertFalse(writer.appendSync(row("e1", "auth.denied")));
+        assertEquals(0, writer.pendingCount());
+        assertEquals(1.0, registry.get("lake_audit_write_failed_total").counter().count());
+        assertEquals(0.0, registry.get("lake_audit_written_total").counter().count());
+        assertTrue(writer.isDegraded());
+
+        writer.init();
+        try {
+            assertTrue(writer.appendSync(row("e2", "auth.denied")));
+            assertTrue(store.findById("e1").isEmpty(), "超时取消的事件不应在之后被消费线程写入");
+            assertTrue(store.findById("e2").isPresent());
+            assertEquals(1.0, registry.get("lake_audit_written_total").counter().count());
+            assertEquals(1.0, registry.get("lake_audit_write_failed_total").counter().count());
+            assertFalse(writer.isDegraded());
+        } finally {
+            writer.shutdown();
+        }
+    }
+
+    @Test
     void 库异常时降级并计数高价值事件返回失败() {
         LakeProperties properties = new LakeProperties();
         SimpleMeterRegistry registry = new SimpleMeterRegistry();
