@@ -32,9 +32,9 @@ lake-service 负责「一次运行的生命周期」——是正确的。缺口�
 
 | 子任务 | 已有 | 缺口 |
 |---|---|---|
-| G02.1 DAG 化 | `scheduler/airflow/dag_lakehouse_daily.py`（线性 `ingest → transform`）；`scheduler/README.md` | 无就绪门/质量门；DS 只有串行两任务；回填没有独立 DAG |
-| G02.2 就绪信号 | `IngestJob` 缺目录/无文件会失败；`bin/scheduled-batch.sh` 能等到终态 | 没有独立发布/查询的就绪信号；失败语义混在一起 |
-| G02.3 失败分级 | `QualityJob` ERROR → 作业 FAILED；`bin/scheduled-batch.sh` 退出码 0/1/2 | 没有 `RETRYABLE/MANUAL/BLOCKING`；作业失败一律 exit 1（`BatchApp` 重抛异常，JVM 退出码恒为 1） |
+| G02.1 DAG 化 | `../../scheduler/airflow/dag_lakehouse_daily.py`（线性 `ingest → transform`）；`scheduler/README.md` | 无就绪门/质量门；DS 只有串行两任务；回填没有独立 DAG |
+| G02.2 就绪信号 | `IngestJob` 缺目录/无文件会失败；`../../bin/scheduled-batch.sh` 能等到终态 | 没有独立发布/查询的就绪信号；失败语义混在一起 |
+| G02.3 失败分级 | `QualityJob` ERROR → 作业 FAILED；`../../bin/scheduled-batch.sh` 退出码 0/1/2 | 没有 `RETRYABLE/MANUAL/BLOCKING`；作业失败一律 exit 1（`BatchApp` 重抛异常，JVM 退出码恒为 1） |
 | G02.4 回填隔离 | `lake-<job>-<date>` 幂等键；`IngestJob --backfill` + `RunIds.resolveBackfill`；`run_seq` + `RunSemantics`；transform/quality 按逻辑日收窄 + 管道租约 | ~~数据层没按逻辑日收窄~~ 已补（3.6） |
 | G02.5 对账 | `RunningRunRegistry` + 心跳 + 60s 对账 + `markLost`/`adoptTerminal` | `reconcile()` 对每条 stale 都查一次 Trino（无上限）；缺指标/压测 |
 
@@ -160,7 +160,7 @@ WHERE status=? ORDER BY CASE WHEN run_kind='BACKFILL' THEN 1 ELSE 0 END, started
 + `Migrations` 新方法，由 `InitJob` 按实际缺失列执行（`addColumnsIfMissing` 接收「渲染哪个模板」的函数，
 不再按列名 if/else 猜）。
 `RunRecordWriter` 必须显式列出新列（Iceberg 表加列后，`writeTo(...).append()` 不写列会挂，
-参见根 [AGENTS.md](../AGENTS.md) §5 的教训）；`run_seq` 由服务端通过 `BATCH_RUN_SEQ` 环境变量注入，
+参见根 [AGENTS.md](../../AGENTS.md) §5 的教训）；`run_seq` 由服务端通过 `BATCH_RUN_SEQ` 环境变量注入，
 命令行直跑按 1 写。
 
 > `ops.batch_runs` 是 Iceberg 表，加列只能用 `ADD COLUMNS`；不要用 `MERGE ... UPDATE SET *`。
@@ -169,7 +169,7 @@ WHERE status=? ORDER BY CASE WHEN run_kind='BACKFILL' THEN 1 ELSE 0 END, started
 
 #### 3.1.7 脚本
 
-`bin/scheduled-batch.sh` 增加 `--kind daily|backfill`，并发送 `X-Logical-Date` / `X-Run-Kind`；
+`../../bin/scheduled-batch.sh` 增加 `--kind daily|backfill`，并发送 `X-Logical-Date` / `X-Run-Kind`；
 `--dry-run` 显示推导后的 key。`scheduler/dolphinscheduler/run_lake_job.sh` 透传第三个参数 `kind`。
 
 **验收**（都能用手上这套单测直接验，见 `BatchJobServiceTest` / `JdbcRunStateStoreTest`）：
@@ -206,7 +206,7 @@ WHERE status=? ORDER BY CASE WHEN run_kind='BACKFILL' THEN 1 ELSE 0 END, started
 
 #### 3.2.2 发布端：`ReadinessJob`
 
-- 位置：`spark-batch/src/main/java/com/demo/lake/batch/job/ReadinessJob.java`，
+- 位置：`../../spark-batch/src/main/java/com/demo/lake/batch/job/ReadinessJob.java`，
   注册进 `LakeJobs.READINESS = "readiness"` 与 `BatchApp.JOBS`。
 - 输入：`--logical-date`（必填）、`--ingest-source`，沿用 `IngestSourceGuard` 的模式/路径校验。
 - 检查（全部只读，不写 lake 数据）：
@@ -315,7 +315,7 @@ lake.batch.readiness-jobs=ingest
 - **关键修复**：现在 `BatchApp` 失败后 `throw new RuntimeException(...)`，JVM 退出码恒为 1，
   `exit_code` 变量只进了 `ops.batch_runs`。改成在 `finally`（记账 + `spark.stop()`）之后
   `System.exit(exitCode)`，让 `LocalProcessJobExecutor` / `KubernetesJobExecutor` 拿到真实退出码。
-- `bin/dev-batch.sh` 是 `java -cp` 薄封装，退出码会自然透传；补一条冒烟断言。
+- `../../bin/dev-batch.sh` 是 `java -cp` 薄封装，退出码会自然透传；补一条冒烟断言。
 
 #### 3.3.2 服务侧落分类
 
@@ -328,7 +328,7 @@ lake.batch.readiness-jobs=ingest
 
 #### 3.3.3 脚本与调度器
 
-- `bin/scheduled-batch.sh`：读到 `failure_class` 后映射退出码（RETRYABLE → 3，
+- `../../bin/scheduled-batch.sh`：读到 `failure_class` 后映射退出码（RETRYABLE → 3，
   BLOCKING → 4），MANUAL/其它 → 1，并保留 2 表示参数错误。更新 `scheduler/README.md` 的退出码表。
 - Airflow 的 `retries` 不能按退出码条件生效（`AirflowFailException` 的语义是不重试，
   不是「满足条件才不重试」）。DAG 改为在 bash 命令里做有上限的重试循环：只有退出码 3 重试，
@@ -374,7 +374,7 @@ readiness(PythonSensor)  →  ingest  →  transform  →  quality  →  publish
   `job + logical_date + run_kind` 派生，不需要调度侧再传 `backfill_key`），`--kind backfill`，
   独立 pool（如 `lake_backfill`），与日常并行。
 - `maintain` 保持独立 DAG，不挂日常链。
-- 同步更新 `scheduler/README.md`（Airflow / DolphinScheduler / crontab）与 `bin/README.md`。
+- 同步更新 `../../scheduler/README.md`（Airflow / DolphinScheduler / crontab）与 `bin/README.md`。
 
 **验收**：调换依赖只改 DAG；上游缺失时 `transform` 不运行；注入脏数据后 `publish` 不运行。
 
@@ -415,11 +415,11 @@ readiness(PythonSensor)  →  ingest  →  transform  →  quality  →  publish
 `--logical-date` 由 `BatchApp.applyRunContext` 从 `BATCH_LOGICAL_DATE` 注入，与显式 `--days` 互斥；
 服务的命令模板里不再写这个参数。`lake.batch.max-concurrent-backfill` 仍只是资源闸门，不是隔离手段。
 
-直接跑 `bin/dev-batch.sh` 不经过服务端租约：写入作业只能在确定没有服务实例调度时这样跑。
+直接跑 `../../bin/dev-batch.sh` 不经过服务端租约：写入作业只能在确定没有服务实例调度时这样跑。
 
 ## 4. 变更清单汇总
 
-### 4.1 状态库（`lake-service/src/main/resources/sql/state/`）
+### 4.1 状态库（`../../lake-service/src/main/resources/sql/state`）
 
 | 文件 | 内容 |
 |---|---|
@@ -457,12 +457,12 @@ readiness(PythonSensor)  →  ingest  →  transform  →  quality  →  publish
 | `RetryableJobException` / `BlockingJobException` | `platform-common/.../batch/` | 领域异常 |
 | `BatchRun` / `BatchController` / `BatchJobService` / `JobCompletionService` | 现有 | 扩展 |
 
-> 命名遵守 [NAMING.md](NAMING.md)：不新增 `Manager/Helper/Util/Impl`；字段不用
+> 命名遵守 [NAMING.md](../NAMING.md)：不新增 `Manager/Helper/Util/Impl`；字段不用
 > `cfg/props/req/resp` 等缩写；`@Service` 必须以 `Service` 结尾。
 
 ### 4.4 脚本与调度器
 
-`bin/scheduled-batch.sh`、`scheduler/dolphinscheduler/run_lake_job.sh`、
+`../../bin/scheduled-batch.sh`、`scheduler/dolphinscheduler/run_lake_job.sh`、
 `scheduler/airflow/dag_lakehouse_daily.py`、新增 `dag_lakehouse_backfill.py`、
 `scheduler/README.md`、`bin/README.md`。
 

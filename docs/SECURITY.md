@@ -242,7 +242,7 @@ trino --server https://trino.example.com --user analyst \
 ```
 
 > 上面 Trino 两条期望与 §4 对齐（旧版本 §5 把「analyst 直连基础表」写成放行，自相矛盾，已改回拒绝）。
-> 引擎按人求值（`current_user`、组声明、行级过滤）依赖 POC 结论，见 [G04_DESIGN.md](G04_DESIGN.md) §3.2。
+> 引擎按人求值（`current_user`、组声明、行级过滤）依赖 POC 结论，见 [G04_DESIGN.md](gap/G04_DESIGN.md) §3.2。
 
 审计事件 `auth.denied` 会记录 `reason`：`missing-shared-secret` / `bad-shared-secret` /
 `missing-identity` / `unknown-role` / `insufficient-role` / `rate-limited`，外网扫描和凭据配错都能在

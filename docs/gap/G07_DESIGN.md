@@ -1,7 +1,7 @@
 # G07_DESIGN — 数据质量体系化的实施方案
 
 > 本文是 [PRODUCTION_GAP.md](PRODUCTION_GAP.md) §3.2「G07」的配套实施稿，回答「怎么实现、怎么验收」；
-> 验收口径仍以 gap 表为准。源表与契约登记在 [INGEST_CONTRACT.md](INGEST_CONTRACT.md)。
+> 验收口径仍以 gap 表为准。源表与契约登记在 [INGEST_CONTRACT.md](../INGEST_CONTRACT.md)。
 > 状态：**已落地**（2026-12，PR A / B1 / B2 / C / D / E 全部实现，F 挂起等真实上游）；rev 3 按两轮代码复核意见修订。
 
 ## 1. 结论
@@ -16,7 +16,7 @@
 - **没有趋势**：`ops.dq_results` 已经按天在积累（`logical_date` 列已落库），但读侧只给
   「最近 100 条」的平表，既看不到某检查项 30 天的 observed 曲线，也会被窗口回填的多天结果挤爆。
 - **告警没有责任人**：`lake.governance.dq.failed{check,severity}` 已经进 Prometheus，
-  规则也在 `infra/prometheus/rules/lake-slo.yml`，但没人知道该找谁——检查项与 owner 没有绑定。
+  规则也在 `../../infra/prometheus/rules/lake-slo.yml`，但没人知道该找谁——检查项与 owner 没有绑定。
 
 G07 的落点因此不是「上一个大而全的数据质量平台」，而是在既有骨架上补三刀：
 
@@ -33,7 +33,7 @@ G07 的落点因此不是「上一个大而全的数据质量平台」，而是�
 | spark-batch（`QualityJob`） | 跑检查、判 observed/threshold、落 `ops.dq_results`、ERROR 阻断本作业 | 通知谁、跨作业编排、修数据 |
 | `QualityChecks` / `QualitySql`（platform-common） | 检查项、阈值、口径范围与表名的单一事实源；模板渲染与范围谓词 | 读库、写库、发告警 |
 | lake-service | 读结果出接口/趋势、把结果打成 Prometheus gauge（含 owner 标签） | 自己算质量分、自己决定告警阈值 |
-| Prometheus / Alertmanager | 阈值比较与告警路由（规则外置在 `infra/prometheus/rules/`） | 判断某次运行是不是 PASS |
+| Prometheus / Alertmanager | 阈值比较与告警路由（规则外置在 `../../infra/prometheus/rules`） | 判断某次运行是不是 PASS |
 | 调度器 / 依赖门 | 按 `lake.batch.dependencies.*` 决定下游跑不跑 | 重算质量结论 |
 
 服务层只做换算与打点，不复制「多少算过」的判断——`observed > threshold` 的判定只在作业侧
@@ -43,7 +43,7 @@ G07 的落点因此不是「上一个大而全的数据质量平台」，而是�
 
 | 子任务 | 现状（代码锚点） | 缺什么 |
 |---|---|---|
-| G07.1 数据契约 | `IngestSchemaGuard` 做 schema 形状的写前拒绝（G01.3 已落地）；`docs/INGEST_CONTRACT.md` 有源表登记 | 语义契约：允许取值域、质量阈值、责任人；阈值目前硬编码在各 `sql/quality/*.sql` 的字面量里，无登记、无守卫、变更无评审口径 |
+| G07.1 数据契约 | `IngestSchemaGuard` 做 schema 形状的写前拒绝（G01.3 已落地）；`../INGEST_CONTRACT.md` 有源表登记 | 语义契约：允许取值域、质量阈值、责任人；阈值目前硬编码在各 `sql/quality/*.sql` 的字面量里，无登记、无守卫、变更无评审口径 |
 | G07.2 检查项扩展 | `QualityChecks.ALL` 扩展前 7 项；`QualitySql` 当时按检查名 switch、未登记名抛异常（G07 重构前）；`QualityJob` 逐日/回填两模式 | 零跨层对账、零域完整性、零分布异常；`QualityCheck` 没有「单日/全表」字段，靠 `QualityJob.java:127` / `:150` 的 `equals(GOLD_ROW_COUNT)` 硬判；回填跳过证据行阈值写死 `2.0`（`QualityJob.java:151`） |
 | G07.3 质量趋势 | `ops.dq_results` 已有 `logical_date`；`DqResultService.recent(limit)` 的 SELECT 不选 `logical_date` 且 `LIMIT 100`（`:28-33`）；`GovernanceMetrics` 用 `putIfAbsent(check)` 只认最新一条（`:131-137`） | 无按检查项的日期序列接口；无「按 scope 选区」的读法，回填跳过行会冒充 PASS |
 | G07.4 告警路由 + 阻断 | `lake.governance.dq.failed{check,severity}` + `lake-slo.yml:74-92` 两条质量规则；ERROR 已让作业 FAILED；Airflow DAG 已是 `readiness >> ingest >> transform >> quality >> publish`（`publish` 映射 `show`，`BatchDependencyGuard.java:42-45`） | 指标没有 `owner` 标签；`QualityCheck` 只有层名（bronze/silver/gold），无法精确查 `GovernanceCatalog.get(table)`；`lake.batch.dependencies.*` 在 `conf/*.properties`（不入库），未配置时 `BatchDependencyGuard.java:84` 跳过校验 |
@@ -85,7 +85,7 @@ public record QualityCheck(
 
 #### 3.1.2 新增检查项与判定口径
 
-沿用既有约定：SQL 外置 `platform-common/src/main/resources/sql/quality/`、只返回
+沿用既有约定：SQL 外置 `../../platform-common/src/main/resources/sql/quality`、只返回
 `observed / threshold / detail` 三列、`observed` 越大越差、`observed > threshold` 即失败。
 
 | 文件 | name | severity | scope | source | observed（越大越差） | threshold | detail |
@@ -131,7 +131,7 @@ public record QualityCheck(
   「连续 30 天 0 误报 + 业务方确认」，不自动升级。误报多时先考虑换口径（对比基线中位数），
   不是先调数字。
 - **`10/11` 白名单来源定稿**：先写成 platform-common 里的契约常量 `QualityDomainCatalog`
-  （与 `QualityCheck` 同包），进 `INGEST_CONTRACT.md` 质量契约表；字典文件要新格式 + 校验 +
+  （与 `QualityCheck` 同包），进 `../INGEST_CONTRACT.md` 质量契约表；字典文件要新格式 + 校验 +
   fail-closed 语义，属独立工程，留给 PR F（真源接入）再换 join，本设计不做。
 - **`12` 定 WARN 且 `lookbackDays=2`**：分布本来就会变（大促、结构性变化），先观察；
   前一日商户不存在或占比为 0 时用 `nullif(...)` 防除零，缺前日的商户不计入 `max`。
@@ -287,7 +287,7 @@ GET /api/governance/dq/trend?check=silver_bronze_reconcile&days=30
   都跳 `#/jobs?run=…` 看该日证据），读失败时弹窗内可重试。默认视图只列失败项，因此正常状态下入口只出现在
   失败行；不做独立 BI 页面——平台自身的质量可观测性归平台，业务看板不做（PRODUCTION_GAP §5）。
 - `<check>` gauge 保持「每 check 最新一次检查结果」语义，并在注释与
-  [OBSERVABILITY.md](OBSERVABILITY.md) 里写死，避免以后有人拿 gauge 当趋势。
+  [OBSERVABILITY.md](../OBSERVABILITY.md) 里写死，避免以后有人拿 gauge 当趋势。
 
 ### 3.3 G07.1 数据契约
 
@@ -297,7 +297,7 @@ GET /api/governance/dq/trend?check=silver_bronze_reconcile&days=30
 
 | 面 | 载体 | 拒绝时机 |
 |---|---|---|
-| 形状（列名、类型、新增列） | `IngestSchemaGuard` + `docs/INGEST_CONTRACT.md` §schema | 写 bronze 之前（已落地） |
+| 形状（列名、类型、新增列） | `IngestSchemaGuard` + `../INGEST_CONTRACT.md` §schema | 写 bronze 之前（已落地） |
 | 语义（允许取值、对账口径、阈值、责任人） | 质量契约表 + `QualityChecks` 阈值 | 入湖后质量作业（ERROR 阻断） |
 
 两条不合并：形状检查必须在写数据前（G01.3 已如此），语义检查需要数据才能算。
@@ -323,7 +323,7 @@ GET /api/governance/dq/trend?check=silver_bronze_reconcile&days=30
 
 #### 3.3.3 变更确认流程
 
-`docs/INGEST_CONTRACT.md` 增加「质量契约」表：
+`../INGEST_CONTRACT.md` 增加「质量契约」表：
 
 | 检查项 | 表 | 口径一句话 | 阈值 | 责任人 | 上游确认 | 确认日期 |
 |---|---|---|---|---|---|---|
@@ -354,7 +354,7 @@ Tags tags = Tags.of("check", safe(row.check()), "severity", safe(row.severity())
 
 #### 3.4.2 告警规则外置
 
-`infra/prometheus/rules/lake-slo.yml` 的两条质量规则把 `owner` 透传：
+`../../infra/prometheus/rules/lake-slo.yml` 的两条质量规则把 `owner` 透传：
 
 ```yaml
 - alert: LakeQualityCheckFailed
@@ -372,7 +372,7 @@ Tags tags = Tags.of("check", safe(row.check()), "severity", safe(row.severity())
 
 - **label 用 `GovernanceCatalog` 的 owner 原值**（当前是中文「数据平台组 / 经营分析组」，
   Prometheus label 支持 UTF-8），不另造 slug 字段——多一份映射就多一处漂移；
-- 路由示例放 `infra/alertmanager/alertmanager.yml.example`：按 `slo="quality"` + `owner`
+- 路由示例放 `../../infra/alertmanager/alertmanager.yml.example`：按 `slo="quality"` + `owner`
   匹配 receiver，**第一通道用邮件**（email receiver）；**`owner="-"` 必须有默认兜底
   receiver**，否则缺目录 owner 的告警会静默丢；具体收件人地址是部署配置（不入库）。
 
@@ -393,7 +393,7 @@ Tags tags = Tags.of("check", safe(row.check()), "severity", safe(row.severity())
 
 注入脏数据 → `quality` FAILED →
 `lake_governance_dq_failed{severity="ERROR",check="…",owner="数据平台组"}` == 1
-→ Alertmanager（按 `infra/alertmanager/alertmanager.yml.example` 的 owner 路由）收到告警
+→ Alertmanager（按 `../../infra/alertmanager/alertmanager.yml.example` 的 owner 路由）收到告警
 → 当天 `publish` 不运行（Airflow DAG 已阻断；取消 `# show: quality` 注释后依赖门也拦）→
 移除注入重跑恢复，gauge 归 0。
 
@@ -402,7 +402,7 @@ Tags tags = Tags.of("check", safe(row.check()), "severity", safe(row.severity())
 
 ## 4. 变更清单汇总
 
-### 4.1 SQL 模板（`platform-common/src/main/resources/sql/quality/`）
+### 4.1 SQL 模板（`../../platform-common/src/main/resources/sql/quality`）
 
 | 文件 | 内容 | 状态 |
 |---|---|---|
@@ -441,9 +441,9 @@ Tags tags = Tags.of("check", safe(row.check()), "severity", safe(row.severity())
 | `GovernanceController` | `server/controller/` | 新增 `GET /api/governance/dq/trend` |
 | `QualityOwnerService` | `server/governance/service/` | 检查项 → owner（经 `QualityCheck.table` → `GovernanceCatalog`） |
 | `GovernanceMetrics` | `server/observability/service/` | gauge 增 `owner` 标签；按 `scope` 选区；改用 `latestPerCheck()` |
-| `application.yml` | `lake-service/src/main/resources/` | 注释态补 `# show: quality`（`publish` task 映射到作业 `show`；键不能写 `publish`） |
+| `application.yml` | `../../lake-service/src/main/resources` | 注释态补 `# show: quality`（`publish` task 映射到作业 `show`；键不能写 `publish`） |
 
-命名遵守 [NAMING.md](NAMING.md)：不新增 `Manager/Helper/Util/Impl`；读侧模型用 `*View`，
+命名遵守 [NAMING.md](../NAMING.md)：不新增 `Manager/Helper/Util/Impl`；读侧模型用 `*View`，
 表名/检查项不缩写。
 
 ### 4.4 配置
@@ -455,11 +455,11 @@ Tags tags = Tags.of("check", safe(row.check()), "severity", safe(row.severity())
 | `lake.batch.dependencies.show=quality` | 注释态（未启用） | key 是作业名 `show`（`publish` task 映射而来），写 `publish` 会被白名单拒；未配置时依赖门跳过校验（`BatchDependencyGuard.java:84`） |
 | `owner` 标签 | 由 `QualityCheck.table` → `GovernanceCatalog` 派生 | 不新增配置项；查不到填 `-` |
 
-阈值不进 `conf/`——单一事实源在 `QualityChecks`，改阈值改常量 + 契约表。
+阈值不进 `../../conf`——单一事实源在 `QualityChecks`，改阈值改常量 + 契约表。
 
 ### 4.5 脚本与文档
 
-`infra/prometheus/rules/lake-slo.yml`（`owner` 透传）、`infra/alertmanager/alertmanager.yml.example`
+`../../infra/prometheus/rules/lake-slo.yml`（`owner` 透传）、`infra/alertmanager/alertmanager.yml.example`
 （按 `owner` 路由 + `-` 兜底）、`infra/README.md`、`docs/INGEST_CONTRACT.md`（质量契约表 §6）、
 `lake-service/src/main/resources/application.yml`（注释态 `# show: quality`）、`lake-ui`（治理页趋势展开 + `runId` 跳作业）、
 [OBSERVABILITY.md](OBSERVABILITY.md)（gauge 语义、按 `scope` 选区、告警路由）、

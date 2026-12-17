@@ -1,7 +1,7 @@
 # G01_DESIGN — 真实数据接入与入湖契约的实施方案
 
 > 本文是 [PRODUCTION_GAP.md](PRODUCTION_GAP.md) §3.1「G01」的配套实施稿，回答「怎么实现、怎么验收」；
-> 验收口径仍以 gap 表为准。源表登记与待上游确认项在 [INGEST_CONTRACT.md](INGEST_CONTRACT.md)。
+> 验收口径仍以 gap 表为准。源表登记与待上游确认项在 [INGEST_CONTRACT.md](../INGEST_CONTRACT.md)。
 > 状态：主体已落地（2026-12，`93783e5` + `b90435f`）；G01.4 挂起，等真实到达规律。
 
 ## 1. 结论
@@ -35,7 +35,7 @@ G01 的落点不是「换成更真实的假数据」，而是把边界钉死：
 
 | 子任务 | 本次落地 | 仍未覆盖 |
 |---|---|---|
-| G01.1 接入模式登记 | `INGEST_CONTRACT.md` §2 的源表登记表 | 真实字段、delete 策略、一致性语义待上游评审 |
+| G01.1 接入模式登记 | `../INGEST_CONTRACT.md` §2 的源表登记表 | 真实字段、delete 策略、一致性语义待上游评审 |
 | G01.2 落地区解耦 | `IngestJob` 只读外部目录；缺目录/无文件/非目录明确失败；造数拆到 `FixtureSourceJob` | 真实上游目录的验收（需要数据） |
 | G01.3 schema 契约 | `IngestSchemaGuard` + V4 自动加列 + 并发冲突重试 + 显式列清单 INSERT | 额外列不再提供时目前是「不写、读成 NULL」，不是硬拒绝；需上游契约确认 |
 | G01.4 水位线 | 日常 `ingest` 用 `max(source_dt)` 定义读窗口起点（P1，2026-12-12） | 到齐判定、迟到阈值、异常区全部挂起 |
@@ -76,7 +76,7 @@ platform.ingest.allow-fixture=false    # 生产固定 false
   `file://` URI、catalog 不是 hive / 对象存储；
 - `source.uri` 缺失且 CLI 未覆盖时，按「缺少必填配置」直接失败。
 
-> CI 与 `bin/stack.sh` 用 `external` 模式指向夹具目录，是为了验证「列文件 → 缺目录失败 → 写 bronze」
+> CI 与 `../../bin/stack.sh` 用 `external` 模式指向夹具目录，是为了验证「列文件 → 缺目录失败 → 写 bronze」
 > 这条真实接入路径，不是把 `fixture` 通道混进生产配置。
 
 #### 3.1.2 文件发现与失败语义
@@ -109,14 +109,14 @@ platform.ingest.allow-fixture=false    # 生产固定 false
 - 生成规则确定：业务日期作随机种子，同一天重跑得到同一份数据；
 - 默认 `--days 7` × `--orders-per-day 2000`，含约 3% 重复单与 10% 迟到记录。
 
-已声明 schema 与目录约定登记在 [data/fixtures/orders/README.md](../data/fixtures/orders/README.md)。
+已声明 schema 与目录约定登记在 [data/fixtures/orders/README.md](../../data/fixtures/orders/README.md)。
 
 #### 3.1.4 页面触发自动补落地区
 
 页面上的作业卡片不应要求人手填路径。`BatchJobService.withIngestSource(...)` 在提交时：
 
 - 只对 `ingest` / `all` 生效；
-- 读 `lake.batch.ingest-source`（默认 `data/fixtures/orders`，留空则完全不追加）；
+- 读 `lake.batch.ingest-source`（默认 `../../data/fixtures/orders`，留空则完全不追加）；
 - 命令模板里已经带 `--ingest-source` 时不重复追加；
 - 追加值用双引号包住，兼容带空格的本地路径。
 
@@ -259,7 +259,7 @@ INSERT INTO bronze (...) SELECT ...
 
 - CLI 已可用：`bin/dev-batch.sh --job ingest --backfill ...`，终态直接落 `ops.batch_runs`；
 - 服务侧回填入口属于 G02.4：由 `logical_date` / `run_kind` 的提交契约决定，G01 只定义作业侧
-  `--backfill` 参数；`bin/scheduled-batch.sh` 对业务写入作业按 `lake-<job>-<date>` 生成幂等键，
+  `--backfill` 参数；`../../bin/scheduled-batch.sh` 对业务写入作业按 `lake-<job>-<date>` 生成幂等键，
   对只读/审计作业按服务端语义不带键（每次都真跑）。详见 [G02_DESIGN.md](G02_DESIGN.md) §3.1。
 
 ### 3.4 G01.5 重复投递与恢复语义
@@ -292,14 +292,14 @@ detail = total=..., distinct=..., duplicate_rows=...
 ### 3.5 G01.4 水位线与迟到阈值（挂起）
 
 日常 `ingest` 的**读取窗口**已改为从 bronze 的 `max(source_dt)` 水位线之后增量读（`--days` 保留为显式覆盖，
-无水位线时回退 7 天；见 [PIPELINE_CALENDAR_DESIGN.md](PIPELINE_CALENDAR_DESIGN.md) P1）。但这个水位线只是
+无水位线时回退 7 天；见 [PIPELINE_CALENDAR_DESIGN.md](../PIPELINE_CALENDAR_DESIGN.md) P1）。但这个水位线只是
 「**已经入湖到哪一天**」的窗口起点，不是「数据已齐」判定：
 
 - 水位线来自已提交的 bronze 行，回填 / 重投会改变它，不能当迟到阈值；
 - 窗口内只要有一个 parquet 就继续，无法回答「某逻辑日到齐没有」；
 - 迟到数据已经由 Iceberg 的 `days(event_time)` 隐藏分区自动归位，**不要**改成按落地日期分区。
 
-要落地 G01.4，先拿到 [INGEST_CONTRACT.md](INGEST_CONTRACT.md) §4 的六个答案：
+要落地 G01.4，先拿到 [INGEST_CONTRACT.md](../INGEST_CONTRACT.md) §4 的六个答案：
 到齐时间与时区、到齐信号（`_SUCCESS` / manifest / checkpoint / 通知）、迟到阈值与异常区策略、
 一天内多次补投、物理删除/软删语义、历史回填的标记方式。
 
@@ -311,7 +311,7 @@ detail = total=..., distinct=..., duplicate_rows=...
 
 ## 4. 变更清单汇总
 
-### 4.1 SQL 模板（`platform-common/src/main/resources/sql/`）
+### 4.1 SQL 模板（`../../platform-common/src/main/resources/sql`）
 
 | 文件 | 内容 | 状态 |
 |---|---|---|
@@ -337,7 +337,7 @@ detail = total=..., distinct=..., duplicate_rows=...
 | `BatchJobService.withIngestSource` | `server/batch/service/` | 页面触发补落地区参数 |
 | `LakeProperties.Batch.ingestSource` | `server/config/` | 服务配置绑定 |
 
-命名遵守 [NAMING.md](NAMING.md)：不新增 `Manager/Helper/Util/Impl`；守卫用 `Guard`、
+命名遵守 [NAMING.md](../NAMING.md)：不新增 `Manager/Helper/Util/Impl`；守卫用 `Guard`、
 渲染入口用 `Sql`、服务层方法用动词开头。
 
 ### 4.3 配置
@@ -348,14 +348,14 @@ detail = total=..., distinct=..., duplicate_rows=...
 | `platform.ingest.mode` | `external` | `external` / `fixture` |
 | `platform.ingest.format` | `parquet` | 当前只支持 parquet |
 | `platform.ingest.allow-fixture` | `false` | 生产固定 false |
-| `lake.batch.ingest-source` | `data/fixtures/orders` | 页面触发 `ingest` / `all` 自动追加；留空不追加 |
+| `lake.batch.ingest-source` | `../../data/fixtures/orders` | 页面触发 `ingest` / `all` 自动追加；留空不追加 |
 
-`conf/platform.properties.example` 固定 `external + allow-fixture=false`；
+`../../conf/platform.properties.example` 固定 `external + allow-fixture=false`；
 `conf/platform.fixture.properties` 是本地演示/测试专用。
 
 ### 4.4 脚本与文档
 
-`bin/dev-batch.sh`（已有参数透传）、`conf/platform.fixture.properties`、
+`../../bin/dev-batch.sh`（已有参数透传）、`conf/platform.fixture.properties`、
 `data/fixtures/orders/README.md`、[README.md](../README.md)、[INGEST_CONTRACT.md](INGEST_CONTRACT.md)、
 [ARCHITECTURE.md](ARCHITECTURE.md)、HLD 的入湖章节，以及本文件。
 

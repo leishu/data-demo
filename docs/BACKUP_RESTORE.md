@@ -1,7 +1,7 @@
 # 备份、恢复与容灾 runbook（G03 最小实现）
 
 本文件是 G03_DESIGN §5.1「最小实现」的可执行 runbook：**每日一份冷备份 → 空环境能恢复 → 恢复后只读校验 → 清理类操作不会在没有备份时误删**。
-设计取舍与背景见 [G03_DESIGN.md](G03_DESIGN.md)，存储保留/生命周期见 [STORAGE.md](STORAGE.md)。
+设计取舍与背景见 [G03_DESIGN.md](gap/G03_DESIGN.md)，存储保留/生命周期见 [STORAGE.md](STORAGE.md)。
 
 最小实现只覆盖三类恢复单元：**HMS 元数据库 / 服务状态库（同一 Postgres dump）**、**warehouse（湖表数据文件 + Iceberg metadata）**、**非密配置校验和**。
 不做 HA、跨区复制、表级恢复、完整审批流和演练 CI；演练记录手工写入 `docs/drills/YYYY-MM-DD.md`。

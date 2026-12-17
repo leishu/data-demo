@@ -1460,7 +1460,7 @@ P1 第一条依赖本设计的口径：水位线本身就是"上游最新一天"
    量级不大，但没有 retention 就会从"事实"退化成"日志"；P1 已由 `retention` 作业按 `checked_ms`
    保留 30 天（只删 `INVENTORY`，GATE 行不动——`check_kind` 让这条清理可以写得精确）。
 6. **跨作业 `run_id` 不能对齐**：回填的 `run_id` 是按作业编的（`lake-backfill-<job>-<date>`），
-   `ingest` 与 `transform` 拿不到同一个批次 ID（`G02_BACKFILL_DESIGN.md` §4.1 已记录）。
+   `ingest` 与 `transform` 拿不到同一个批次 ID（`gap/G02_BACKFILL_DESIGN.md` §4.1 已记录）。
    所以页面只能按 `logical_date` 关联运行，不能按 `run_id` 串成 DAG；抽屉里要把这一点写成说明，
    免得有人拿 `run_id` 去 join 然后发现对不上。
 7. **`arrivedBytes` 是"目录当前大小"，不是"新增字节"**：上游往同一目录追加文件时它跟着变大，

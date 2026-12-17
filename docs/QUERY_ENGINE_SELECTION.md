@@ -6,7 +6,7 @@
 
 - 评估日期：2026-12-04
 - 评估对象：查询引擎（即席查询 + 服务层查询 + 治理元数据查询）
-- 相关文档：[ARCHITECTURE.md](ARCHITECTURE.md)、[PRODUCTION_GAP.md](PRODUCTION_GAP.md)、[SECURITY.md](SECURITY.md)、[STORAGE.md](STORAGE.md)
+- 相关文档：[ARCHITECTURE.md](ARCHITECTURE.md)、[PRODUCTION_GAP.md](gap/PRODUCTION_GAP.md)、[SECURITY.md](SECURITY.md)、[STORAGE.md](STORAGE.md)
 
 ---
 
@@ -79,10 +79,10 @@
 ## 4. 为什么当前不建议替换
 
 1. **规模没到。** 仓库里 silver 约 1.4 万行，gold 已经是预聚合表；Trino 单机 768MB 堆即可运行（`infra/trino/etc/jvm.config`）。这个量级换 MPP 不会更快，只会多一套集群。
-2. **性能瓶颈通常不在引擎。** Trino 慢的常见原因是对象存储 listing、小文件多、manifest 膨胀、缺少分区裁剪，而不是 Trino 本身。本仓库已经在做 `rewrite_data_files` / `rewrite_manifests` / `expire_snapshots`（见 [ARCHITECTURE.md](ARCHITECTURE.md) §3），[PRODUCTION_GAP.md](PRODUCTION_GAP.md) 的 G09.2 也明确「高频聚合走 gold 预聚合或物化视图」。**先做数据布局和预聚合，比换引擎便宜一个数量级。**
+2. **性能瓶颈通常不在引擎。** Trino 慢的常见原因是对象存储 listing、小文件多、manifest 膨胀、缺少分区裁剪，而不是 Trino 本身。本仓库已经在做 `rewrite_data_files` / `rewrite_manifests` / `expire_snapshots`（见 [ARCHITECTURE.md](ARCHITECTURE.md) §3），[PRODUCTION_GAP.md](gap/PRODUCTION_GAP.md) 的 G09.2 也明确「高频聚合走 gold 预聚合或物化视图」。**先做数据布局和预聚合，比换引擎便宜一个数量级。**
 3. **运维成本不匹配。** 开发机只有 15G 内存，Trino 只给了 768MB；StarRocks / Doris 生产可用至少要 FE + BE 多节点，BE 内存起步通常 16–32GB。单机跑一个「能演示」的 StarRocks 很容易，但它不代表真实性能，也证明不了换引擎的价值。
 4. **厂商 benchmark 不能直接外推。** StarRocks 官方宣称 TPC-DS 1TB 比 Trino 快 5–7 倍，但那是 vendor benchmark、特定数据布局和缓存状态；gold 表只有几千行时跑不出这个差距。**要在自己的数据、自己的 SQL 上压测。**
-5. **治理和安全要重做。** `rules.json`、列掩码、脱敏视图、审计、配额、`SqlGuard` 都是围绕 Trino 建的；换引擎等于把 [PRODUCTION_GAP.md](PRODUCTION_GAP.md) 的 G04 安全闭环再实现一遍。
+5. **治理和安全要重做。** `rules.json`、列掩码、脱敏视图、审计、配额、`SqlGuard` 都是围绕 Trino 建的；换引擎等于把 [PRODUCTION_GAP.md](gap/PRODUCTION_GAP.md) 的 G04 安全闭环再实现一遍。
 6. **一致性风险。** 如果为了让 StarRocks 快而把 gold 同步到它的内部表，就多了一份数据、一个刷新链路和一个一致性窗口，与「Iceberg 是唯一事实源」的架构决策冲突。
 
 ---

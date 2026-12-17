@@ -56,7 +56,7 @@
 - `silver.dt = CAST(event_time AS DATE)`（`bronze_to_silver.sql:23`），`gold` 按 `dt` 分区
   （`30_gold_daily_revenue.sql:14`），`silver` 按 `days(event_time)` 分区（`20_silver_orders.sql:16`）。
 - Spark 会话时区由 `platform.spark.timezone` 控制，默认 UTC（`PlatformConfig.java:183`）。本文的
-  全部日期语义都建立在 UTC 上；改时区配置就等于改契约，必须同步改这里和 `docs/ARCHITECTURE.md`。
+  全部日期语义都建立在 UTC 上；改时区配置就等于改契约，必须同步改这里和 `../ARCHITECTURE.md`。
 
 ### 3.2 「只重算一天」逐层定义
 
@@ -246,7 +246,7 @@ PR3 要在注释里注明它仍是占位值。
 
 ### 5.3 数据模型：锁表只记归属，不引入第二套 TTL
 
-新增状态库 DDL `lake-service/src/main/resources/sql/state/46_batch_pipeline_locks.sql`，并在
+新增状态库 DDL `../../lake-service/src/main/resources/sql/state/46_batch_pipeline_locks.sql`，并在
 `StateDbDdl` / `StateDbTables`（`PIPELINE_LOCKS = "lake_batch.batch_pipeline_locks"`）登记：
 
 ```sql
@@ -353,7 +353,7 @@ DAG，并发度损失几乎为零；`maintain` 建议继续放在与日常错开
 管道的互斥解决了窗口，但 bronze 的删写仍是两次提交；后续可以把删除+写入合成单次 MERGE（或先写新行、
 再按更早的 `ingest_time` 删旧行）进一步消除窗口。
 
-**直接跑 CLI 绕过租约**：`bin/dev-batch.sh` 不经过服务端，租约只约束服务端派发的运行。写入作业只能在
+**直接跑 CLI 绕过租约**：`../../bin/dev-batch.sh` 不经过服务端，租约只约束服务端派发的运行。写入作业只能在
 确定没有服务实例调度时这样跑；这条要写进 §7 和 README。
 
 ### 5.7 被否决的方案
@@ -408,7 +408,7 @@ bin/dev-batch.sh --job transform --logical-date 2026-12-01
 bin/scheduled-batch.sh --job transform --date 2026-12-01 --kind backfill --wait
 ```
 
-> 直接跑 `bin/dev-batch.sh` 不经过服务端租约，写入作业只能在确定没有服务实例调度时使用（见 §5.6）。
+> 直接跑 `../../bin/dev-batch.sh` 不经过服务端租约，写入作业只能在确定没有服务实例调度时使用（见 §5.6）。
 
 ## 8. 验收与测试
 
@@ -442,7 +442,7 @@ bin/scheduled-batch.sh --job transform --date 2026-12-01 --kind backfill --wait
 - 接管顺序：fake executor 记录调用序列，断言 cancel 早于 release；cancel 返回 false 时既不 release 也不落假终态；
 - `finish` / `adoptTerminal` 释放租约；`markLost` 与 `requeue` **不释放**（终态不等于写者已停）。
 
-### 8.4 端到端（`bin/smoke.sh` / Airflow 手动）
+### 8.4 端到端（`../../bin/smoke.sh` / Airflow 手动）
 
 回填 DAG 跑一天，同时触发日常链：断言同一时刻只有一个 `transform` 处于 RUNNING，且其他日期的 gold 行数/校验和在回填前后不变。
 
@@ -493,8 +493,8 @@ PR3 之后不传逻辑日时 SQL 逐字节不变。有意改模板时用
 ## 11. 文档同步
 
 - `G02_DESIGN.md` §3.6：加本文指针，保留缺口表；
-- `scheduler/README.md`：回填 DAG 的说明从「运行记录层隔离」改为「数据层也按日收窄」，并写清 PR4 前的并发约束；
-- `docs/GLOSSARY.md`：补「逻辑日」「回填隔离」「管道租约」；
-- `docs/NAMING.md`：新增类型按角色命名，例如 `PipelineLease`（领域名词，不加后缀）、`PipelineLeaseStore`
+- `../../scheduler/README.md`：回填 DAG 的说明从「运行记录层隔离」改为「数据层也按日收窄」，并写清 PR4 前的并发约束；
+- `../GLOSSARY.md`：补「逻辑日」「回填隔离」「管道租约」；
+- `../NAMING.md`：新增类型按角色命名，例如 `PipelineLease`（领域名词，不加后缀）、`PipelineLeaseStore`
   （存储，实现在 `store/`）、`LogicalDateRange`（领域名词）；不发明 `Manager/Helper/Util/Impl`；
 - `application.yml`：不改命令模板。

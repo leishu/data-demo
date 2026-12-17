@@ -9,14 +9,14 @@ lake-service 用 Micrometer 埋点，同时暴露 `GET /actuator/metrics`（人�
 `GET /api/audit` 分页查库（QUERY 或 AUDITOR 角色都可以，`admin` 不行），返回分页信封
 `{items, nextCursor, source, degraded}`；库不可用时 `source=buffer` + `degraded=true`，业务接口不 500。
 每条事件写 `chain_id / seq / prev_hash / hash`（哈希链覆盖全部 canonical 列），用 `bin/audit-verify.sh`
-或 `GET /api/audit/verify`（需 AUDITOR）校验；详见 [G04_DESIGN.md](G04_DESIGN.md) §3.7 / §3.8。
+或 `GET /api/audit/verify`（需 AUDITOR）校验；详见 [G04_DESIGN.md](gap/G04_DESIGN.md) §3.7 / §3.8。
 
 保留期清理是唯一合法的删除路径：`--job audit-retention`（spark-batch，默认 dry-run，`--execute --approval`
 才真删，用独立维护账号 `lake_audit_maintenance` 直连审计库）。每批先写 `audit.purged`（带被删区间的
 `chain_id / last_seq / last_hash / rows / approval`）再删，`legal_hold=true` 永不删；删掉链前缀后，
 校验先用库里 `seq-1` 的行对齐，查不到再按证据里的 `(last_seq, last_hash)` 对齐——所以
 「按保留期删旧数据」不会被误判成「有人删了证据」，而证据本身被改 / 缺失依然报断链（退出码 4）。
-命令见上方验证节与 [G04_DESIGN.md](G04_DESIGN.md) §3.7.5 / §3.8.6。
+命令见上方验证节与 [G04_DESIGN.md](gap/G04_DESIGN.md) §3.7.5 / §3.8.6。
 
 ## 指标清单
 

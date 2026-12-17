@@ -70,7 +70,7 @@ bin/dev-batch.sh --job maintain --cleanup --approval OPS-1234 --orphan-retention
 > 没审批 / 没新鲜备份都退出码 4，不会跑到 Spark 上删任何东西。见 [BACKUP_RESTORE.md](BACKUP_RESTORE.md)。
 
 > **本文讲的都是「快照保留」和「引用感知清理」，不是备份**。同一套 metadata / 对象存储出问题时，
-> 快照会一起没；灾难恢复要靠独立的备份桶 + `pg_dump`，见 [G03_DESIGN.md](G03_DESIGN.md) 与
+> 快照会一起没；灾难恢复要靠独立的备份桶 + `pg_dump`，见 [G03_DESIGN.md](gap/G03_DESIGN.md) 与
 > [BACKUP_RESTORE.md](BACKUP_RESTORE.md)（RPO 24h / RTO 4h、同批次恢复、`restore-verify` 校验）。
 > 三者（快照保留 / 备份保留 / 业务保留）的区别和保留期下界在 G03_DESIGN §3.3.1、§3.3.2 里定。
 

@@ -1,7 +1,7 @@
 # infra/gateway — 网关头契约示例（G04.1）
 
 lake-service 的 `external` 模式只认**网关注入**的身份头（见 [docs/SECURITY.md](../../docs/SECURITY.md) §1 与
-[docs/G04_DESIGN.md](../../docs/G04_DESIGN.md) §3.1.3）。网关必须做三件事，缺一件就等于把授权交给调用方：
+[docs/G04_DESIGN.md](../../docs/gap/G04_DESIGN.md) §3.1.3）。网关必须做三件事，缺一件就等于把授权交给调用方：
 
 1. **剥离**：入站请求先删掉这些头，再写入自己算的值（不是「有就覆盖、没有就透传」）：
    `X-Forwarded-User`、`X-Auth-Request-User`、`X-Forwarded-Roles`、`X-Auth-Shared-Secret`、

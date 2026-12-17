@@ -32,7 +32,7 @@ bin/scheduled-batch.sh --job show --dry-run     # 不联网，只看会生成什
 
 通过 `Idempotency-Key` + `X-Logical-Date` + `X-Run-Kind` 头传给服务。
 同一 `(job, date, kind)` 的重试只会拿到同一条运行记录，不会重复执行。
-同一逻辑日的 daily 与 backfill 是两条独立运行（运行记录层互不覆盖；数据层见 `docs/G02_DESIGN.md` 3.6）。
+同一逻辑日的 daily 与 backfill 是两条独立运行（运行记录层互不覆盖；数据层见 `../docs/gap/G02_DESIGN.md` 3.6）。
 
 「一天能跑几次」由作业的运行语义决定，不是由日期决定：
 
@@ -104,7 +104,7 @@ airflow dags trigger lakehouse_backfill \
 对业务写入作业恒为一条（`run_seq=1`），重复提交返回已有运行，换日期才是新回填。
 回填作业的 `--logical-date` 由服务端通过 `BATCH_LOGICAL_DATE` 注入；transform / quality 按日收窄，
 显式传 `--days` 会与逻辑日冲突报错。若用 `bin/dev-batch.sh` 直接跑写入作业而不经过服务端，
-不会产生管道租约，请先确认没有服务实例在调度（见 `docs/G02_BACKFILL_DESIGN.md` §5.6）。
+不会产生管道租约，请先确认没有服务实例在调度（见 `../docs/gap/G02_BACKFILL_DESIGN.md` §5.6）。
 
 ## DolphinScheduler
 

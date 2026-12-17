@@ -1,12 +1,12 @@
 # PRODUCTION_GAP — 从 demo 到生产的差距分析
 
-面向 decide「这个脚手架能不能上生产、还差什么」的人。README 讲「怎么做」，[ARCHITECTURE.md](ARCHITECTURE.md) 讲「为什么这样设计」，本文只回答一个问题：**demo 已覆盖哪些、还缺哪些、按什么顺序补**。
+面向 decide「这个脚手架能不能上生产、还差什么」的人。README 讲「怎么做」，[ARCHITECTURE.md](../ARCHITECTURE.md) 讲「为什么这样设计」，本文只回答一个问题：**demo 已覆盖哪些、还缺哪些、按什么顺序补**。
 
 本文是现状评估，不是实施承诺；每条 gap 都给出「验收信号」，补没补上用信号判断，不靠感觉。
 
 ## 1. 评估范围与基线
 
-评估对象：`platform-common` / `spark-batch` / `lake-adhoc` / `lake-service` / `lake-ui` 及 `infra/`、`scheduler/`、`.github/`。
+评估对象：`platform-common` / `spark-batch` / `lake-adhoc` / `lake-service` / `lake-ui` 及 `../../infra`、`scheduler/`、`.github/`。
 
 **demo 的定位**：能本地三条命令跑通、能一键切集群（改 1–3 个配置项）、能把「查 / 跑 / 治理 / 观测」的链路演示完整。它解决的是「湖仓脚手架的正确姿势」，不是「某个具体业务的数据平台」。
 
@@ -44,10 +44,10 @@
 #### G01 — 真实数据接入与摄取（最高优先级）
 
 > 实施方案（已落地）见 [G01_DESIGN.md](G01_DESIGN.md)：落地区边界、schema 契约、回填隔离、重复量观测与 PR 拆分。
-> 本文只保留「缺什么、验收信号是什么」，怎么落以设计稿为准；源表登记见 [INGEST_CONTRACT.md](INGEST_CONTRACT.md)。
-> 到达与分层进度的可见性（G01.7）设计见 [PIPELINE_CALENDAR_DESIGN.md](PIPELINE_CALENDAR_DESIGN.md)（已定稿，P0/P1 已落地）。
+> 本文只保留「缺什么、验收信号是什么」，怎么落以设计稿为准；源表登记见 [INGEST_CONTRACT.md](../INGEST_CONTRACT.md)。
+> 到达与分层进度的可见性（G01.7）设计见 [PIPELINE_CALENDAR_DESIGN.md](../PIPELINE_CALENDAR_DESIGN.md)（已定稿，P0/P1 已落地）。
 
-**现状（代码锚点，本文写作时的旧实现）**：旧版 `spark-batch/.../job/IngestJob.java` 自己生成 `data/raw/orders/dt=YYYY-MM-DD/` 的 Parquet（`overwrite` 写整目录），再只读本次生成的目录追加进 bronze。旧注释明确写了两层语义：「raw 目录是覆盖，bronze 是 INSERT INTO 纯追加；ODS 自身只追加、不保证幂等」，去重交给 DWD 的 MERGE；故意注入 3% 重复 + 10% 迟到，固定窗口 `--days 7`。**当前已改造**为只读外部落地目录，造数迁到显式 `FixtureSourceJob`（见 [INGEST_CONTRACT.md](INGEST_CONTRACT.md)）。
+**现状（代码锚点，本文写作时的旧实现）**：旧版 `spark-batch/.../job/IngestJob.java` 自己生成 `data/raw/orders/dt=YYYY-MM-DD/` 的 Parquet（`overwrite` 写整目录），再只读本次生成的目录追加进 bronze。旧注释明确写了两层语义：「raw 目录是覆盖，bronze 是 INSERT INTO 纯追加；ODS 自身只追加、不保证幂等」，去重交给 DWD 的 MERGE；故意注入 3% 重复 + 10% 迟到，固定窗口 `--days 7`。**当前已改造**为只读外部落地目录，造数迁到显式 `FixtureSourceJob`（见 [INGEST_CONTRACT.md](../INGEST_CONTRACT.md)）。
 
 **不做会怎样**：造数绕过了接入的全部难点。上线后第一波数据事故几乎都出在这里，而且会一路污染到 gold，等报表被发现时已经很难回溯。
 
@@ -63,7 +63,7 @@
 
 **可直接复用的 demo 能力**：隐藏分区（`days(event_time)`）让迟到数据自动归位、BRONZE 的 `run_id` 溯源、DWD 的 MERGE 去重逻辑。**不要重造这三件事。**
 
-**按真实数据依赖拆分（当前状态，详见 [INGEST_CONTRACT.md](INGEST_CONTRACT.md)）**：
+**按真实数据依赖拆分（当前状态，详见 [INGEST_CONTRACT.md](../INGEST_CONTRACT.md)）**：
 
 | 子任务 | 数据依赖 | 当前可执行结论 |
 |---|---|---|
@@ -82,7 +82,7 @@
 > 实施方案（设计稿）见 [G02_DESIGN.md](G02_DESIGN.md)：职责边界、数据模型、退出码契约与 PR 拆分。
 > 本文只保留「缺什么、验收信号是什么」，怎么落以设计稿为准。
 
-**现状（代码锚点）**：`JobDispatcher` 按提交顺序认领，名额检查（`batch_counters` 条件加一）与认领（`FOR UPDATE SKIP LOCKED`）在同一事务内原子完成，不抢全局行锁；`scheduler/README.md` 的 Airflow `lakehouse_daily`（01:00，`ingest → transform`）、`lakehouse_maintain`（周日 04:00 单独跑），`bin/scheduled-batch.sh` 用 `lake-<job>-<逻辑日期>` 做幂等键，失败靠退出码（0/1/2）。服务侧 `RunningRunRegistry` + 60s 对账负责僵死作业收敛。
+**现状（代码锚点）**：`JobDispatcher` 按提交顺序认领，名额检查（`batch_counters` 条件加一）与认领（`FOR UPDATE SKIP LOCKED`）在同一事务内原子完成，不抢全局行锁；`../../scheduler/README.md` 的 Airflow `lakehouse_daily`（01:00，`ingest → transform`）、`lakehouse_maintain`（周日 04:00 单独跑），`bin/scheduled-batch.sh` 用 `lake-<job>-<逻辑日期>` 做幂等键，失败靠退出码（0/1/2）。服务侧 `RunningRunRegistry` + 60s 对账负责僵死作业收敛。
 
 **不做会怎样**：这是「定时盲跑」——上游没数据也照跑，产出一个「成功但缺数据」的结果，比失败更危险。
 
@@ -101,11 +101,11 @@
 #### G03 — 备份、恢复与容灾
 
 > 实施方案（设计稿）见 [G03_DESIGN.md](G03_DESIGN.md)：恢复单元、RPO/RTO、元数据/数据备份与恢复流程、HA、演练与误删防护。
-> 最小实现（§5.1）已落地五块：恢复目标与 runbook 见 [BACKUP_RESTORE.md](BACKUP_RESTORE.md)、冷备份 `bin/backup.sh`、
+> 最小实现（§5.1）已落地五块：恢复目标与 runbook 见 [BACKUP_RESTORE.md](../BACKUP_RESTORE.md)、冷备份 `../../bin/backup.sh`、
 > 恢复 `bin/restore.sh`、只读校验 `restore-verify` + 状态重置 SQL、`maintain --cleanup` / `retention --execute` / `stack.sh clean` 的审批与新鲜备份门。
 > 本文只保留「缺什么、验收信号是什么」，怎么落以设计稿为准。
 
-**现状（代码锚点）**：Iceberg 快照 + 时间旅行（`sql/adhoc/04_time_travel.sql`）、`MaintainJob` 的 `expire_snapshots`；状态库 DDL 在 `lake-service/src/main/resources/sql/state/`。最小闭环已有 `bin/backup.sh` / `bin/restore.sh` / `RestoreVerifyJob` / `sql/state/60_restore_reset.sql`（RPO 24h、RTO 4h、同批次冷备份）；跨区复制、组件 HA 与季度演练制度化尚未覆盖。
+**现状（代码锚点）**：Iceberg 快照 + 时间旅行（`../../sql/adhoc/04_time_travel.sql`）、`MaintainJob` 的 `expire_snapshots`；状态库 DDL 在 `lake-service/src/main/resources/sql/state/`。最小闭环已有 `bin/backup.sh` / `bin/restore.sh` / `RestoreVerifyJob` / `sql/state/60_restore_reset.sql`（RPO 24h、RTO 4h、同批次冷备份）；跨区复制、组件 HA 与季度演练制度化尚未覆盖。
 
 **不做会怎样**：**快照不是备份**——同一个 catalog / 对象存储出问题，快照一起没。RPO/RTO 没定义，出事时才知道恢复不了。
 
@@ -128,7 +128,7 @@
 > 行级过滤、明文后门拆分、密钥轮转、PII 发现、DSAR、集中审计 `lake_audit.events` 与防篡改。
 > 本文只保留「缺什么、验收信号是什么」，怎么落以设计稿为准。
 
-**现状（代码锚点）**：[SECURITY.md](SECURITY.md) 写得最清楚——`local` 模式 Basic 静态账号（另有 `admin` 的 `OPS` 角色管 actuator 写操作）；`external` 模式信任网关注入的 `X-Auth-Shared-Secret` / `X-Forwarded-User` / `X-Forwarded-Roles`，fail closed；Trino LDAP + `rules.json` 表级授权 + 列掩码（`MaskingCatalog` 单一事实源）；脱敏视图 `*_masked` / `*_restricted`；审计事件 + 可选 AES-256 原文保险箱。审计本身仍是 demo 级：`AuditService.record` 只写本机 `logs/audit.log` + 每实例 200 条内存环形缓冲（`AuditBuffer`），`GET /api/audit` 读的是这份内存态——重启即丢、多实例各看各的，AUDITOR 实际只能查最近 200 条（[OBSERVABILITY.md](OBSERVABILITY.md) 有写明）。文档明确提示：**演示 AUDITOR 明文采样需给 `lake_service` 基础表 SELECT，这会让 `/api/query` 也能读到明文，生产默认不开**。
+**现状（代码锚点）**：[SECURITY.md](../SECURITY.md) 写得最清楚——`local` 模式 Basic 静态账号（另有 `admin` 的 `OPS` 角色管 actuator 写操作）；`external` 模式信任网关注入的 `X-Auth-Shared-Secret` / `X-Forwarded-User` / `X-Forwarded-Roles`，fail closed；Trino LDAP + `rules.json` 表级授权 + 列掩码（`MaskingCatalog` 单一事实源）；脱敏视图 `*_masked` / `*_restricted`；审计事件 + 可选 AES-256 原文保险箱。审计本身仍是 demo 级：`AuditService.record` 只写本机 `../../logs/audit.log` + 每实例 200 条内存环形缓冲（`AuditBuffer`），`GET /api/audit` 读的是这份内存态——重启即丢、多实例各看各的，AUDITOR 实际只能查最近 200 条（[OBSERVABILITY.md](OBSERVABILITY.md) 有写明）。文档明确提示：**演示 AUDITOR 明文采样需给 `lake_service` 基础表 SELECT，这会让 `/api/query` 也能读到明文，生产默认不开**。
 
 **不做会怎样**：静态口令 / 视图掩码是兜底，拦不住有权限的人直连基础表；缺行级权限和合规闭环，审计签字过不了。
 
@@ -140,18 +140,18 @@
 | G04.4 | 密钥管理 | shared-secret / S3 密钥进 Vault 或 KMS，定期轮转，不进配置文件与镜像 | 配置里无明文密钥；轮转一次不需要改代码或重启集群 | G04.1 | 3–5 |
 | G04.5 | PII 自动发现与分级 | 当前 `MaskingCatalog` 是人工登记；补自动扫描打标，新表含疑似 PII 列默认掩码 | 新建一张含疑似 PII 列的表，自动打标并默认走掩码视图，无需手改 Java | G06 | 5–8 |
 | G04.6 | 数据主体权利流程 | 访问权 / 删除权的自动化路径：Iceberg 行级 delete + 审计留痕 + 结果可导出 | 一次删除权请求从受理到执行到留证走完全流程 | G04.2 | 5–8 |
-| G04.7 | 审计防篡改 | `logs/audit.log` + 内存环形缓冲是 demo 级；生产写不可篡改/只追加存储，保留期符合合规 | 审计记录无法被应用账号修改；抽查能还原「谁在何时做了什么」 | G04.4, G04.8 | 3–5 |
+| G04.7 | 审计防篡改 | `../../logs/audit.log` + 内存环形缓冲是 demo 级；生产写不可篡改/只追加存储，保留期符合合规 | 审计记录无法被应用账号修改；抽查能还原「谁在何时做了什么」 | G04.4, G04.8 | 3–5 |
 | G04.8 | 集中审计库与长期可查 | **缺口清单遗漏项**：审计事件只进本机文件 + 每实例 200 条内存缓冲，重启丢失、多实例割裂，`GET /api/audit` 只能看最近 200 条。改为写共享 Postgres `lake_audit.events`（复用现有 `event_id` / `actor` / 字段模型 / `sql_fp`，与 `lake_audit.query_text` 同库），`GET /api/audit` 分页查库；本机文件降级为兜底，不再作为唯一留存 | 重启或扩容实例后旧事件仍可按 `event_id` / 时间范围查到；单次查询不再受 200 条上限；某实例磁盘/日志不可用时审计仍可查；`table.sample` / `actuator.write` 等新事件同样入库 | G04.1 | 4–6 |
 
 **最小实现已落地（G04_DESIGN §5.1 三块，2026-12-16）**：
 - **G04.8 审计落库 + 分页**：`lake_audit.events`（迁移模板 `51_*` / `52_*`，含 `chain_id / seq / prev_hash / hash`）+
   `AuditEventStore` / `AuditEventWriter` / `AuditQueryService` + `GET /api/audit` keyset 分页
   （`limit` 上限 500、`nextCursor`、`from`/`to` UTC 日标签 + 90 天范围上限 + 降级到内存缓冲）；
-  本机 `logs/audit.log` 仍保留。每次查询记 `audit.read`。
-- **G04.1 认证头契约**：网关剥离清单 + `infra/gateway/` 示例；角色允许列表（未知角色丢弃 + 审计）；
+  本机 `../../logs/audit.log` 仍保留。每次查询记 `audit.read`。
+- **G04.1 认证头契约**：网关剥离清单 + `../../infra/gateway` 示例；角色允许列表（未知角色丢弃 + 审计）；
   `lake.security.trusted-proxies` + `ClientIdentity` 真实客户端地址解析；`AuthAttemptGuard` 扩到账号 + IP 两个维度
   并接入 `external`；`bin/security-smoke.sh`。
-- **G04.7 只追加 + 最小链校验**：应用账号 `lake_audit_app` 授权脚本（`infra/postgres/audit_roles.sql`，只 `INSERT`/`SELECT`）；
+- **G04.7 只追加 + 最小链校验**：应用账号 `lake_audit_app` 授权脚本（`../../infra/postgres/audit_roles.sql`，只 `INSERT`/`SELECT`）；
   全字段 canonical 哈希链（不用 `SELECT ... FOR UPDATE`）；`AuditChainService` + `GET /api/audit/verify` + `bin/audit-verify.sh`（断链退出码 4）。
 - **审计保留期清理（§3.7.5 唯一合法删除路径）**：`--job audit-retention`（spark-batch，独立维护账号
   `lake_audit_maintenance` 只 `SELECT/INSERT/DELETE`，无 `UPDATE`）；默认 dry-run，`--execute --approval` 才真删，
@@ -161,7 +161,7 @@
   外部锚点 / WORM / KMS 签名（G04.7 后半）、密钥托管与轮转（G04.4）、PII 发现与 DSAR。
   **没有外部锚点时不能对外宣称防篡改**：拥有超级用户的人可以重算整条链。
 
-**已从 gap 移除的边界**：脱敏视图原先只在启动时建一次，失败要等重启或手动 `bin/init-views.sh`；现在 `LakeViewDdl` 在后台线程异步建视图，失败按 `lake.views.*` 退避补建，Trino / 基础表晚就绪可自愈（见 [SECURITY.md](SECURITY.md) §4）。这条不再是生产 gap，清单只保留尚未解决的审计持久化问题。
+**已从 gap 移除的边界**：脱敏视图原先只在启动时建一次，失败要等重启或手动 `../../bin/init-views.sh`；现在 `LakeViewDdl` 在后台线程异步建视图，失败按 `lake.views.*` 退避补建，Trino / 基础表晚就绪可自愈（见 [SECURITY.md](SECURITY.md) §4）。这条不再是生产 gap，清单只保留尚未解决的审计持久化问题。
 
 **可直接复用**：`external` 模式的 fail-closed 设计、`SqlGuard` 只读白名单、脱敏视图 + 列掩码双层兜底、审计 SQL 指纹 + legal_hold。**这些方向都是对的，缺的是从「演示」收紧到「默认拒绝」。**
 
@@ -213,7 +213,7 @@
 
 #### G08 — 成本治理（FinOps）
 
-**现状**：有查询配额（并发 + 频率，429 / LISTEN 唤醒），但没有成本归属；`bin/storage-lifecycle.sh` 提供 bucket lifecycle 模板；`maintain` 有 `remove_orphan_files`。
+**现状**：有查询配额（并发 + 频率，429 / LISTEN 唤醒），但没有成本归属；`../../bin/storage-lifecycle.sh` 提供 bucket lifecycle 模板；`maintain` 有 `remove_orphan_files`。
 
 **不做会怎样**：规模上来后算不清谁花了钱，无法治理，也无法给业务做成本归因。
 
@@ -222,12 +222,12 @@
 | G08.1 | 成本标签 | 按 team / job / 账号打标签，复用 `batch_runs.run_id` 与审计 `actor` | 每条 Spark 作业和 Trino 查询都能归到责任团队 | — | 3–5 |
 | G08.2 | 用量采集 | 采集 Spark executor 时长、对象存储用量、Trino query stats，进 Prometheus | Grafana 有按团队/作业的成本视图 | G08.1 | 5–8 |
 | G08.3 | showback / chargeback | 出月度报表与异常告警 | 能按团队出月度成本报表，异常能定位到具体查询/作业 | G08.2 | 3–5 |
-| G08.4 | 冷热分层 | 复用 `bin/storage-lifecycle.sh`，把旧数据迁低频存储；与 retention / RPO 策略对齐 | 冷数据自动归档，热数据查询不受影响，成本下降可量化 | G03.3 | 3–5 |
+| G08.4 | 冷热分层 | 复用 `../../bin/storage-lifecycle.sh`，把旧数据迁低频存储；与 retention / RPO 策略对齐 | 冷数据自动归档，热数据查询不受影响，成本下降可量化 | G03.3 | 3–5 |
 | G08.5 | 成本型限流 | 把现有并发/频率配额扩展到「单查询成本上限」 | 超成本阈值的查询被拒或降级，返回明确提示 | G08.2 | 3–5 |
 
 #### G09 — 查询性能深化
 
-**现状**：隐藏分区裁剪（`sql/adhoc/03_partition_pruning.sql` 有 EXPLAIN 对比）、CoW、`rewrite_data_files` / `rewrite_manifests`、`IcebergTableMetrics` 采文件大小。
+**现状**：隐藏分区裁剪（`../../sql/adhoc/03_partition_pruning.sql` 有 EXPLAIN 对比）、CoW、`rewrite_data_files` / `rewrite_manifests`、`IcebergTableMetrics` 采文件大小。
 
 **不做会怎样**：表变大后即席查询延迟和成本明显上升，且没有定位手段。
 

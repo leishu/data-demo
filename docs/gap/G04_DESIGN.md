@@ -24,7 +24,7 @@ G04 的落点不是「再加一个登录页」或「把 `rules.json` 写得更�
   （`sessionUser` / 每用户 token 交换；`SET SESSION AUTHORIZATION` 只作 POC，不作主路径，见 §3.2.2–§3.2.3）。
 - **默认拒绝，不是默认放行。** 分析角色不授基础表 `SELECT`；未分类的新表默认不可读；
   服务账号只读视图与聚合表；`AUDITOR` 明文采样走独立 principal，不再给通用查询账号开基础表后门。
-- **审计先集中，再谈防篡改。** 当前审计只写本机 `logs/audit.log` + 每实例 200 条内存环形缓冲
+- **审计先集中，再谈防篡改。** 当前审计只写本机 `../../logs/audit.log` + 每实例 200 条内存环形缓冲
   （`AuditBuffer`），重启即丢、多实例割裂。G04.8 先把事件写进共享 `lake_audit.events`，
   G04.7 再加 append-only、哈希链和外部锚点；顺序反了会得到「不可篡改但只有 200 条」的假安全。
 - **密钥只放引用，不落配置、不进镜像、不进日志。** `shared-secret`、S3 / HMS / Trino 凭据、
@@ -34,8 +34,8 @@ G04 的落点不是「再加一个登录页」或「把 `rules.json` 写得更�
   新表 / 新列的发现结果要能自动生成掩码视图或列掩码，并保持「未分类默认拒绝」。
 - **DSAR 是跨层删除 + 证据链，不是一条 `DELETE`。** 删除权要覆盖 bronze / silver / gold、
   Iceberg 快照与孤儿文件、查询原文保险箱、备份保留例外；每一步都要有审批、审计和可导出的证据。
-- **修掉现有文档矛盾。** [SECURITY.md](SECURITY.md) §4 与 §5 对 analyst 直连基础表的结论相反，以 §4、
-  `infra/trino/auth/rules.json` 和本设计为准：**拒绝**。差异清单见 §2.3，漂移守卫见 §6。
+- **修掉现有文档矛盾。** [SECURITY.md](../SECURITY.md) §4 与 §5 对 analyst 直连基础表的结论相反，以 §4、
+  `../../infra/trino/auth/rules.json` 和本设计为准：**拒绝**。差异清单见 §2.3，漂移守卫见 §6。
 
 ### 1.1 五种能力不要混
 
@@ -94,7 +94,7 @@ Trino 侧的真实用户还必须有**组/角色声明**：IdP / LDAP / OIDC 的
 |---|---|---|
 | G04.1 认证切 IdP / OIDC | `ApiAuthWebFilter` 的 `external` 模式：校验 `X-Auth-Shared-Secret`，读 `X-Forwarded-User` / `X-Auth-Request-User` / `X-Forwarded-Roles`，密钥或用户缺失即拒绝；`AuthAttemptGuard` 是按 IP 的滑动窗口，只在 `local` 的 Basic 分支调用（`external` 分支未接入，且没有按账号维度）；`ApiPrincipal(name, roles)` | 网关契约只写在文档里，没有可执行的「剥离客户端身份头」校验；`shared-secret` 是静态长口令；`ClientIdentity` 只用 socket 地址；外部模式下限流按网关 IP 归一，且错误 `shared-secret` 无限速 |
 | G04.2 引擎授权 + 行级 | Trino LDAP 模板、`rules.json` 表级授权 + `columns[].mask`、`*_masked` / `*_restricted` 视图、`MaskingCatalog` 单一事实源 | 服务到 Trino 是固定服务账号，引擎看不到真实用户；没有行级过滤；`analyst` 仍拿基础表 `GRANT_SELECT`；`gold_daily_revenue` 按人 / 商户无隔离 |
-| G04.3 消除明文后门 | `rules.json` 明确 `analyst` / `viewer` 对基础表只有 `GRANT_SELECT`；`SECURITY.md` §4 写清「生产默认不开」 | `AUDITOR` 采样路径与 `/api/query` 共用 `lake_service`；一旦为演示开基础表 SELECT，`/api/query` 就能读明文；拆分没有代码边界 |
+| G04.3 消除明文后门 | `rules.json` 明确 `analyst` / `viewer` 对基础表只有 `GRANT_SELECT`；`../SECURITY.md` §4 写清「生产默认不开」 | `AUDITOR` 采样路径与 `/api/query` 共用 `lake_service`；一旦为演示开基础表 SELECT，`/api/query` 就能读明文；拆分没有代码边界 |
 | G04.4 密钥管理 | `LAKE_AUDIT_KEY` 从环境变量注入（不进配置文件）；`query_text` 用 AES-256 且已有 `key_id` + 历史密钥环 | `platform.s3.access-key` / `platform.s3.secret-key` / `shared-secret` 仍是 properties 明文；`shared-secret` 没有轮转；密钥只来自环境变量，没有文件 / 托管服务引用 |
 | G04.5 PII 自动发现与分级 | `MaskingCatalog`（`MASKED_COLUMNS` / `ROLE_SCOPED_COLUMNS` / `hasView`）、`Sensitivity`、`GovernanceCatalog` 的 owner / 域 / 敏感级别、`rules.json` 列掩码 | 全靠人工登记；新表 / 新列不会自动打标，也不会自动生成掩码视图；没有「未分类默认拒绝」的判定 |
 | G04.6 数据主体权利（DSAR） | `RetentionJob` 按天删、`ops.retention_audit`、审计 `legal_hold`、Iceberg 行级 `DELETE` / `MERGE` 能力 | 没有按 `user_id` 定位的受理 / 导出 / 删除流程；没有跨 bronze / silver / gold 的一致删除；快照与孤儿文件仍留副本 |
@@ -115,7 +115,7 @@ Trino 侧的真实用户还必须有**组/角色声明**：IdP / LDAP / OIDC 的
 - `ClientIdentity` 取 socket 的 remote address，不解析 `X-Forwarded-For`。本机 demo 没问题；
   放到网关后面，所有请求的来源都是网关 IP。
 - `AuditService.record(event, actor, fields)` 生成 UUID 作为 `event_id`，把字段 `sanitize` 后
-  写 `AUDIT` logger（`logs/audit.log`）并放入 `AuditBuffer`；SQL 只留 `fingerprint`（SHA-256 前 8 字节）。
+  写 `AUDIT` logger（`../../logs/audit.log`）并放入 `AuditBuffer`；SQL 只留 `fingerprint`（SHA-256 前 8 字节）。
 - `LakeProperties.Audit` 的现状：`sqlCaptureEnabled=false`、`redact=true`、`retentionDays=30`、
   `key` / `keyId` / `keys` 来自环境变量。`query_text` 的过期清理已经存在（`AuditTextStore.purge`，
   由 `BatchJobService` 调用）；**审计事件本身（文件 + 缓冲）没有任何清理或保留实现**。
@@ -127,7 +127,7 @@ Trino 侧的真实用户还必须有**组/角色声明**：IdP / LDAP / OIDC 的
 | T1 | `/api/query` 用 `lake_service` 执行任意只读 SQL | 拿到 `QUERY` 角色 = 拿到服务账号在引擎里的全部权限；为 AUDITOR 演示开基础表 SELECT 后，明文对所有人开放 | G04.2 + G04.3 |
 | T2 | 客户端自带 `X-Forwarded-User: admin` / `X-Forwarded-Roles: OPS` | 若网关不剥离，直接自封管理员；`shared-secret` 泄露则全量伪造 | G04.1 + G04.4 |
 | T3 | 外部模式下所有人共用网关 IP | 审计 / 访问日志的 `client_ip` 归因失真；错误 `shared-secret` 没有按 IP 限速（`AuthAttemptGuard` 是纯 IP 滑动窗口，且只在 local 的 Basic 分支调用，external 未接入）；查询配额本身已按 `actor` 分桶，不受影响 | G04.1（可信代理链路） |
-| T4 | 本机账号改 / 删 `logs/audit.log`；重启后缓冲清空 | 审计不可信、不可查；合规抽查无法还原 | G04.7 + G04.8 |
+| T4 | 本机账号改 / 删 `../../logs/audit.log`；重启后缓冲清空 | 审计不可信、不可查；合规抽查无法还原 | G04.7 + G04.8 |
 | T5 | 行级无隔离 | `merchant_id` 明文（analyst 档）意味着 A 商户能看到 B 商户明细 | G04.2 |
 | T6 | 授权靠命名正则（`analyst` 命中 `.*_masked`） | 只要新建一张 `*_masked` 表就被当成「已脱敏」放行；未分类的新列没有掩码 | G04.5 |
 | T7 | `retention` 按天删，但快照 / 孤儿文件 / 备份仍留 PII | 「已删除」只对当前快照成立，DSAR 无法举证 | G04.6 + G03.3 |
@@ -135,11 +135,11 @@ Trino 侧的真实用户还必须有**组/角色声明**：IdP / LDAP / OIDC 的
 
 ### 2.3 文档矛盾与需要一起改的口径
 
-1. **`SECURITY.md` §4 vs §5**：§4 说 analyst 直连基础表被拒（与 `rules.json` 的 `GRANT_SELECT` 一致），
+1. **`../SECURITY.md` §4 vs §5**：§4 说 analyst 直连基础表被拒（与 `rules.json` 的 `GRANT_SELECT` 一致），
    §5 的验证命令却标「放行」。以 §4 为准；§5 改「拒绝」，并补 `analyst` 走 `*_masked` 的对照。
-2. **`SECURITY.md` §4 的「AUDITOR 需要给 `lake_service` 基础表 SELECT」**：这是 demo 取舍，
+2. **`../SECURITY.md` §4 的「AUDITOR 需要给 `lake_service` 基础表 SELECT」**：这是 demo 取舍，
    不能写进生产配置。G04.3 之后改为独立 principal；文档要同步成「默认拒绝 + 独立采样账号」。
-3. **`AGENTS.md` / `PRODUCTION_GAP.md` 里的 `external` 模式容易被读成「认证已解决」**：准确说法是
+3. **`../../AGENTS.md` / `PRODUCTION_GAP.md` 里的 `external` 模式容易被读成「认证已解决」**：准确说法是
    「有 fail-closed 的网关信任模型」，还缺 G04.1 的头剥离校验与 G04.4 的密钥轮转。
 4. **`GET /api/audit` 的语义**：现在读内存缓冲（最多 200 条），文档却按「审计查询」描述。
    G04.8 落地前，接口描述与前端都要标注「仅最近事件，非合规查询入口」。
@@ -245,7 +245,7 @@ Trino 侧的真实用户还必须有**组/角色声明**：IdP / LDAP / OIDC 的
 - 无密钥 / 无身份头 / 密钥错误 / 直连服务四种请求全部 401，且 `auth.denied` 事件可按 `reason` 聚合。
 - 客户端伪造 `X-Forwarded-User: admin` + 合法密钥时，**最终 actor 是网关认证的用户**，不是 `admin`。
 - 外部模式下两条不同用户的请求，配额计数互不影响（用两个假用户各打满一次验证）。
-- `SECURITY.md` 的 external 验证命令与实际行为一致（含 401/403 的区分）。
+- `../SECURITY.md` 的 external 验证命令与实际行为一致（含 401/403 的区分）。
 
 ### 3.2 G04.2 引擎层授权 + 行级权限
 
@@ -318,13 +318,13 @@ Trino JDBC 的 `sessionUser` 属性，连接用完即关（§3.2.3）。
 
 #### 3.2.4 `rules.json` 的目标形态
 
-现状（见 `infra/trino/auth/rules.json`）：`analyst` / `viewer` 是按 demo 用户名写的规则，对基础表是
+现状（见 `../../infra/trino/auth/rules.json`）：`analyst` / `viewer` 是按 demo 用户名写的规则，对基础表是
 `GRANT_SELECT`（查视图所需，语义见下文），没有 `SELECT`；`gold_daily_revenue` 直接给 `analyst`；`lake_service`
 对基础表也是 `GRANT_SELECT`。这只能算 demo 基线，不能作为生产模型：**PR C** 把 `lake_service` 拆成
 `lake_query` / `lake_internal` / `lake_auditor`（连接与池见 §3.2.3、§3.3），下文的 `lake_query`
 即现在的 `lake_service`，改名与拆分必须同一次提交完成，不能只改名不拆权限。
 
-**先确认当前 AC 层级（仓库现状，别再写错）**：`infra/docker-compose.security.yml` 把
+**先确认当前 AC 层级（仓库现状，别再写错）**：`../../infra/docker-compose.security.yml` 把
 `infra/trino/auth/access-control.properties` 挂到 `/etc/trino/access-control.properties`，这是 **system-level**
 的 `FileBasedSystemAccessControl`，不是 catalog 级。它支持 `user` / `group` / `role` 匹配、`filter`、
 `columns[].mask` / `mask_environment` 以及顶层的 `impersonation` 规则。
@@ -335,7 +335,7 @@ Trino JDBC 的 `sessionUser` 属性，连接用完即关（§3.2.3）。
   将来若要降为 catalog 级，必须先删 `role` 并另找 impersonation 的落点。
 - `role` 匹配走 `Identity.getEnabledRoles()`，依赖角色 provider / 默认角色或 `SET ROLE`；
   `group` 来自 IdP/LDAP 组声明。**目标规则优先用 `group`**，`role` 仅在确认 enabled roles 稳定后作为补充。
-- `group` 规则成立的前提是 Trino 真拿到组声明：`infra/trino/auth/password-authenticator.properties` 与
+- `group` 规则成立的前提是 Trino 真拿到组声明：`../../infra/trino/auth/password-authenticator.properties` 与
   LDAP/OIDC 模板必须配置 group provider（IdP claim 或 LDAP group），否则 `alice` 的组集合为空、规则不命中。
 
 **真实用户与角色必须分开**：`alice` / `bob` 是 `current_user`（登录人），`ANALYST` / `VIEWER` 是接口角色与 Trino 组。
@@ -520,13 +520,13 @@ curl -X POST http://localhost:8088/api/query \
 | `AccessRulesTest`（JSON 解析 + schema 断言） | 规则仍是 **system-level** 形态；目标规则按 `group` 匹配（不再用 `user: analyst`）；出现 `role` 时校验 AC 层级（catalog 级出现 `role` 判失败）；`mask_environment` 只出现在 `columns[]`；`lake_query` / `analyst` / `viewer` 对基础表只有 `GRANT_SELECT` 无 `SELECT`，且 `GRANT_SELECT` 不可删；`lake_policy` 有 `SELECT + GRANT_SELECT`；impersonation 规则存在；带 filter 的具体视图规则排在 `.*_masked` 之前；默认拒绝规则在最后 | `bin/test.sh -pl lake-service` |
 | `RowFilterTest`（集成，真实 Trino） | 同 SQL 的 alice / bob 行集合不同；策略表不对分析用户开放；递归 filter 报错符合预期 | Trino 集成 / POC |
 | `TrinoIdentityPocTest` / POC 记录 | `sessionUser`（`X-Trino-Original-User`）是否改变 `current_user`、是否保留 Trino 组/角色、`SECURITY DEFINER` 视图是否旁路、行过滤与列掩码按谁求值、`filter_environment` 权限是否要 `GRANT_SELECT` | Trino 集成 / POC（**开工前置**） |
-| `SecurityDocDriftTest`（可用简单文本断言 / CI 脚本） | `SECURITY.md` §5 的 analyst 基础表命令必须标「拒绝」，防止再漂移 | `bin/test.sh -pl lake-service` |
+| `SecurityDocDriftTest`（可用简单文本断言 / CI 脚本） | `../SECURITY.md` §5 的 analyst 基础表命令必须标「拒绝」，防止再漂移 | `bin/test.sh -pl lake-service` |
 
 ### 3.3 G04.3 消除明文后门
 
 #### 3.3.1 问题定义
 
-`SECURITY.md` §4 写得很清楚：演示 `AUDITOR` 明文采样时，需要给 `lake_service` 基础表 `SELECT`，
+`../SECURITY.md` §4 写得很清楚：演示 `AUDITOR` 明文采样时，需要给 `lake_service` 基础表 `SELECT`，
 **这也意味着 `/api/query` 能用该账号读到明文**。这是「为了方便演示，把数据权限降级成接口权限」的典型后门：
 
 - 后门不是一条隐藏路由，而是**一个过宽的 principal**；
@@ -573,7 +573,7 @@ curl -X POST http://localhost:8088/api/query \
 - `rules.json` 中 `lake_query` 不含基础表 `SELECT`；`lake_auditor` 只被采样服务使用。
 - 非 `AUDITOR` 角色的请求永远到不了 `lake_auditor` 池（`accessOf` 只按角色推导，无客户端参数）；
   无角色时按最严档（`RESTRICTED`）。
-- 关闭配置后，`AUDITOR` 采样返回明确的 403 / `AUDITOR_SAMPLE_DISABLED`（新错误码，登记 `ErrorCode` 并重新生成 `ERROR_CODES.md`），不是 500。
+- 关闭配置后，`AUDITOR` 采样返回明确的 403 / `AUDITOR_SAMPLE_DISABLED`（新错误码，登记 `ErrorCode` 并重新生成 `../ERROR_CODES.md`），不是 500。
 
 ### 3.4 G04.4 密钥管理
 
@@ -593,7 +593,7 @@ curl -X POST http://localhost:8088/api/query \
 #### 3.4.2 引用模型
 
 配置值统一成 `env://` / `file://` 引用，由 `SecretStore`（接口；实现如 `EnvSecretStore` / `FileSecretStore`）
-在启动 / 刷新时解析。命名落在 [NAMING.md](NAMING.md) §1 已有的 `Store` 角色（读取密钥这类持久化 / 外部存储访问），
+在启动 / 刷新时解析。命名落在 [NAMING.md](../NAMING.md) §1 已有的 `Store` 角色（读取密钥这类持久化 / 外部存储访问），
 **不新造 `Source` 后缀**，也不需要单独的命名提案；实现类按 `Jdbc*Store` 范本用 `Env*Store` / `File*Store`。
 
 **不把 Vault 客户端塞进每个 JVM**：Vault Agent Injector / External Secrets Operator 已经把密钥
@@ -630,7 +630,7 @@ lake.audit.key=file:///var/run/secrets/lake/audit_aes_key
 - `/api/config` 不回显密钥。现状是 curated 子集：`platformConfig.describe()` 只给 S3 access key 的前 2 位
   （`ab****`），secret key 不下发；G04.4 收紧为**完全不显示**（连前 2 位也不给），
   并补单测守住「`/api/config` 的响应里不出现任何 `*secret*` / `*password*` / `*token*` 的值」。
-- 本地 `conf/platform.properties` 可以继续用环境变量，但要在 `.gitignore` 与启动日志里明确「非生产」；
+- 本地 `../../conf/platform.properties` 可以继续用环境变量，但要在 `.gitignore` 与启动日志里明确「非生产」；
   生产镜像的构建上下文要排除 `conf/`。
 - 密钥文件必须是 `0400`、挂载在 tmpfs（K8s `emptyDir.medium=Memory` 或 projected secret），
   不落节点磁盘；备份 / 诊断包不得包含 `/var/run/secrets/`。
@@ -670,7 +670,7 @@ S3 / Trino 凭据的轮转不能只靠热刷新：连接池与 Spark 会话在�
 
 #### 3.4.5 验收
 
-- `conf/`、镜像、`/api/config`、启动日志、审计日志里搜索不到任何明文密钥（CI 加一个 grep 门禁）。
+- `../../conf`、镜像、`/api/config`、启动日志、审计日志里搜索不到任何明文密钥（CI 加一个 grep 门禁）。
 - 删掉挂载的密钥文件后重启 → 启动失败并给出明确错误，不是带着空值跑。
 - 轮转 `shared-secret`：新旧值各发一次请求都能通，旧值过期后 401；全程不重启服务。
 - 轮转审计密钥：旧 `key_id` 的密文仍可解，新写入用新 `key_id`；`legal_hold` 记录不受影响。
@@ -712,7 +712,7 @@ S3 / Trino 凭据的轮转不能只靠热刷新：连接池与 Spark 会话在�
 | `detector` | `NAME_PATTERN` / `VALUE_PATTERN` / `LINEAGE` / `MANUAL` |
 | `sample_fingerprint` | 命中样本的 SHA-256 前 8 字节，用于复现，不存原文 |
 | `status` | `PROPOSED` / `CONFIRMED` / `REJECTED` / `STALE` |
-| `first_seen_ms` / `last_seen_ms` / `run_id` | 时间与作业关联；全 UTC epoch 毫秒（见 [TIME_SEMANTICS.md](TIME_SEMANTICS.md)） |
+| `first_seen_ms` / `last_seen_ms` / `run_id` | 时间与作业关联；全 UTC epoch 毫秒（见 [TIME_SEMANTICS.md](../TIME_SEMANTICS.md)） |
 
 唯一键 `(catalog, schema_name, table_name, column_name, pii_type, detector)`：
 重复扫描只更新 `last_seen_ms` / `confidence`，不产生重复行；列被删后标 `STALE`，不物理删（保留审计）。
@@ -758,7 +758,7 @@ PiiDiscoveryJob → ops.pii_findings(PROPOSED)
 - triage 为 `CONFIRMED` 后，生成的候选视图 DDL 经 PR 合入，`analyst` 查询只看到掩码值。
 - 列改名 / 加列后复扫：旧 finding 标 `STALE`，新 finding 出现；`PiiCoverageTest` 能拦住「有视图没登记」。
 - 不新增 Java 侧硬编码：掩码表达式、视图 DDL、`rules.json` 继续外置在 `sql/view/` 与
-  `infra/trino/auth/rules.json`；`MaskingCatalog` 仍可作为人工覆盖层。但**不能宣称「不发版」**：
+  `../../infra/trino/auth/rules.json`；`MaskingCatalog` 仍可作为人工覆盖层。但**不能宣称「不发版」**：
   现有架构下加一张表的掩码视图仍要改仓库资源、走 PR、重新执行 `LakeViewDdl` 补建。
 
 ### 3.6 G04.6 数据主体权利流程（DSAR）
@@ -931,9 +931,9 @@ CALL ${catalog}.system.remove_orphan_files(
 | `DsarStore` | `lake-service/.../governance/store/` | 读写 `lake_batch.dsar_requests`（工单）；只读 `ops.dsar_actions`（证据） |
 | `DsarEraseJob` | `spark-batch/.../job/` | 行删、快照过期、孤儿清理；`RunSemantics.WRITE_BUSINESS` + 幂等键；登记 `LakeJobs` 与 `BatchApp.JOBS`，不进 `--job all` |
 | `DsarExportService` | `lake-service/.../governance/service/` | 只读定位 + 导出包生成（不删除） |
-| `bin/dsar.sh` | `bin/` | 运维入口：`request` / `approve` / `export` / `erase` / `verify`，默认 dry-run |
+| `bin/dsar.sh` | `../../bin` | 运维入口：`request` / `approve` / `export` / `erase` / `verify`，默认 dry-run |
 
-命名按 [NAMING.md](NAMING.md)：`DsarService` 是用例编排，`DsarStore` 是持久化，`DsarEraseJob` 是批作业；
+命名按 [NAMING.md](../NAMING.md)：`DsarService` 是用例编排，`DsarStore` 是持久化，`DsarEraseJob` 是批作业；
 不引入 `Manager` / `Helper`。DSAR 的 HTTP 入口放 `GovernanceController` 现有前缀下，
 请求体 `DsarRequest`、响应 `DsarView`，`@RequestBody` 参数名 `request`。
 
@@ -1045,14 +1045,14 @@ event_id \n chain_id \n seq \n at_ms \n event \n actor \n roles \n client_ip \n 
 
 - `AuditChainService.verify(chainId, fromSeq, toSeq)`：逐条重算，返回第一个断点（`seq` / 期望 hash / 实际 hash）。
 - `bin/audit-verify.sh --from <date> --to <date>`：日常抽检与演练用；日期是 UTC 日标签
-  （按 [TIME_SEMANTICS.md](TIME_SEMANTICS.md) 解析成 `[from 00:00Z, to+1 00:00Z)`），断链退出码 4（与 G03 的阻断语义一致）。
+  （按 [TIME_SEMANTICS.md](../TIME_SEMANTICS.md) 解析成 `[from 00:00Z, to+1 00:00Z)`），断链退出码 4（与 G03 的阻断语义一致）。
 - 每日定时校验最近 24h + 随机抽一个历史窗口；任何断链 / 锚点缺失 / 签名失败都告警。
 - 恢复演练（G03）要加一步：恢复后先校验审计链，再对外提供服务；断链时不允许「先服务再说」。
 
 #### 3.7.7 验收
 
 - 用应用账号执行 `UPDATE lake_audit.events ...` / `DELETE ...` → 权限拒绝（Postgres profile）。
-- 用超级用户手工改一行（含 `roles` / `client_ip` / `seq` 等 canonical 字段）→ `bin/audit-verify.sh` 在对应 `seq` 报断链；锚点校验失败。
+- 用超级用户手工改一行（含 `roles` / `client_ip` / `seq` 等 canonical 字段）→ `../../bin/audit-verify.sh` 在对应 `seq` 报断链；锚点校验失败。
 - 删掉一条中间事件 → 后续 `prev_hash` 对不上，校验定位到缺口。
 - 锚点桶里的对象无法被应用账号删除（对象锁 / 权限验证）。
 - 抽查「谁在何时做了什么」：从 `event_id` 能还原 actor、动作、对象、结果、SQL 指纹与请求 traceId。
@@ -1071,7 +1071,7 @@ event_id \n chain_id \n seq \n at_ms \n event \n actor \n roles \n client_ip \n 
 非目标：不在本期做全文检索、不做跨区域多活、不把审计库当业务分析库、不保证「事件写入零丢失」
 （写入失败要显式降级 + 告警，见 §3.8.3）。
 
-#### 3.8.2 表结构（`lake-service/src/main/resources/sql/state/51_audit_events.sql`）
+#### 3.8.2 表结构（`../../lake-service/src/main/resources/sql/state/51_audit_events.sql`）
 
 与 `lake_audit.query_text` 同库、同 schema；对外仍复用现有 `AuditEvent` 的 JSON 形状（`at/event/actor/fields`），
 新增列由 §3.8.3 的写入上下文与字段提升提供，不强制前端改时间线：
@@ -1166,7 +1166,7 @@ GET /api/audit?limit=100&cursor=<opaque>&actor=alice&event=table.sample
 
 - 新增 `AuditQueryRequest`（Controller 内 record 或 `observability/model/`，GET 用 `@ModelAttribute` 绑定，
   或改 POST + `@RequestBody`；`from` / `to` 用 `LocalDate`），同时新增 `AuditPageView` 作为响应信封。
-  `CODING_STANDARDS.md` 的 ArchUnit `controllerRequestMethodsHaveFewBusinessParams` 要求业务参数 > 2 必须收拢到 `*Request`。
+  `../CODING_STANDARDS.md` 的 ArchUnit `controllerRequestMethodsHaveFewBusinessParams` 要求业务参数 > 2 必须收拢到 `*Request`。
 - `limit` 默认 100、上限 500；`cursor` 是 `at_ms:event_id` 的 base64，客户端不解释。
 - `eventId` 是精确匹配（主键），用于「拿到一个 ID 反查事件」；与 `from` / `to` 可组合，但不参与游标语义。
 - keyset 分页，避免 `OFFSET` 越翻越慢：
@@ -1178,7 +1178,7 @@ ORDER BY at_ms DESC, event_id DESC
 LIMIT ?;
 ```
 
-- `from` / `to` 用 `LocalDate`（按 [TIME_SEMANTICS.md](TIME_SEMANTICS.md) 的 UTC 日标签），
+- `from` / `to` 用 `LocalDate`（按 [TIME_SEMANTICS.md](../TIME_SEMANTICS.md) 的 UTC 日标签），
   单页时间范围上限 90 天；超出返回 `AUDIT_RANGE_TOO_WIDE`，提示分段查。
 - 响应改成分页信封（破坏性变更，同步改 `lake-ui`）：
 
@@ -1256,7 +1256,7 @@ WHERE event_id IN (
 
 - 新增 `51_audit_events.sql` / `52_audit_events_indexes.sql`；`StateDbTables` / `StateDbDdl` 登记，
   `StateDbDdlTest` 守卫「模板里的表名与常量一致」。
-- **历史事件默认不回填**：本机 `logs/audit.log` 只做可选的一次性导入（按行解析、标 `source=import`、
+- **历史事件默认不回填**：本机 `../../logs/audit.log` 只做可选的一次性导入（按行解析、标 `source=import`、
   `chain_id=import-<date>`），导入不是必须项；导入后仍以库为准。回填脚本放 `bin/audit-import.sh`，
   默认 dry-run，必须显式 `--execute`。
 - 双写期：先「文件 + 库」双写，观察一周指标；确认库稳定后再把 `GET /api/audit` 切到库，
@@ -1289,7 +1289,7 @@ WHERE event_id IN (
 
 ### 4.1 SQL / ops 表
 
-**状态库（`lake-service/src/main/resources/sql/state/`，由 `StateDbDdl` 装载）**
+**状态库（`../../lake-service/src/main/resources/sql/state`，由 `StateDbDdl` 装载）**
 
 | 文件 | 内容 |
 |---|---|
@@ -1303,7 +1303,7 @@ WHERE event_id IN (
 数据库账号：`lake-service` 的审计存取走 `auditJdbc`（`lake_audit_app`，仅 `INSERT/SELECT` events），
 DDL 由迁移账号执行；`AuditTextStore` / `AuditEventStore` 启动不再跑 `CREATE TABLE`（见 §3.7.2）。
 
-**湖侧（`platform-common/src/main/resources/sql/ddl/`，由 `LakeTables` 装载）**
+**湖侧（`../../platform-common/src/main/resources/sql/ddl`，由 `LakeTables` 装载）**
 
 | 文件 | 内容 |
 |---|---|
@@ -1314,7 +1314,7 @@ DDL 由迁移账号执行；`AuditTextStore` / `AuditEventStore` 启动不再跑
 登记到 `SqlResources` 并补 `SqlResourcesTest`；表名进 `LakeTables` 的 ops 清单。
 生产若改用 OPA / Ranger，`96` 只作为迁移期的策略数据，不长期保留在湖里。
 
-`infra/trino/auth/rules.json` 的改动不是「新增表」，而是授权模型（见 §3.2.4）：
+`../../infra/trino/auth/rules.json` 的改动不是「新增表」，而是授权模型（见 §3.2.4）：
 保持 **system-level** file AC 形态；加 `impersonation`、规则从 demo 用户名迁到 `group`（`role` 仅作补充）、
 `lake_query` 对基础表只保留 `GRANT_SELECT`（不加 `SELECT`，语义见 §3.2.4）、
 给明细表加 `filter`（table rule）与 `columns[].mask_environment`、用显式资源清单替代 `.*_masked` 这类命名正则
@@ -1349,11 +1349,11 @@ DDL 由迁移账号执行；`AuditTextStore` / `AuditEventStore` 启动不再跑
 | `DsarExportService` | `server/governance/service/` | 只读定位 + NDJSON / manifest 导出 |
 | `DsarEraseJob` | `spark-batch/.../job/` | 行删 + 可选快照过期 + 孤儿清理；`RunSemantics.WRITE_BUSINESS`；写 `ops.dsar_actions`；登记 `LakeJobs` / `BatchApp.JOBS` |
 | `SecretStore` | `platform-common/.../config/` | `Store`：`env://` / `file://` 引用解析与刷新；接口 + `EnvSecretStore` / `FileSecretStore` 实现；服务与批作业共用；接入 `PlatformConfig` 与 Spring 配置绑定 |
-| `PlatformConfig` | 现有 | 新增 `trinoInternalUser()` / `trinoAuditorUser()` / `trinoPiiScanUser()`（默认回退到 `trinoUser()`）与 `auditDb` 连接配置；`lake_policy` 只写 `rules.json`，不设服务 Getter；`platform.s3.*` / `lake.audit.*` 走 `SecretStore` 解析（会波及 `spark-batch` 的依赖与 `bin/dev-batch.sh` 的 `-Dplatform.s3.*` 覆盖路径，见 §4.4） |
+| `PlatformConfig` | 现有 | 新增 `trinoInternalUser()` / `trinoAuditorUser()` / `trinoPiiScanUser()`（默认回退到 `trinoUser()`）与 `auditDb` 连接配置；`lake_policy` 只写 `rules.json`，不设服务 Getter；`platform.s3.*` / `lake.audit.*` 走 `SecretStore` 解析（会波及 `spark-batch` 的依赖与 `../../bin/dev-batch.sh` 的 `-Dplatform.s3.*` 覆盖路径，见 §4.4） |
 | `StateDbTables` / `StateDbDdl` | 现有 | 新表常量与模板装载；启动不再执行 DDL，迁移账号执行 |
 | `LakeProperties` | 现有 | `Security`（trusted proxies / signature / secrets / auditor sample switch）、`Audit`（store / queue / anchor / event+query_text 两个保留期）、`Dsar`（含 subject HMAC/加密密钥引用）配置 |
 
-命名遵守 [NAMING.md](NAMING.md)：持久化一律 `Store`，写回一律 `Writer`，批作业一律 `Job`；
+命名遵守 [NAMING.md](../NAMING.md)：持久化一律 `Store`，写回一律 `Writer`，批作业一律 `Job`；
 `ImpersonationExecutor` 是执行器，不叫 `Handler` / `Manager`。`SecretStore` 按 `Store` 角色命名
 （不再使用没有角色后缀的 `SecretSource`，也不需要单独的命名提案 PR）。
 
@@ -1361,21 +1361,21 @@ DDL 由迁移账号执行；`AuditTextStore` / `AuditEventStore` 启动不再跑
 
 | 文件 | 内容 |
 |---|---|
-| `infra/trino/auth/rules.json` | system-level file AC 授权模型：`impersonation`、`group` 规则（`role` 仅作补充）、基础表默认拒绝、行过滤（table rule `filter`）、列掩码（`columns[].mask_environment`）、显式视图清单、`lake_policy` / `lake_pii_scan` 最小权限；保持挂在 `/etc/trino/access-control.properties`（catalog 级不支持 `role` / `impersonation`） |
-| `infra/trino/auth/access-control.properties` | 继续用 `file` 做基线；生产切 `opa` / `ranger` 的说明与开关 |
-| `infra/trino/auth/password-authenticator.properties` | LDAP / OIDC 模板；生产 ldaps + 可信 CA |
+| `../../infra/trino/auth/rules.json` | system-level file AC 授权模型：`impersonation`、`group` 规则（`role` 仅作补充）、基础表默认拒绝、行过滤（table rule `filter`）、列掩码（`columns[].mask_environment`）、显式视图清单、`lake_policy` / `lake_pii_scan` 最小权限；保持挂在 `/etc/trino/access-control.properties`（catalog 级不支持 `role` / `impersonation`） |
+| `../../infra/trino/auth/access-control.properties` | 继续用 `file` 做基线；生产切 `opa` / `ranger` 的说明与开关 |
+| `../../infra/trino/auth/password-authenticator.properties` | LDAP / OIDC 模板；生产 ldaps + 可信 CA |
 | `infra/opa/`（新增） | 策略骨架：输入 `current_user` / groups / resource / columns，输出 allow + filter + mask；带单测样例 |
-| `infra/gateway/`（新增） | oauth2-proxy / Envoy 示例：剥离身份头、组 → lake 角色/Trino 组映射、`X-Auth-Shared-Secret` / `X-Auth-Signature` / `X-Auth-Timestamp` 注入 |
-| `scheduler/README.md` / crontab / Airflow | 增加每小时 `audit-anchor` 与按保留窗口的 `audit-retention` 调度（只跑一处，不与服务侧重复） |
+| `../../infra/gateway`（新增） | oauth2-proxy / Envoy 示例：剥离身份头、组 → lake 角色/Trino 组映射、`X-Auth-Shared-Secret` / `X-Auth-Signature` / `X-Auth-Timestamp` 注入 |
+| `../../scheduler/README.md` / crontab / Airflow | 增加每小时 `audit-anchor` 与按保留窗口的 `audit-retention` 调度（只跑一处，不与服务侧重复） |
 | `infra/vault/README.md`（新增） | Vault Agent / ESO 挂载路径、K8s SA 认证、轮转步骤；不存真实密钥 |
-| `infra/docker-compose.security.yml` | 加 gateway / OPA / Vault（dev 模式）服务，端口与依赖写清 |
-| `bin/audit-verify.sh` | 调 `AuditChainService`（或直接 curl 管理端点）校验窗口；断链退出码 4 |
-| `bin/audit-import.sh` | 从 `logs/audit.log` 一次性导入；默认 dry-run，`--execute` 才写 |
+| `../../infra/docker-compose.security.yml` | 加 gateway / OPA / Vault（dev 模式）服务，端口与依赖写清 |
+| `../../bin/audit-verify.sh` | 调 `AuditChainService`（或直接 curl 管理端点）校验窗口；断链退出码 4 |
+| `bin/audit-import.sh` | 从 `../../logs/audit.log` 一次性导入；默认 dry-run，`--execute` 才写 |
 | `bin/dsar.sh` | `request` / `approve` / `export` / `erase` / `verify`；默认 dry-run，删除要 `--approval` |
-| `bin/security-smoke.sh` | 无密钥 / 伪造头 / 分析组用户查基础表被拒 / 审计分页的自动化冒烟；可直接进 CI |
-| `.github/workflows/ci.yml` | 加明文密钥 grep、`security-smoke.sh`、审计 / 授权相关单测 |
+| `../../bin/security-smoke.sh` | 无密钥 / 伪造头 / 分析组用户查基础表被拒 / 审计分页的自动化冒烟；可直接进 CI |
+| `../../.github/workflows/ci.yml` | 加明文密钥 grep、`security-smoke.sh`、审计 / 授权相关单测 |
 
-`bin/dsar.sh` 与 `bin/backup.sh` 一样是编排入口，不内联 SQL；DSAR 的实际删除必须走
+`bin/dsar.sh` 与 `../../bin/backup.sh` 一样是编排入口，不内联 SQL；DSAR 的实际删除必须走
 `DsarEraseJob`（可审计、可重试），脚本只负责传参与记录。
 
 ### 4.4 配置
@@ -1435,28 +1435,28 @@ lake.secret.dir=/var/run/secrets/lake
 lake.secret.refresh-seconds=5
 ```
 
-`conf/platform.properties.example` 增加注释：生产禁止明文密钥、`external` 必须配可信代理，并补
+`../../conf/platform.properties.example` 增加注释：生产禁止明文密钥、`external` 必须配可信代理，并补
 `platform.s3.*` 的 `file://` 示例；`conf/platform.fixture.properties` 保持 `local` + `file` 审计，避免本地演示依赖
 Vault / 外部密钥服务（本地状态库仍是本地 Postgres，`state.user=hive` 为超级用户；未配置 DB 角色授权时不宣称 append-only）。
 
 `PlatformConfig` 改造的连带影响要一起处理：它是批作业与服务共用配置，`platform.s3.*` 改 `file://` 后，
-`spark-batch/pom.xml` 需要依赖 `platform-common` 里的 `SecretStore`（确认无新增外部依赖），
+`../../spark-batch/pom.xml` 需要依赖 `platform-common` 里的 `SecretStore`（确认无新增外部依赖），
 `bin/dev-batch.sh` 传入的 `-Dplatform.s3.access-key=...` / `-Dplatform.s3.secret-key=...` 要么改成引用或环境变量，
 要么在启动参数解析处统一走 `SecretStore`，否则本地/CI 批作业会拿到字面量 `file://...` 而失败。
 
 ### 4.5 文档与监控
 
-- [SECURITY.md](SECURITY.md)：修 §5 的矛盾；把「AUDITOR 需要给 `lake_service` SELECT」改成独立 principal；
+- [SECURITY.md](../SECURITY.md)：修 §5 的矛盾；把「AUDITOR 需要给 `lake_service` SELECT」改成独立 principal；
   补可信代理、角色映射、行级过滤、密钥轮转。
-- [OBSERVABILITY.md](OBSERVABILITY.md)：审计改为「DB 为主、文件兜底」；补分页 / 过滤 / 链校验 / 锚点。
+- [OBSERVABILITY.md](../OBSERVABILITY.md)：审计改为「DB 为主、文件兜底」；补分页 / 过滤 / 链校验 / 锚点。
 - [PRODUCTION_GAP.md](PRODUCTION_GAP.md)：G04 段落已有本文件链接（确认保留并与本文同步）。
-- [AGENTS.md](../AGENTS.md)：G04 文档指针已存在（确认保留）；§4.1 命名规则补 `Store` / `Job` 的新范本与新增 `AuditContext` / `AuditQueryRequest`。
-- [ERROR_CODES.md](ERROR_CODES.md)：在 `ErrorCode` 登记 `AUDIT_RANGE_TOO_WIDE`、`AUDITOR_SAMPLE_DISABLED` 等新错误码，用 `ERROR_CODES_GENERATE=true bin/test.sh -pl lake-service -Dtest=ErrorCodeDocsTest` 重新生成文档（CI 会比对，不要手改）。
-- `scheduler/README.md` / `scheduler/airflow`：补每小时 `audit-anchor` 与 `audit-retention` 调度；新作业注册到 `LakeJobs` / `BatchApp.JOBS`，不进 `--job all`。
-- [BACKUP_RESTORE.md](BACKUP_RESTORE.md)：恢复后「先验审计链、再提供服务」与 DSAR 重放步骤。
-- [TIME_SEMANTICS.md](TIME_SEMANTICS.md)：不新增时区规则；DSAR / 审计查询一律用 UTC 日标签。
-- [bin/README.md](../bin/README.md)：新脚本与危险参数（`--execute` / `--erase-history` / `--approval`）。
-- [lake-ui](../lake-ui)：审计页面改分页信封 + 过滤条件；AUDITOR 采样按钮的可见性按角色收紧。
+- [AGENTS.md](../../AGENTS.md)：G04 文档指针已存在（确认保留）；§4.1 命名规则补 `Store` / `Job` 的新范本与新增 `AuditContext` / `AuditQueryRequest`。
+- [ERROR_CODES.md](../ERROR_CODES.md)：在 `ErrorCode` 登记 `AUDIT_RANGE_TOO_WIDE`、`AUDITOR_SAMPLE_DISABLED` 等新错误码，用 `ERROR_CODES_GENERATE=true bin/test.sh -pl lake-service -Dtest=ErrorCodeDocsTest` 重新生成文档（CI 会比对，不要手改）。
+- `../../scheduler/README.md` / `scheduler/airflow`：补每小时 `audit-anchor` 与 `audit-retention` 调度；新作业注册到 `LakeJobs` / `BatchApp.JOBS`，不进 `--job all`。
+- [BACKUP_RESTORE.md](../BACKUP_RESTORE.md)：恢复后「先验审计链、再提供服务」与 DSAR 重放步骤。
+- [TIME_SEMANTICS.md](../TIME_SEMANTICS.md)：不新增时区规则；DSAR / 审计查询一律用 UTC 日标签。
+- [bin/README.md](../../bin/README.md)：新脚本与危险参数（`--execute` / `--erase-history` / `--approval`）。
+- [lake-ui](../../lake-ui)：审计页面改分页信封 + 过滤条件；AUDITOR 采样按钮的可见性按角色收紧。
 
 监控建议：
 
@@ -1477,11 +1477,11 @@ Vault / 外部密钥服务（本地状态库仍是本地 Postgres，`state.user=
 |---|---|---|---|
 | P | **G04.2 开工前置 POC（先做，结论回填 §3.2 / §8）**：双 LDAP/OIDC 用户 → 双 group → 同一 `*_masked` 视图行数不同；`user=lake_query` + `sessionUser=alice` 下 `current_user` 与组声明；`SECURITY DEFINER` 视图、filter/mask 求值顺序、`filter_environment` 的 `SELECT+GRANT_SELECT`；产出 `TrinoIdentityPocTest` + POC 记录 | —（可在 Trino security profile 独立做，不依赖服务改造） | 结论明确：B 方案成立，或转 A / OPA / Ranger |
 | A | **G04.8 集中审计库**：`lake_audit.events` + 索引 + `AuditEventStore` / `AuditEventWriter` / `AuditQueryService` / `AuditQueryRequest` / `AuditContext` / `AuditPageView` + `GET /api/audit` 分页 + 上下文列（roles/client_ip/request_id/outcome/sql_fp）+ `chain_id/seq` 生成 + 降级 + `StateDbTables` / `StateDbDdl` + `auditJdbc` + 测试 | —（可与 B 并行开发，验收在 B 之后） | 重启 / 双实例后旧事件仍可查；`limit=500` 可用；库挂时降级不 500；新列有值 |
-| B | **G04.1 认证加固**：可信代理、`Forwarded` 解析、角色允许列表、签名 / 时间戳与共享重放缓存（可选）、配额按 actor、`security-smoke.sh`、`SECURITY.md` §5 修正 | — | 伪造头无效；无密钥 401；两个用户配额互不影响 |
+| B | **G04.1 认证加固**：可信代理、`Forwarded` 解析、角色允许列表、签名 / 时间戳与共享重放缓存（可选）、配额按 actor、`security-smoke.sh`、`../SECURITY.md` §5 修正 | — | 伪造头无效；无密钥 401；两个用户配额互不影响 |
 | C | **G04.2 引擎身份与默认拒绝**（POC 通过后才开工）：IdP 组 → lake 角色/Trino 组映射；按 POC 结论落地 `ImpersonationExecutor`（B）或 token exchange（A）；`lake_internal` 池；`impersonation` + `group` 规则（system-level AC）；`analyst` 去基础表 `SELECT`；行过滤 / 列掩码；`ImpersonationExecutorTest` + Trino 集成 `TrinoIdentityPocTest` | P（必须）、B（真实 actor 可信） | `current_user` = 登录人；组规则生效；analyst 基础表被拒；两用户行集合不同（Trino 集成验证，不由单测冒充） |
 | D | **G04.3 去明文后门**：`lake_auditor` 独立 principal + 采样路径独立池 + `AUDITOR_SAMPLE_DISABLED` 生产开关与自动过期 + 审计字段 `principal` / `access` | B（不依赖 C，可在 POC 期间并行） | `/api/query` 读不到明文；采样成功且留痕；非 AUDITOR 请求 403；关闭开关 403 |
 | E | **G04.4 密钥管理**：`SecretStore`（`env://` / `file://`，接入 `PlatformConfig` 与 Spring 配置绑定）、`/api/config` 不显示密钥、`shared-secret` 双密钥轮转、`key_registry` 元数据、启动 fail fast、CI 明文 grep | B（shared-secret 刷新） | 配置无明文；轮转不重启；删密钥启动失败 |
-| F | **G04.7 审计防篡改**：`lake_audit_app` 与维护/清理账号授权、全字段哈希链、`AuditAnchorJob` / `AuditRetentionJob`（`platform.audit-db`，登记 `LakeJobs` / `BatchApp`）、WORM 锚点、`AuditChainService` + `bin/audit-verify.sh` | A + E（签名密钥） | 应用账号不能 UPDATE/DELETE；改任意 canonical 字段能被检出；锚点不可被应用删除 |
+| F | **G04.7 审计防篡改**：`lake_audit_app` 与维护/清理账号授权、全字段哈希链、`AuditAnchorJob` / `AuditRetentionJob`（`platform.audit-db`，登记 `LakeJobs` / `BatchApp`）、WORM 锚点、`AuditChainService` + `../../bin/audit-verify.sh` | A + E（签名密钥） | 应用账号不能 UPDATE/DELETE；改任意 canonical 字段能被检出；锚点不可被应用删除 |
 | G | **G04.5 PII 发现**：`PiiDiscoveryJob` + `lake_pii_scan` principal + `ops.pii_findings` + triage + 候选视图 / 掩码生成（dry-run）+ `PiiCoverageTest` | G06（目录 / 血缘） | 新表自动打标；未分类默认拒绝；不新增 Java 硬编码（视图/规则走 PR，不是「不发版」） |
 | H | **G04.6 DSAR**：`DsarService` / `DsarStore` / `DsarEraseJob`（`WRITE_BUSINESS`）/ 导出 + `ops.dsar_*` + 不可回滚 DSAR 台账 + `bin/dsar.sh` + 恢复校验后重放 | C（行级定位）+ G03（备份门 / 恢复） | 访问权导出可校验；删除权走完并留证；`legal_hold` 不误删；恢复后旧主体不可见 |
 
@@ -1502,31 +1502,31 @@ B 之后 A 的 `actor` 才真正可信，所以 A 的**验收**放在 B 后面�
 | # | 做什么 | 关键文件 | 验收 |
 |---|---|---|---|
 | 1 | **审计落库 + 分页**：`lake_audit.events`、`AuditContext` 新列、Writer、`AuditQueryRequest` + `GET /api/audit` keyset 分页；本机文件保留 | `sql/state/51_*`、`AuditEventStore` / `AuditEventWriter` / `AuditController` | 重启后能查到旧事件；`limit=500` + `nextCursor` 无重复；新列有值 |
-| 2 | **认证头契约**：网关剥离清单 + 服务侧角色允许列表 + 可信代理 + `AuthAttemptGuard` 扩到账号/IP 并接入 `external` | `ApiAuthWebFilter`、`ClientIdentity`、`AuthAttemptGuard`、`infra/gateway/` | 伪造 `X-Forwarded-*` 无效；审计 `client_ip` 是真实客户端；错误密钥被限速 |
-| 3 | **审计只追加 + 最小链校验**：`lake_audit_app` 授权回收 `UPDATE/DELETE`；全字段 canonical 哈希（不以 `FOR UPDATE` 取链头）；`prev_hash` / `hash` + `bin/audit-verify.sh` | `sql/state/51_*`、`AuditChainService` | 生产 Postgres profile 下应用账号改不了；手工改 `actor/roles/client_ip/seq` 等任意字段能被检出 |
+| 2 | **认证头契约**：网关剥离清单 + 服务侧角色允许列表 + 可信代理 + `AuthAttemptGuard` 扩到账号/IP 并接入 `external` | `ApiAuthWebFilter`、`ClientIdentity`、`AuthAttemptGuard`、`../../infra/gateway` | 伪造 `X-Forwarded-*` 无效；审计 `client_ip` 是真实客户端；错误密钥被限速 |
+| 3 | **审计只追加 + 最小链校验**：`lake_audit_app` 授权回收 `UPDATE/DELETE`；全字段 canonical 哈希（不以 `FOR UPDATE` 取链头）；`prev_hash` / `hash` + `../../bin/audit-verify.sh` | `sql/state/51_*`、`AuditChainService` | 生产 Postgres profile 下应用账号改不了；手工改 `actor/roles/client_ip/seq` 等任意字段能被检出 |
 
 #### 5.1.1 落地状态（2026-12-16）
 
-三块已实现并通过门禁（`mvn validate` + `bin/test.sh` 全 reactor + 真实服务实跑 `bin/security-smoke.sh` / `bin/audit-verify.sh` / `bin/smoke.sh`）：
+三块已实现并通过门禁（`mvn validate` + `../../bin/test.sh` 全 reactor + 真实服务实跑 `bin/security-smoke.sh` / `bin/audit-verify.sh` / `bin/smoke.sh`）：
 
 | # | 落地内容 | 与设计的差异（实情） |
 |---|---|---|
-| 1 | `sql/state/51_audit_events.sql` + `52_audit_events_indexes.sql`；`StateDbTables.AUDIT_EVENTS` / `StateDbDdl.auditEvents()` / `auditEventsIndexes()`；`AuditContext` / `AuditEventRow` / `AuditQueryRequest` / `AuditPageView` / `AuditCursor`；`AuditEventStore` / `AuditEventWriter` / `AuditQueryService`；`GET /api/audit` keyset 分页（`limit` ≤ 500、`nextCursor`、`from`/`to` 用 `LocalDate`、90 天上限 `AUDIT_RANGE_TOO_WIDE`、降级 `source=buffer`）；`audit.read` 入库；`auditJdbc` 拆池；`/actuator/health` `audit` 组件 | 本地仍默认 `lake.audit.auto-ddl=true`（应用账号跑 `CREATE TABLE`，因为仓库没有迁移 runner）；生产需设 `lake.audit.auto-ddl=false` + 迁移账号建表，此时 `AuditEventStore` 与 `AuditTextStore`（已改走 `auditJdbc`）都只做 `SELECT` 探测、不执行 DDL（`infra/postgres/audit_roles.sql` 提供角色授权）——即“启动不再跑 DDL”仅在生产配置下成立。`query_text` 的新旧保留期键（`query-text-retention-days` / 旧 `retention-days`）做成了兼容别名 + 弃用日志；只给 `from` 或只给 `to` 时自动补成有界窗口（`to` 缺省今天 UTC / `from` 缺省 `to-(maxDays-1)`）再校验上限；降级缓冲同样按 cursor 翻页；`outcome` 过滤大小写不敏感 |
-| 2 | `ApiAuthWebFilter`（`missing-shared-secret` / `bad-shared-secret` / `missing-identity` / `invalid-identity` / `unknown-role` / `insufficient-role` / 角色允许列表 / `external` 限制限速）；`ClientIdentity` + `TrustedProxyCatalog`（`lake.security.trusted-proxies` + `Forwarded` / `X-Forwarded-For`，最右侧非可信跳，失败回退 socket）；`AuthAttemptGuard` 账号+IP 与 IP 两维度；`infra/gateway/README.md` 剥离清单 + nginx 示例；`bin/security-smoke.sh`（external 下验 reason 矩阵、actor 归因、`client_ip` 归因：`SMOKE_TRUSTED_PROXY=1` 期望 `forwarded`+最右非可信跳，默认期望 `socket` 且伪造头被忽略；`SMOKE_RATE_LIMIT=1` 验错密钥 5 次 → 429 `AUTH_RATE_LIMITED`） | `X-Auth-Signature` / `X-Auth-Timestamp`（加固档）**未实现**（设计里本身就是可选加固档，对应 fail-closed 矩阵里的 `stale-signature`/`replay` 两行）；`gateway` 审计字段读取可选头 `X-Gateway-Id`（不在原头契约表里）；限速默认 5 次/60s 窗口、计数在进程内存（多实例不共享）；成功登录只清账号桶不清 IP 桶；external 错误共享密钥只按 IP 计数（没有全局 `gateway` 账号桶，一个 IP 失败不会锁死其他 IP），成功请求也不重置 IP 桶；桶数到上限只淘汰最旧一条而非整表清空；`X-Forwarded-User` 已加 `^[A-Za-z0-9._-]{1,64}$` 白名单；过滤器的审计写入卸到 blocking 调度器；`appendSync` 超时会取消尚未开写的队列项（不双计失败/写入指标，已入写的由写线程按真实结果计一次） |
-| 3 | `AuditChainService`（全字段 canonical + SHA-256，`prev_hash` / `hash` 入库时填充，不用 `SELECT ... FOR UPDATE`，`(chain_id, seq)` 唯一约束 + 重试，含缓存链头 `seq=0` 时的首次写冲突）；`GET /api/audit/verify`（AUDITOR）+ `bin/audit-verify.sh`（断链退出码 4 并打印断点；自动识别 local/external，支持 `AUDIT_SHARED_SECRET`）；`infra/postgres/audit_roles.sql`（`lake_audit_app` 仅 `INSERT`/`SELECT`，`REVOKE UPDATE/DELETE/TRUNCATE/CREATE`）+ `bin/infra.sh audit-roles`（一条命令建角色）+ `bin/audit-append-only-check.sh`（以应用账号逐项验收，不通过退出 4）；`AuditChainTest` 验证改 `actor`/`roles`/`client_ip`/`request_id`/`outcome`/`seq`/`at_ms`、`fields_json.event_id` 与列不一致与删行都能检出；`AuditAppendOnlyGuardTest` 静态扫源码禁 `UPDATE/DELETE/TRUNCATE/ALTER/DROP lake_audit.events` 与 `FOR UPDATE` | 外部锚点 / WORM / KMS 签名（F 后半）与 `AuditAnchorJob` **未做**；**没有 DB 角色授权时（本地 `state.user=hive` 超级用户）不能声称 append-only**；无外部锚点时能重算整条链，不能对外宣称防篡改。**验链盲区（已知限制）**：① 删掉整条链或链尾时 `chainIdsInWindow` 看不到该链，会被报 continuous（只能发现窗口内改行 / 缺中间行 / 删首条）；② `expectedPrevHash` 信任同库 `audit.purged` 里的 `(last_seq,last_hash)`，拥有维护账号 DELETE+INSERT 的人删任意前缀并伪造一条 `audit.purged` 即可通过；两者都需要外部锚点/WORM 才能封住。已在本机 Postgres 跑过 `audit_roles.sql` 验过：`lake_audit_app` 下 UPDATE/DELETE/TRUNCATE/CREATE/ALTER 全部 permission denied，而服务（`auto-ddl=false`）读写与链校验正常 |
-| 4 | 保留期清理落地（§3.7.5 / §3.8.6）：`platform-common` 的 `AuditChainHash`（两侧共用 canonical / SHA-256 / 规范 JSON）；`spark-batch/.../job/AuditRetentionJob`（`LakeJobs.AUDIT_RETENTION="audit-retention"`，cliOnly，不进 `--job all`，不取业务表租约）；默认 dry-run，`--execute` 必带 `--approval`（退出码 4）；维护账号 `lake_audit_maintenance`（`SELECT, INSERT, DELETE`，无 `UPDATE`）；每批在同一事务里先写 `audit.purged` 证据行（链 `retention-<runId>`）再删（删除失败回滚证据）；`audit.purged` 证据行自身不参与保留期清理；链内存在 `legal_hold=true` 时整链暂缓清理（不在保全行前后删出永久缺口）；`AuditChainService.verify` 靠证据里的 `(last_seq, last_hash)` 对齐删前缀后的首条；`AuditRetentionJobTest`（H2）+ `AuditChainTest`（清理后对齐 / 证据被改仍断链）；真实 Postgres 实跑：dry-run（待删 3 / 保全 2）→ `--execute`（删 3 写 1 条 `audit.purged`）→ 删前缀链的 `seq 3` 首条靠证据对齐后 `bin/audit-verify.sh` 退出 0；抽掉证据行后同一命令退出 4（`prev-hash-mismatch`）；维护账号 `UPDATE` 被拒 | 归档到对象锁桶未做；`AuditAnchorJob` / 外部锚点未做（仍不能对外宣称防篡改）；调度未接入仓库内 Airflow DAG（只在 `scheduler/README.md` crontab 示例里给了一行）；`AuditRetentionJob` 只在 `spark-batch` 单测（H2）与本地 Postgres 验收，CI 只跑 `audit-retention` dry-run（受限维护账号），不跑 `--execute`；保留期键统一为共享 `platform.audit.event-retention-days`（`LAKE_AUDIT_EVENT_RETENTION_DAYS` / `--retention-days`），不再有 `lake.audit.event-retention-days` 这个无消费方的 Spring 键；`--run-id` 先截断 64 字符再参与 canonical/request_id，同 run-id 重跑会续写 `retention-<runId>` 证据链而不是撞 `(chain_id, seq)` |
+| 1 | `sql/state/51_audit_events.sql` + `52_audit_events_indexes.sql`；`StateDbTables.AUDIT_EVENTS` / `StateDbDdl.auditEvents()` / `auditEventsIndexes()`；`AuditContext` / `AuditEventRow` / `AuditQueryRequest` / `AuditPageView` / `AuditCursor`；`AuditEventStore` / `AuditEventWriter` / `AuditQueryService`；`GET /api/audit` keyset 分页（`limit` ≤ 500、`nextCursor`、`from`/`to` 用 `LocalDate`、90 天上限 `AUDIT_RANGE_TOO_WIDE`、降级 `source=buffer`）；`audit.read` 入库；`auditJdbc` 拆池；`/actuator/health` `audit` 组件 | 本地仍默认 `lake.audit.auto-ddl=true`（应用账号跑 `CREATE TABLE`，因为仓库没有迁移 runner）；生产需设 `lake.audit.auto-ddl=false` + 迁移账号建表，此时 `AuditEventStore` 与 `AuditTextStore`（已改走 `auditJdbc`）都只做 `SELECT` 探测、不执行 DDL（`../../infra/postgres/audit_roles.sql` 提供角色授权）——即“启动不再跑 DDL”仅在生产配置下成立。`query_text` 的新旧保留期键（`query-text-retention-days` / 旧 `retention-days`）做成了兼容别名 + 弃用日志；只给 `from` 或只给 `to` 时自动补成有界窗口（`to` 缺省今天 UTC / `from` 缺省 `to-(maxDays-1)`）再校验上限；降级缓冲同样按 cursor 翻页；`outcome` 过滤大小写不敏感 |
+| 2 | `ApiAuthWebFilter`（`missing-shared-secret` / `bad-shared-secret` / `missing-identity` / `invalid-identity` / `unknown-role` / `insufficient-role` / 角色允许列表 / `external` 限制限速）；`ClientIdentity` + `TrustedProxyCatalog`（`lake.security.trusted-proxies` + `Forwarded` / `X-Forwarded-For`，最右侧非可信跳，失败回退 socket）；`AuthAttemptGuard` 账号+IP 与 IP 两维度；`../../infra/gateway/README.md` 剥离清单 + nginx 示例；`bin/security-smoke.sh`（external 下验 reason 矩阵、actor 归因、`client_ip` 归因：`SMOKE_TRUSTED_PROXY=1` 期望 `forwarded`+最右非可信跳，默认期望 `socket` 且伪造头被忽略；`SMOKE_RATE_LIMIT=1` 验错密钥 5 次 → 429 `AUTH_RATE_LIMITED`） | `X-Auth-Signature` / `X-Auth-Timestamp`（加固档）**未实现**（设计里本身就是可选加固档，对应 fail-closed 矩阵里的 `stale-signature`/`replay` 两行）；`gateway` 审计字段读取可选头 `X-Gateway-Id`（不在原头契约表里）；限速默认 5 次/60s 窗口、计数在进程内存（多实例不共享）；成功登录只清账号桶不清 IP 桶；external 错误共享密钥只按 IP 计数（没有全局 `gateway` 账号桶，一个 IP 失败不会锁死其他 IP），成功请求也不重置 IP 桶；桶数到上限只淘汰最旧一条而非整表清空；`X-Forwarded-User` 已加 `^[A-Za-z0-9._-]{1,64}$` 白名单；过滤器的审计写入卸到 blocking 调度器；`appendSync` 超时会取消尚未开写的队列项（不双计失败/写入指标，已入写的由写线程按真实结果计一次） |
+| 3 | `AuditChainService`（全字段 canonical + SHA-256，`prev_hash` / `hash` 入库时填充，不用 `SELECT ... FOR UPDATE`，`(chain_id, seq)` 唯一约束 + 重试，含缓存链头 `seq=0` 时的首次写冲突）；`GET /api/audit/verify`（AUDITOR）+ `../../bin/audit-verify.sh`（断链退出码 4 并打印断点；自动识别 local/external，支持 `AUDIT_SHARED_SECRET`）；`infra/postgres/audit_roles.sql`（`lake_audit_app` 仅 `INSERT`/`SELECT`，`REVOKE UPDATE/DELETE/TRUNCATE/CREATE`）+ `bin/infra.sh audit-roles`（一条命令建角色）+ `bin/audit-append-only-check.sh`（以应用账号逐项验收，不通过退出 4）；`AuditChainTest` 验证改 `actor`/`roles`/`client_ip`/`request_id`/`outcome`/`seq`/`at_ms`、`fields_json.event_id` 与列不一致与删行都能检出；`AuditAppendOnlyGuardTest` 静态扫源码禁 `UPDATE/DELETE/TRUNCATE/ALTER/DROP lake_audit.events` 与 `FOR UPDATE` | 外部锚点 / WORM / KMS 签名（F 后半）与 `AuditAnchorJob` **未做**；**没有 DB 角色授权时（本地 `state.user=hive` 超级用户）不能声称 append-only**；无外部锚点时能重算整条链，不能对外宣称防篡改。**验链盲区（已知限制）**：① 删掉整条链或链尾时 `chainIdsInWindow` 看不到该链，会被报 continuous（只能发现窗口内改行 / 缺中间行 / 删首条）；② `expectedPrevHash` 信任同库 `audit.purged` 里的 `(last_seq,last_hash)`，拥有维护账号 DELETE+INSERT 的人删任意前缀并伪造一条 `audit.purged` 即可通过；两者都需要外部锚点/WORM 才能封住。已在本机 Postgres 跑过 `audit_roles.sql` 验过：`lake_audit_app` 下 UPDATE/DELETE/TRUNCATE/CREATE/ALTER 全部 permission denied，而服务（`auto-ddl=false`）读写与链校验正常 |
+| 4 | 保留期清理落地（§3.7.5 / §3.8.6）：`platform-common` 的 `AuditChainHash`（两侧共用 canonical / SHA-256 / 规范 JSON）；`spark-batch/.../job/AuditRetentionJob`（`LakeJobs.AUDIT_RETENTION="audit-retention"`，cliOnly，不进 `--job all`，不取业务表租约）；默认 dry-run，`--execute` 必带 `--approval`（退出码 4）；维护账号 `lake_audit_maintenance`（`SELECT, INSERT, DELETE`，无 `UPDATE`）；每批在同一事务里先写 `audit.purged` 证据行（链 `retention-<runId>`）再删（删除失败回滚证据）；`audit.purged` 证据行自身不参与保留期清理；链内存在 `legal_hold=true` 时整链暂缓清理（不在保全行前后删出永久缺口）；`AuditChainService.verify` 靠证据里的 `(last_seq, last_hash)` 对齐删前缀后的首条；`AuditRetentionJobTest`（H2）+ `AuditChainTest`（清理后对齐 / 证据被改仍断链）；真实 Postgres 实跑：dry-run（待删 3 / 保全 2）→ `--execute`（删 3 写 1 条 `audit.purged`）→ 删前缀链的 `seq 3` 首条靠证据对齐后 `../../bin/audit-verify.sh` 退出 0；抽掉证据行后同一命令退出 4（`prev-hash-mismatch`）；维护账号 `UPDATE` 被拒 | 归档到对象锁桶未做；`AuditAnchorJob` / 外部锚点未做（仍不能对外宣称防篡改）；调度未接入仓库内 Airflow DAG（只在 `../../scheduler/README.md` crontab 示例里给了一行）；`AuditRetentionJob` 只在 `spark-batch` 单测（H2）与本地 Postgres 验收，CI 只跑 `audit-retention` dry-run（受限维护账号），不跑 `--execute`；保留期键统一为共享 `platform.audit.event-retention-days`（`LAKE_AUDIT_EVENT_RETENTION_DAYS` / `--retention-days`），不再有 `lake.audit.event-retention-days` 这个无消费方的 Spring 键；`--run-id` 先截断 64 字符再参与 canonical/request_id，同 run-id 重跑会续写 `retention-<runId>` 证据链而不是撞 `(chain_id, seq)` |
 
 **§5.1 表内验收逐条实测（2026-12-16）**：
 
 | 验收项 | 结果 |
 |---|---|
-| 重启后能查到旧事件 | ✓ 重启前 `audit/verify` 12 链 / 135 行，重启后同窗口 13 链 / 136 行（多出的是新实例自己的链），`source=db`；`logs/audit.log` 同步保留（145 行） |
-| `limit=500` + `nextCursor` 无重复 | ✓ `AuditEventStoreTest.keyset分页无重复无遗漏` + `bin/security-smoke.sh`（limit=2 → nextCursor 翻页不同 id） |
+| 重启后能查到旧事件 | ✓ 重启前 `audit/verify` 12 链 / 135 行，重启后同窗口 13 链 / 136 行（多出的是新实例自己的链），`source=db`；`../../logs/audit.log` 同步保留（145 行） |
+| `limit=500` + `nextCursor` 无重复 | ✓ `AuditEventStoreTest.keyset分页无重复无遗漏` + `../../bin/security-smoke.sh`（limit=2 → nextCursor 翻页不同 id） |
 | 新列有值 | ✓ 实测事件 `fields` 含 `roles` / `client_ip` / `client_ip_source` / `request_id` / `outcome` / `sql_fp` / `chain_id` / `seq` / `event_id` / `instance_id` |
 | 伪造 `X-Forwarded-*` 无效 | ✓ 8097（无 trusted-proxies）带 `X-Forwarded-For: 6.6.6.6` → `client_ip=127.0.0.1 / socket`；8099（trusted=`127.0.0.1/32`）带 `6.6.6.6, 198.51.100.9` → `client_ip=198.51.100.9 / forwarded`（前置伪造无效） |
-| 审计 `client_ip` 是真实客户端 | ✓ 同上（`bin/security-smoke.sh` 已固化为 external 检查；唯一缺口：多跳代理链未实跑） |
+| 审计 `client_ip` 是真实客户端 | ✓ 同上（`../../bin/security-smoke.sh` 已固化为 external 检查；唯一缺口：多跳代理链未实跑） |
 | 错误密钥被限速 | ✓ 8099 external：错密钥 5 次 401 `bad-shared-secret`，第 6 次 429 `AUTH_RATE_LIMITED`，审计 `auth.denied{reason=rate-limited}`（`SMOKE_RATE_LIMIT=1` 可重复；计数在进程内存，多实例不共享） |
-| 生产 Postgres profile 下应用账号改不了 | ✓ `bin/audit-append-only-check.sh` 13/13；受限账号服务实跑 `security-smoke` 13 + `audit-verify` 退 0 + `smoke` 44 |
+| 生产 Postgres profile 下应用账号改不了 | ✓ `../../bin/audit-append-only-check.sh` 13/13；受限账号服务实跑 `security-smoke` 13 + `audit-verify` 退 0 + `smoke` 44 |
 | 手工改任意字段能被检出 | ✓ `/tmp` 篡改演练 + `AuditChainTest`（actor/roles/client_ip/request_id/outcome/seq/at_ms，删中间/删首条） |
 | 双实例写入均可见 | ✓ 先后两个实例（8099 / 8097）写同一 Postgres，8097 能查到 8099 写入的 `auth.denied{rate-limited}` 事件与链（各自 `chain_id`）；**未做**真正的双实例并发写压测（并发同链串行/重试只有单测） |
 
@@ -1660,7 +1660,7 @@ npm --prefix lake-ui run build
 
 | 测试 | 覆盖 |
 |---|---|
-| `SecurityDocDriftTest` | `SECURITY.md` 的 analyst 直连基础表命令必须标「拒绝」；`AGENTS.md` / `SECURITY.md` 不再出现「给 lake_service 开 SELECT 做演示」作为生产建议 |
+| `SecurityDocDriftTest` | `../SECURITY.md` 的 analyst 直连基础表命令必须标「拒绝」；`AGENTS.md` / `SECURITY.md` 不再出现「给 lake_service 开 SELECT 做演示」作为生产建议 |
 | `PiiCoverageTest` | 每个 `*_masked` / `*_restricted` 视图都在 `MaskingCatalog` 登记；未分类表没有视图 |
 | `MaskingCatalogTest`（扩展） | 新增列必须同时有视图表达式与 `rules.json` 掩码，防止两层漂移 |
 | `SecretStoreTest` | `env://` / `file://` 缺失 / 格式错误 / 权限过宽 fail fast；刷新失败沿用上一份；`/api/config` 脱敏 |
@@ -1672,7 +1672,7 @@ npm --prefix lake-ui run build
 - **不自己实现 IdP / 登录 / MFA**；认证交给 IdP / 网关，服务只做授权。
 - **不用服务侧过滤替代引擎授权**；不在 `QueryService` 里解析 SQL 加 `WHERE user_id = ...`。
 - **不承诺「绝对不可篡改」**；没有外部锚点与独立信任域，就不宣称防篡改。
-- **不把 `logs/audit.log` 当事实源**；它只是兜底与本机排障，长期留存与合规查询以库 / 归档为准。
+- **不把 `../../logs/audit.log` 当事实源**；它只是兜底与本机排障，长期留存与合规查询以库 / 归档为准。
 - **不做审计全文检索 / SIEM**；`GET /api/audit` 只做结构化字段过滤 + 分页，复杂分析交外部平台。
 - **不自动上线 PII 掩码**；发现结果只产出候选，必须人工确认 + PR。
 - **不承诺「备份里也没有」**；DSAR 的备份例外要写清楚，恢复后重放删除，不能假装备份可改写。
@@ -1695,7 +1695,7 @@ npm --prefix lake-ui run build
   的 principal 需要 `SELECT` 还是 `SELECT + GRANT_SELECT`。**结论写回本文件并附命令与输出**。
 - **失败分支先写死**：若 `sessionUser` 不改变 `current_user`、或不保留目标用户组声明、或 definer 视图旁路过滤，
   按 §3.2.2 转方案 A（RFC 8693）或 OPA/Ranger；不得退回静态用户名规则。
-- **`SECURITY.md` §5 修正**（PR B 的一部分）：analyst 直连基础表命令改为「拒绝」。
+- **`../SECURITY.md` §5 修正**（PR B 的一部分）：analyst 直连基础表命令改为「拒绝」。
 
 > 这三条是**前置条件**，不是「待确认」。其中第 2 条（Trino 授权引擎选型）和第 1 条（IdP 是否支持
 > token exchange）会影响 POC 失败时的兜底路径，但都不阻塞当前离线可做的 A / B / append-only 工作。

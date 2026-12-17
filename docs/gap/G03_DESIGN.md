@@ -26,14 +26,14 @@ G03 的落点不是「在控制台加一个备份按钮」，而是先把**恢�
 - **先做 RPO/RTO 与元数据恢复，再做数据复制和 HA**。没有恢复目标和恢复顺序，跨区复制和 HA 只会变成
   「多买一份资源」，出事时仍然不知道怎么切、切过去是否可信。
 - **复用现有能力，不重造存储层**：`ops.batch_runs` 的跨引擎归档、状态库版本化 DDL、
-  `ShowJob` / `quality` / `verify-sql`、`bin/stack.sh` 的 compose 编排、`JobDispatcher` 的数据库锁，
+  `ShowJob` / `quality` / `verify-sql`、`../../bin/stack.sh` 的 compose 编排、`JobDispatcher` 的数据库锁，
   都是 G03 的现成积木。
 
 ### 1.1 四种「恢复」不要混
 
 | 能力 | 解决什么 | 不解决什么 | 现有锚点 |
 |---|---|---|---|
-| Iceberg 快照 / 时间旅行 | 表还在、catalog 可读时的误删、误改、错误写入；可回到某个 snapshot | catalog / 对象存储 / 区域整体丢失；快照被 `expire_snapshots` 清掉后 | `sql/adhoc/04_time_travel.sql`、`MaintainJob` |
+| Iceberg 快照 / 时间旅行 | 表还在、catalog 可读时的误删、误改、错误写入；可回到某个 snapshot | catalog / 对象存储 / 区域整体丢失；快照被 `expire_snapshots` 清掉后 | `../../sql/adhoc/04_time_travel.sql`、`MaintainJob` |
 | 备份 / 恢复 | 逻辑损坏、误删表、误清快照、状态库损坏、区域故障 | 秒级自动切换；单实例故障的连续可用 | 本文；目前没有 |
 | HA / 故障切换 | 单实例、单可用区故障；缩短 MTTR | 逻辑错误、误删、跨区域灾难 | `JobDispatcher` 的数据库锁、无状态服务；基础设施 HA 目前没有 |
 | 业务保留（retention） | 按合规/成本删除旧数据 | 任何恢复；删掉的数据不会因为「有备份」就自动回来 | `RetentionJob`、`GovernanceCatalog` |
@@ -54,13 +54,13 @@ G03 的落点不是「在控制台加一个备份按钮」，而是先把**恢�
 **备份编排必须独立于被保护的系统**：不要只把备份做成 `lake-service` 的一个定时任务，也不要只依赖
 Airflow 自己。lake-service、Spark、Airflow 同时不可用时，备份仍要能跑；备份脚本要能在独立主机/CI 上执行。
 
-**「独立」的具体含义是运行时依赖独立，不只是进程独立**：`bin/backup.sh` / `bin/restore.sh` 只依赖
+**「独立」的具体含义是运行时依赖独立，不只是进程独立**：`../../bin/backup.sh` / `bin/restore.sh` 只依赖
 
 - `pg_dump` / `pg_restore` / `psql`（或等价的 Postgres 客户端）；
 - S3 兼容客户端（`aws` / `mc`）与对象存储只读或复制凭据；
 - `sha256sum`、`tar`，以及一个能算 UTC ISO 时间戳的 shell（`date -u`，复杂逻辑再要 `python3`）。
 
-**不依赖 JDK、Maven、Spark、`spark-batch/target/classpath.txt`，也不复用 `bin/dev-batch.sh` 的启动逻辑**。
+**不依赖 JDK、Maven、Spark、`../../spark-batch/target/classpath.txt`，也不复用 `bin/dev-batch.sh` 的启动逻辑**。
 `dev-batch.sh` 是「`java -cp` + Maven classpath」的薄封装，在灾备主机上大概率没有这些东西；
 把备份脚本挂在它后面，等于把「备份能不能跑」绑定在被保护栈的构建产物上。
 `pg_dump` 有服务端就够，`pg_restore` 只需要目标库可连——备份链路上不该出现 JVM 启动失败这种故障模式。
@@ -71,8 +71,8 @@ Airflow 自己。lake-service、Spark、Airflow 同时不可用时，备份仍�
 | 子任务 | 已有 | 缺口 |
 |---|---|---|
 | G03.1 RPO/RTO | 没有任何书面目标；`expire_snapshots` 默认 `retain-last=5` | 没有按表分层定义 RPO/RTO，也没有「恢复到哪个点」的口径 |
-| G03.2 元数据备份 | 状态库 DDL 版本化（`lake-service/src/main/resources/sql/state/`）；`ops.batch_runs` 归档；`--no-record` | 没有 HMS / Postgres 的定期备份、没有 manifest、没有空库恢复脚本 |
-| G03.3 数据保留与跨区复制 | Iceberg 快照、`MaintainJob` 的 `expire_snapshots` / `remove_orphan_files`；`infra/storage/lifecycle.json` | 快照保留是教学值；没有备份桶、没有跨区复制、没有表级恢复路径 |
+| G03.2 元数据备份 | 状态库 DDL 版本化（`../../lake-service/src/main/resources/sql/state`）；`ops.batch_runs` 归档；`--no-record` | 没有 HMS / Postgres 的定期备份、没有 manifest、没有空库恢复脚本 |
+| G03.3 数据保留与跨区复制 | Iceberg 快照、`MaintainJob` 的 `expire_snapshots` / `remove_orphan_files`；`../../infra/storage/lifecycle.json` | 快照保留是教学值；没有备份桶、没有跨区复制、没有表级恢复路径 |
 | G03.4 关键组件 HA | `lake-service` 无状态；`JobDispatcher` 用 Postgres 锁与计数；日志尾部进 `JdbcLogStore` | Postgres / HMS / Trino 都是单实例；没有故障切换与快速重建 runbook |
 | G03.5 恢复演练 | 无 | 没有演练脚本、没有记录模板、没有「备份不可用」的判定 |
 | G03.6 误删防护 | `retention` 默认 dry-run、`ops.retention_audit`、审计事件 | `maintain` 默认直接 `expire_snapshots` / `remove_orphan_files`；没有备份新鲜度门、没有双人审批、`stack clean` 无二次确认 |
@@ -84,11 +84,11 @@ Airflow 自己。lake-service、Spark、Airflow 同时不可用时，备份仍�
 | 恢复单元 | 具体内容 | 丢失后果 | 现有保护 | G03 补什么 |
 |---|---|---|---|---|
 | Catalog 元数据 | HMS 的 Postgres（库/表/分区/表参数/`metadata_location`） | 表「消失」或指向错误位置；数据文件还在也读不到 | 无备份；HMS 单实例 | 定期 `pg_dump` + 空库恢复 + manifest 校验 |
-| 湖表数据 + Iceberg metadata | `warehouse/` 下的 `metadata/*.json`、manifest、数据文件 | 业务数据丢失；快照/时间旅行一起丢 | Iceberg 快照、`expire_snapshots` | 独立备份桶 + 对象复制 + 恢复后行数/口径校验 |
+| 湖表数据 + Iceberg metadata | `../../warehouse` 下的 `metadata/*.json`、manifest、数据文件 | 业务数据丢失；快照/时间旅行一起丢 | Iceberg 快照、`expire_snapshots` | 独立备份桶 + 对象复制 + 恢复后行数/口径校验 |
 | 服务状态库 | `lake_batch.batch_runs`、`idempotency`、`batch_log_lines`、锁/配额表；`lake_audit.query_text` | 运行历史、幂等键、日志尾部、查询原文保险箱丢失 | 状态库 DDL 版本化；`ops.batch_runs` 归档可对账 | 定期 dump + 恢复后重置临时表 + 与归档对账 |
 | `ops.*` 治理产物 | `batch_runs`、`dq_results`、`lineage_runs`、`retention_audit`、`data_readiness`、`layer_progress`、`layer_writes` | 质量/血缘/保留审计历史丢失；不影响业务表 | 随 warehouse 一起存在 | 纳入数据备份；恢复后重跑 readiness / quality，不信任旧信号 |
-| 配置与密钥 | `conf/platform.properties`、`application.yml` 覆盖、环境变量、S3/HMS/Trino 凭据、审计密钥 | 恢复出来的系统连不上存储 / 解不开审计原文 | 部分在 Git；部分在本地未入库 | GitOps / Vault 版本化；备份只存引用，不存明文 |
-| 日志与审计 | `logs/batch/*.log`、`logs/audit.log`、`lake_audit.query_text` | 排障证据、合规审计丢失 | `JdbcLogStore` 存尾部 2000 行；审计另有本机文件 + 内存缓冲 | 日志集中采集；审计事件依赖 G04.8，G03 只备份可备份的部分 |
+| 配置与密钥 | `../../conf/platform.properties`、`application.yml` 覆盖、环境变量、S3/HMS/Trino 凭据、审计密钥 | 恢复出来的系统连不上存储 / 解不开审计原文 | 部分在 Git；部分在本地未入库 | GitOps / Vault 版本化；备份只存引用，不存明文 |
+| 日志与审计 | `logs/batch/*.log`、`../../logs/audit.log`、`lake_audit.query_text` | 排障证据、合规审计丢失 | `JdbcLogStore` 存尾部 2000 行；审计另有本机文件 + 内存缓冲 | 日志集中采集；审计事件依赖 G04.8，G03 只备份可备份的部分 |
 
 > demo 里 HMS 元数据库和 lake-service 状态库共用同一个 Postgres（`metastore` 库，`lake_batch` / `lake_audit`
 > 两个 schema）。生产建议拆成两个实例，至少两个库：HMS 坏了不能把运行态一起带走，反之亦然。
@@ -136,7 +136,7 @@ Airflow 自己。lake-service、Spark、Airflow 同时不可用时，备份仍�
 | `ops.*` 治理产物 | 质量/血缘/保留审计历史丢失 | ≤ 24h | ≤ 8h | 随 warehouse 备份；接受部分历史不可恢复 |
 | 服务状态库（运行记录/幂等/日志尾部） | 运行历史断档；RUNNING 状态不可信 | ≤ 1 个备份周期（建议 15–60 min） | ≤ 1h | 状态库小时级 dump + `ops.batch_runs` 归档对账 |
 | Catalog 元数据（HMS） | 所有表不可读 | ≤ 1 个备份周期（建议 15–60 min） | ≤ 1h | HMS Postgres 高频 dump 或托管 PITR |
-| 审计事件 | 合规调查证据缺失 | **暂不承诺**；G04.8 后按合规要求定 | ≤ 4h | 先做 G04.8 集中审计库；当前只有本机 `logs/audit.log` + 内存缓冲 |
+| 审计事件 | 合规调查证据缺失 | **暂不承诺**；G04.8 后按合规要求定 | ≤ 4h | 先做 G04.8 集中审计库；当前只有本机 `../../logs/audit.log` + 内存缓冲 |
 | 配置 / 密钥 | 恢复环境连不上或解不开 | 变更即版本化 | ≤ 30 min | GitOps + Vault/KMS；密钥单独托管 |
 
 几条硬约束：
@@ -172,12 +172,12 @@ Airflow 自己。lake-service、Spark、Airflow 同时不可用时，备份仍�
 | 服务状态库 | `lake_batch.*`、`lake_audit.query_text` | 必须 | 运行记录、幂等键、日志尾部、锁/配额、查询原文保险箱 |
 | Iceberg metadata | `metadata/*.json`、manifest list、manifest、`version-hint.text`（Hadoop catalog） | 必须 | 当前 metadata JSON 是表的入口；Hive catalog 的入口在 HMS 表参数里 |
 | 湖表数据文件 | `data/**`（Parquet 等） | 必须 | Iceberg 数据文件不可变，适合增量复制 |
-| 非密配置 | `conf/platform.properties` 的非密部分、`application.yml` 覆盖、compose/Trino/HMS 配置 | 建议 | 只存配置与校验和；密钥存引用，不存明文 |
+| 非密配置 | `../../conf/platform.properties` 的非密部分、`application.yml` 覆盖、compose/Trino/HMS 配置 | 建议 | 只存配置与校验和；密钥存引用，不存明文 |
 | 密钥 | S3/HMS/Trino 凭据、`LAKE_AUDIT_KEY` 等 | **不备份明文** | 由 Vault/KMS 托管；备份里只记录 key id / 路径 |
-| 日志 | `logs/batch/*.log`、`logs/audit.log` | 可选 | 排障与合规价值高；优先走集中日志，不塞进数据库 dump |
+| 日志 | `logs/batch/*.log`、`../../logs/audit.log` | 可选 | 排障与合规价值高；优先走集中日志，不塞进数据库 dump |
 | 调度定义 | Airflow / DolphinScheduler 的 DAG 定义 | 建议 | 以 Git 为准；调度器自己的元数据库另行备份 |
 
-> 不要把 `conf/platform.properties` 里的明文口令打进备份包。demo 的示例配置含 S3/HMS 口令，
+> 不要把 `../../conf/platform.properties` 里的明文口令打进备份包。demo 的示例配置含 S3/HMS 口令，
 > 生产必须换成 Vault/KMS 引用；备份只保存「配置模板 + 校验和 + 密钥引用」。
 
 #### 3.2.2 备份产物与 manifest
@@ -304,11 +304,11 @@ s3://<backup-bucket>/<env>/metadata-<ts>/        # 高频元数据点（§3.2.5�
 |---|---|---|---|---|---|
 | HMS 元数据库 | 热：`pg_dump -Fc`（MVCC 一致性快照，不停 HMS/不停写） | 15–60 min（或托管 PITR） | 30 天 + 12 周 + 12 月 | `metadata-<ts>/metastore.dump` | 15–60 min |
 | 服务状态库 `lake_batch` / `lake_audit` | 热：同上；与 HMS 同实例时同一个 dump，分实例时单独 dump | 15–60 min（或 PITR） | 同上 | 同上 | 15–60 min |
-| 湖表数据文件 + Iceberg metadata | 冷：对象同步（`aws s3 sync` / `mc mirror`，不带 `--delete`）+ 全量 manifest | 每日 1 次；开 CRR/版本控制时另有秒–分钟级副本 | 日备 30 天、周备 12 周、月备 12 个月 | `warehouse/` 前缀 + `manifest.json` | 24h（靠 CRR 才 <24h） |
+| 湖表数据文件 + Iceberg metadata | 冷：对象同步（`aws s3 sync` / `mc mirror`，不带 `--delete`）+ 全量 manifest | 每日 1 次；开 CRR/版本控制时另有秒–分钟级副本 | 日备 30 天、周备 12 周、月备 12 个月 | `../../warehouse` 前缀 + `manifest.json` | 24h（靠 CRR 才 <24h） |
 | `ops.*` 治理产物 | 随 warehouse 一起冷备 | 每日 | 同 warehouse | 同上 | 24h |
 | 配置（非密） | Git tag + 校验和；变更即备份 | 每次变更 | 随 Git 历史 | `config/checksums.txt` | 变更即达 |
 | 密钥 | **不进备份**，由 Vault/KMS 版本化 | 随密钥轮换 | 由密钥系统定 | 只存 key id / 路径 | 变更即达 |
-| 日志（`logs/batch`、`logs/audit.log`） | 集中采集 + 每日归档 | 实时采集 + 每日归档 | 按合规 | 日志系统 / `logs/*.tar` | 分钟级（采集侧） |
+| 日志（`../../logs/batch`、`logs/audit.log`） | 集中采集 + 每日归档 | 实时采集 + 每日归档 | 按合规 | 日志系统 / `logs/*.tar` | 分钟级（采集侧） |
 
 四条由此推导出来的规则：
 
@@ -453,7 +453,7 @@ aws s3 cp "SHA256SUMS.${ts}"     "s3://${BACKUP_BUCKET}/${ENV}/metadata-${ts}/SH
    warehouse URI 默认保持同路径（见 §3.3.3 的「同 URI」约束）。
 3. **恢复 Postgres**：先建库/角色，再 `pg_restore`。HMS 库和状态库都从**本批次**的
    `metadata.dump` / `postgres/*.dump` 恢复；跨批次必须已拿到 `allow_cross_batch` 授权。
-   **不要跑 `schematool -initSchema`**；也**不要指望「确认版本后再升级」**——`infra/hive/entrypoint.sh`
+   **不要跑 `schematool -initSchema`**；也**不要指望「确认版本后再升级」**——`../../infra/hive/entrypoint.sh`
    在 `IS_RESUME != true` 且 schema 已存在时是**无条件**执行 `-upgradeSchema`（探测到已建表就走升级，
    没有任何版本闸）。所以恢复旧备份时必须二选一：
    - 用与 manifest `versions` 同版本的 HMS 镜像（推荐，元数据 schema 与二进制配平）；
@@ -573,7 +573,7 @@ aws s3 cp "SHA256SUMS.${ts}"     "s3://${BACKUP_BUCKET}/${ENV}/metadata-${ts}/SH
    只断言「子集」不够（少清一张表也能过），必须双向相等。
 6. **以「只读服务」启动**：`lake.batch.enabled=false`，先确认 `/actuator/health`（状态库 + Trino）正常；
    通过 `/api/batch/runs` 查运行记录、通过 `/api/audit/sql/{eventId}` 查原文保险箱（如果开启了审计且密钥可用）。
-   `bin/restore.sh` 到这一步为止就结束——它不跑 Spark 作业（见 §4.3 的依赖约束）。
+   `../../bin/restore.sh` 到这一步为止就结束——它不跑 Spark 作业（见 §4.3 的依赖约束）。
    这一步之所以能同时「禁止提交」和「允许对账」：`lake.batch.enabled=false` 只关掉
    `BatchJobService.submit()`（提交返回 403），心跳/对账定时器在 `@PostConstruct` 里注册，
    与这个开关无关——所以恢复服务起来后，步骤 5 标的 `recoverable='Y'` 里，**湖表有终态的那些**会被自动对账采纳。
@@ -627,13 +627,13 @@ aws s3 cp "SHA256SUMS.${ts}"     "s3://${BACKUP_BUCKET}/${ENV}/metadata-${ts}/SH
   把 RPO 压到分钟级，`pg_dump` 作为可移植副本和恢复演练材料。两者都要，不是二选一。
 - **HMS 和状态库同实例**：一个 dump 覆盖两个逻辑单元，恢复点天然一致；但 HMS 故障会连带状态库。
   生产建议拆分；如果共用，至少保证 dump 包含两个 schema，并在 manifest 里标清楚。
-- **HMS 启动的自动升级**：`infra/hive/entrypoint.sh` 在 `IS_RESUME != true` 且 schema 已存在时
+- **HMS 启动的自动升级**：`../../infra/hive/entrypoint.sh` 在 `IS_RESUME != true` 且 schema 已存在时
   **无条件**执行 `-upgradeSchema`（探测到已建表就升级，没有版本闸）。所以「恢复到旧备份」必须配
   **同版本 HMS 镜像**，或显式 `IS_RESUME=true` 跳过 schematool；旧备份 + 新镜像 = 开机即升级，
   而 schematool 没有 downgrade，升级后回不到旧运行时。
 - **审计事件的边界**：`lake_audit.query_text` 可以随状态库恢复，但 `GET /api/audit` 读的是
   `AuditBuffer` 内存环形缓冲，重启后本来就没有历史。G03 不能承诺「恢复后审计事件可查」；
-  要等 G04.8 把审计事件写进共享库。当前能承诺的是：`logs/audit.log` 文件可备份、
+  要等 G04.8 把审计事件写进共享库。当前能承诺的是：`../../logs/audit.log` 文件可备份、
   `lake_audit.query_text` 可按 `event_id` 恢复（前提是审计密钥还在）。
 - **`--no-record` 的作业**：没有 `ops.batch_runs` 归档，状态库丢了就无法对账。关键作业不要用 `--no-record`。
 - **备份自身**：备份桶不是「另一个目录」，要独立账号/区域/凭据、最小权限、对象锁；备份账号不能删备份，
@@ -655,7 +655,7 @@ aws s3 cp "SHA256SUMS.${ts}"     "s3://${BACKUP_BUCKET}/${ENV}/metadata-${ts}/SH
 
 - `MaintainJob` 的 `EXPIRE_SNAPSHOTS` 用 `older_than = now`、`retain_last = 5`（`--retain-last` 可覆盖）；
 - `REMOVE_ORPHAN_FILES` 默认 `orphan-retention-hours=168`（7 天）；
-- `infra/storage/lifecycle.json` 对 `warehouse/` 的非当前版本保留 30 天，`staging/` 7 天。
+- `../../infra/storage/lifecycle.json` 对 `warehouse/` 的非当前版本保留 30 天，`staging/` 7 天。
 
 生产改成「时间窗口 + 最少个数」双约束，并由配置驱动：
 
@@ -681,7 +681,7 @@ platform.maintain.orphan-retention-hours=240
   而不是只在文档里写一句建议。
 - `remove_orphan_files` 必须在 `expire_snapshots` 之后执行（`MaintainJob` 已是这个顺序）；
   顺序反了会先看到「还被快照引用」的文件，清理变成 no-op，白跑一趟还误以为已经清干净。
-- `infra/storage/lifecycle.json` 只允许对 `warehouse/` 做「非当前版本转低频/归档」，
+- `../../infra/storage/lifecycle.json` 只允许对 `warehouse/` 做「非当前版本转低频/归档」，
   **不要配按天删除当前对象的 `Expiration`**；`bin/storage-lifecycle.sh` 要拒绝这种配置。
 - 备份期间暂停 `expire_snapshots` / `remove_orphan_files`；备份完成且校验通过后，才允许清理。
   **先备份，后清理**，顺序不能反。
@@ -738,7 +738,7 @@ platform.maintain.orphan-retention-hours=240
 - 跑一次 `maintain` 清掉旧快照，确认「快照没了但备份还能恢复」；如果恢复不了，说明备份只备了 metadata
   没备数据，或保留窗口配置错了。
 - 模拟主区不可用，在备区用同 URI 别名恢复；服务可查询，校验通过；记录实际 RTO。
-- 用 `bin/storage-lifecycle.sh --dry-run` 检查配置：`warehouse/` 下没有按天删除当前对象的规则。
+- 用 `bin/storage-lifecycle.sh --dry-run` 检查配置：`../../warehouse` 下没有按天删除当前对象的规则。
 
 ### 3.4 G03.4 关键组件 HA
 
@@ -792,7 +792,7 @@ HA 不要求 demo 一上来就做多活。先把「单点故障后多久恢复�
 - HMS 挂掉时，已有 Trino 查询可能失败，新查询无法规划；`TrinoHealthIndicator` 只做 `SELECT 1`，
   不一定能发现 catalog 不可用。生产健康检查要加一个 catalog 查询（例如查 `information_schema.tables`），
   或者由外部探针直接探 HMS 端口。
-- 恢复顺序：Postgres → HMS → Trino/Spark。`infra/hive/entrypoint.sh` 在 `IS_RESUME != true` 时
+- 恢复顺序：Postgres → HMS → Trino/Spark。`../../infra/hive/entrypoint.sh` 在 `IS_RESUME != true` 时
   **无条件** `-upgradeSchema`（没有版本闸），所以恢复旧库必须用同版本 HMS 镜像或显式 `IS_RESUME=true`；
   旧库 + 新镜像 = 开机即升级且不可回退。
 - demo 单容器只保证「重启后恢复」，不承诺自动切换；写清楚这是基线，不要把它宣传成 HA。
@@ -849,7 +849,7 @@ HA 不要求 demo 一上来就做多活。先把「单点故障后多久恢复�
 
 1. 选备份、校验 manifest/checksum；确认是同批次（`metadata.metadata_id == backup_id`）；
    记录开始时间、操作人、备份 ID、`metadata_id`。演练默认只练同批次路径，跨批次另立专项。
-2. 起隔离栈（`bin/stack.sh` 的独立 compose project，或单独的演练 compose）。
+2. 起隔离栈（`../../bin/stack.sh` 的独立 compose project，或单独的演练 compose）。
 3. 按 §3.2.6 恢复 Postgres、warehouse、状态库；重置临时状态；以 `lake.batch.enabled=false` 启动。
 4. 跑 `restore-verify`，对比 manifest；跑 `show` / `verify-sql`；需要时跑 `quality`（写隔离环境的 `ops`）。
    演练默认是同批次恢复，所以 `restore-verify` 必须给出全量验收（含 `metrics`）；
@@ -923,7 +923,7 @@ sign_off:
 | `ALTER TABLE ... SET TBLPROPERTIES` | 改保留/写模式，间接导致数据不可读 | 引擎权限 | 限制到 ETL/运维 principal，审计 |
 | `DELETE` / `retention --execute` | 按保留期删数据 | `retention` 默认 dry-run | `--approval` + 备份新鲜度 + `legal_hold` |
 | `bin/stack.sh clean` / `bin/infra.sh clean` | 删 Postgres/MinIO 数据卷，整栈没 | 只 warn，直接 `down -v` | `--yes` 二次确认；生产禁用 |
-| bucket lifecycle | 按天删当前对象，直接毁数据 | `bin/storage-lifecycle.sh` 直接 apply | 拒绝 `warehouse/` 的 `Expiration`；`--dry-run` 默认 |
+| bucket lifecycle | 按天删当前对象，直接毁数据 | `../../bin/storage-lifecycle.sh` 直接 apply | 拒绝 `../../warehouse` 的 `Expiration`；`--dry-run` 默认 |
 | `mc mirror --remove` / `s3 sync --delete` | 把源端删除同步到备份 | 备份脚本自己控制 | 禁止 `--delete`；备份桶只增不删 |
 
 #### 3.6.2 分层防护
@@ -937,7 +937,7 @@ sign_off:
    demo 可以用配置开关模拟，生产接工单系统。
 4. **备份新鲜度门**：破坏性操作前检查「最近一次**校验通过**的备份」是否在 RPO 内、是否覆盖目标表；
    不满足就拒绝。`--force --reason` 只用于 break-glass，必须审计并告警。
-5. **审计**：成功和失败都记；`ops.retention_audit` 记保留评估/执行，`logs/audit.log` 记身份/动作/结果；
+5. **审计**：成功和失败都记；`ops.retention_audit` 记保留评估/执行，`../../logs/audit.log` 记身份/动作/结果；
    非授权尝试也要留痕（403 + 审计事件）。
 6. **配置守卫**：`maintain` 参数校验、`storage-lifecycle` 配置校验、`stack clean` 二次确认；
    配置错误 fail fast，不要用默认值兜底。
@@ -992,21 +992,21 @@ platform.backup.allow-force=false
 
 - 非授权账号执行 `DROP TABLE` / `expire_snapshots` 被引擎拒绝，审计有记录；
 - 没有新鲜备份时 `maintain --cleanup` / `retention --execute` 失败，退出码 4，下游不继续；
-- 有新鲜备份时清理成功，`ops.retention_audit` / `logs/audit.log` 能还原「谁在何时删了什么」；
+- 有新鲜备份时清理成功，`ops.retention_audit` / `../../logs/audit.log` 能还原「谁在何时删了什么」；
 - `--force` 被审计并告警；`allow-force=false` 时不可用；
 - `bin/stack.sh clean` / `bin/infra.sh clean` 不带 `--yes` 不执行；
-- `bin/storage-lifecycle.sh` 拒绝 `warehouse/` 的按天 `Expiration` 配置。
+- `../../bin/storage-lifecycle.sh` 拒绝 `warehouse/` 的按天 `Expiration` 配置。
 
 ## 4. 变更清单汇总
 
 ### 4.1 SQL / ops 表
 
-本期**不新增** ops 表：`restore-verify` 只读，演练记录放外部（`docs/drills/` + 备份桶 manifest）。
+本期**不新增** ops 表：`restore-verify` 只读，演练记录放外部（`../drills` + 备份桶 manifest）。
 如果后续要把演练记录做成可查询的，再加 `ops.restore_drills`（P2），不要为了记录让恢复依赖湖可写。
 
 需要同步的现有 SQL：
 
-- 恢复脚本里的临时状态清理 SQL 放 `lake-service/src/main/resources/sql/state/` 或独立模板，
+- 恢复脚本里的临时状态清理 SQL 放 `../../lake-service/src/main/resources/sql/state` 或独立模板，
   表名以 `StateDbTables` 为准；不要在 shell 里手写一长串 SQL。
 - 恢复模板必须覆盖 `StateDbTables` 里全部临时态表，本期清单是：
   `server_locks`、`query_leases`、`query_windows`、`query_counters`、`query_events`、
@@ -1033,24 +1033,24 @@ platform.backup.allow-force=false
 | `LakeJobs` / `JobMeta` | `platform-common/.../batch/` | 注册 `restore-verify`，声明 `RunSemantics.READ_ONLY`；不把 `backup` 注册成作业 |
 | `BatchApp` | 现有 | 注册 `restore-verify`；`--no-record` 仍可用于只读校验（但关键校验建议留档） |
 
-命名遵守 [NAMING.md](NAMING.md)：`RestoreVerifyJob` 是 `Job`，`BackupFreshnessGuard` 是 `Guard`，
+命名遵守 [NAMING.md](../NAMING.md)：`RestoreVerifyJob` 是 `Job`，`BackupFreshnessGuard` 是 `Guard`，
 `StateDbHealthIndicator` 与现有 `TrinoHealthIndicator` 同角色；不新增 `Manager/Helper/Util/Impl`。
 
 ### 4.3 脚本与基础设施
 
 | 文件 | 内容 |
 |---|---|
-| `bin/backup.sh` | 备份编排：预检、暂停门、manifest（冷备份落 `metadata.metadata_id == backup_id`）、`pg_dump`、对象复制、校验、发布 manifest、指标；`--scope metadata` 走 §3.2.5 的高频元数据点路径，只发 `latest-metadata.json` |
-| `bin/restore.sh` | 恢复编排：校验 manifest 与批次（默认同批次，跨批次要 `--allow-cross-batch --reason`）、恢复 Postgres/warehouse、重置临时状态、启动只读服务、**服务侧**体检（`/actuator/health`、`/api/batch/runs`）。**不跑 Spark 作业**，`restore-verify` 由调用方或 `bin/restore-drill.sh` 另行触发 |
+| `../../bin/backup.sh` | 备份编排：预检、暂停门、manifest（冷备份落 `metadata.metadata_id == backup_id`）、`pg_dump`、对象复制、校验、发布 manifest、指标；`--scope metadata` 走 §3.2.5 的高频元数据点路径，只发 `latest-metadata.json` |
+| `../../bin/restore.sh` | 恢复编排：校验 manifest 与批次（默认同批次，跨批次要 `--allow-cross-batch --reason`）、恢复 Postgres/warehouse、重置临时状态、启动只读服务、**服务侧**体检（`/actuator/health`、`/api/batch/runs`）。**不跑 Spark 作业**，`restore-verify` 由调用方或 `bin/restore-drill.sh` 另行触发 |
 | `bin/restore-drill.sh` | 演练编排：独立环境恢复 + 触发 `restore-verify` + 记录；失败非零退出；`--only restore` / `--only verify` 可分段 |
-| `bin/storage-lifecycle.sh` | 拒绝 `warehouse/` 的按天删除；`--dry-run` 默认；危险配置 fail fast |
-| `bin/stack.sh` / `bin/infra.sh` | `clean` 要求 `--yes`；提示「会删数据卷，备份不是恢复手段」 |
+| `../../bin/storage-lifecycle.sh` | 拒绝 `../../warehouse` 的按天删除；`--dry-run` 默认；危险配置 fail fast |
+| `../../bin/stack.sh` / `bin/infra.sh` | `clean` 要求 `--yes`；提示「会删数据卷，备份不是恢复手段」 |
 | `infra/backup/` | 备份桶 lifecycle 示例、`pg_dump`/`pg_restore` 版本说明、演练 compose 说明 |
-| `scheduler/` | 备份窗口示例（cron/systemd timer）；备份不要只挂在 Airflow 上 |
-| `docs/drills/` | 演练记录；`.gitignore` 不忽略（记录要入库），但备份产物不入库 |
-| `conf/platform.restore.properties.example` | 恢复/演练环境的配置模板（指向恢复后的 warehouse、`lake.batch.enabled=false`、manifest URI）；实际 `conf/platform.restore.properties` 与 `platform.properties` 同规则**不入库**，`.gitignore` 要同步加一行 |
+| `../../scheduler` | 备份窗口示例（cron/systemd timer）；备份不要只挂在 Airflow 上 |
+| `../drills` | 演练记录；`../../.gitignore` 不忽略（记录要入库），但备份产物不入库 |
+| `../../conf/platform.restore.properties.example` | 恢复/演练环境的配置模板（指向恢复后的 warehouse、`lake.batch.enabled=false`、manifest URI）；实际 `conf/platform.restore.properties` 与 `platform.properties` 同规则**不入库**，`../../.gitignore` 要同步加一行 |
 
-`bin/backup.sh` 的建议参数：
+`../../bin/backup.sh` 的建议参数：
 
 ```bash
 bin/backup.sh --dry-run
@@ -1062,18 +1062,18 @@ bin/backup.sh --scope table --table gold_daily_revenue --backup-id ...
 `--scope metadata` 用 `--metadata-id`（与 manifest 的 `metadata.metadata_id` 同名），
 `--backup-id` 只用于冷备份；两者混用直接报参数错误，避免把热点写进冷备份目录。
 
-`bin/restore.sh` / `bin/restore-drill.sh` 必须支持 `--dry-run` 与 `--confirm`；
+`../../bin/restore.sh` / `bin/restore-drill.sh` 必须支持 `--dry-run` 与 `--confirm`；
 恢复生产是破坏性操作，默认不执行。
 
 **这三个脚本的运行时依赖必须窄**（见 §1.2）：只用 `bash` + `pg_dump`/`pg_restore`/`psql` +
 S3 客户端（`aws`/`mc`）+ `sha256sum`；时间戳用 `date -u +%Y%m%dT%H%M%SZ` 或 `python3` 生成。
-**不 source `bin/dev-batch.sh`、不读 `spark-batch/target/classpath.txt`、不要求 `JAVA_HOME`**：
+**不 source `../../bin/dev-batch.sh`、不读 `spark-batch/target/classpath.txt`、不要求 `JAVA_HOME`**：
 灾备主机上通常没有这套构建产物，脚本一旦依赖它，「备份能不能跑」就被绑在被保护栈上了。
 
 分工要写死，避免「说到校验就顺手 invoke 一个 Spark 作业」：
 
-- `bin/backup.sh`：纯 Postgres + 对象存储，**零 JVM**；
-- `bin/restore.sh`：恢复 + 服务侧体检，**零 JVM**（服务本身可以是容器，但脚本不启动 Spark）；
+- `../../bin/backup.sh`：纯 Postgres + 对象存储，**零 JVM**；
+- `../../bin/restore.sh`：恢复 + 服务侧体检，**零 JVM**（服务本身可以是容器，但脚本不启动 Spark）；
 - `bin/restore-drill.sh`：唯一需要 JVM 的脚本，因为它要触发 `restore-verify`；
   用 `--only restore` / `--only verify` 分段，缺 JDK 时只让 verify 段失败并给出明确提示。
 
@@ -1095,23 +1095,23 @@ platform.backup.allow-force=false
 lake.batch.enabled=false
 ```
 
-`conf/platform.restore.properties.example` 里要显式写全恢复环境的指向（warehouse URI、HMS URI、
+`../../conf/platform.restore.properties.example` 里要显式写全恢复环境的指向（warehouse URI、HMS URI、
 manifest URI、`lake.batch.enabled=false`）；它是模板，实际文件不入库。
 
-`conf/platform.properties.example` 增加注释说明「生产必须配置备份门」；
+`../../conf/platform.properties.example` 增加注释说明「生产必须配置备份门」；
 `conf/platform.fixture.properties` 不打开备份门，避免本地演示被卡住。
 
 ### 4.5 文档与监控
 
-- [README.md](../README.md)：新增「备份、恢复与容灾」一节，指向本文件与 `docs/BACKUP_RESTORE.md`。
-- `docs/BACKUP_RESTORE.md`：可执行 runbook（命令、顺序、回滚、排错），本文只讲设计。
+- [README.md](../../README.md)：新增「备份、恢复与容灾」一节，指向本文件与 `../BACKUP_RESTORE.md`。
+- `../BACKUP_RESTORE.md`：可执行 runbook（命令、顺序、回滚、排错），本文只讲设计。
 - `docs/BACKUP_SLA.md`：签字版 RPO/RTO（PR A 产出；仓库只放模板）。
-- [docs/STORAGE.md](STORAGE.md)：补「快照保留 / 备份保留 / 业务保留」三者的区别，更新 lifecycle 约束。
-- [docs/OBSERVABILITY.md](OBSERVABILITY.md)：备份/演练指标与告警。
-- [bin/README.md](../bin/README.md)：新增脚本与危险参数。
-- [scheduler/README.md](../scheduler/README.md)：备份窗口、先备份后清理的顺序。
+- [docs/STORAGE.md](../STORAGE.md)：补「快照保留 / 备份保留 / 业务保留」三者的区别，更新 lifecycle 约束。
+- [docs/OBSERVABILITY.md](../OBSERVABILITY.md)：备份/演练指标与告警。
+- [bin/README.md](../../bin/README.md)：新增脚本与危险参数。
+- [scheduler/README.md](../../scheduler/README.md)：备份窗口、先备份后清理的顺序。
 - [PRODUCTION_GAP.md](PRODUCTION_GAP.md)：G03 段落加本文件链接。
-- [AGENTS.md](../AGENTS.md)：文档指针加 G03。
+- [AGENTS.md](../../AGENTS.md)：文档指针加 G03。
 
 监控建议：
 
@@ -1154,11 +1154,11 @@ lake-service 的内存或日志里。
 
 | # | 做什么 | 关键文件 | 验收 |
 |---|---|---|---|
-| 1 | **定恢复目标和 runbook**：先只覆盖 HMS / 状态库 / warehouse；RPO 24h、RTO 4h；默认同批次恢复；元数据 15–60 min 作为可选项 | `docs/BACKUP_RESTORE.md`（或 README 一节） | 出事后照着能把整条恢复命令敲完 |
-| 2 | **冷备份脚本**：`bin/backup.sh --scope full --dry-run`。暂停写入 → 检查无 RUNNING → manifest → `pg_dump` → `s3 sync`（不带 `--delete`）→ sha256 → 原子发布 | `bin/backup.sh`、`conf/platform.restore.properties.example` | 空目录能产出一份完整 `backup_id/`，manifest 可解析 |
-| 3 | **恢复脚本**：`bin/restore.sh --confirm`。只支持同批次冷备份；`pg_restore` + 对象回拷 + 重置 SQL + 只读启动 | `bin/restore.sh` | 空环境恢复后服务能启动、`/api/batch/runs` 可查 |
+| 1 | **定恢复目标和 runbook**：先只覆盖 HMS / 状态库 / warehouse；RPO 24h、RTO 4h；默认同批次恢复；元数据 15–60 min 作为可选项 | `../BACKUP_RESTORE.md`（或 README 一节） | 出事后照着能把整条恢复命令敲完 |
+| 2 | **冷备份脚本**：`bin/backup.sh --scope full --dry-run`。暂停写入 → 检查无 RUNNING → manifest → `pg_dump` → `s3 sync`（不带 `--delete`）→ sha256 → 原子发布 | `../../bin/backup.sh`、`conf/platform.restore.properties.example` | 空目录能产出一份完整 `backup_id/`，manifest 可解析 |
+| 3 | **恢复脚本**：`bin/restore.sh --confirm`。只支持同批次冷备份；`pg_restore` + 对象回拷 + 重置 SQL + 只读启动 | `../../bin/restore.sh` | 空环境恢复后服务能启动、`/api/batch/runs` 可查 |
 | 4 | **恢复校验与状态重置**：`RestoreVerifyJob` 只读比对 snapshot / 行数 / schema hash（口径至少留 `gmv` 一个）；状态重置 SQL + `StateDbTables.EPHEMERAL` + `RestoreResetSqlTest` | `spark-batch/.../job/RestoreVerifyJob.java`、`sql/state/` 模板、`StateDbTables` | 一致退出 0，不一致退出 4；单测覆盖 `RUNNING → ABORTED + recoverable='Y'`、`QUEUED → ABORTED + NULL` |
-| 5 | **最小防护**：`retention --execute` / `maintain --cleanup` 要 `--approval` + 新鲜备份门；`stack.sh clean --yes` | `RetentionJob`、`MaintainJob`、`bin/stack.sh` | 没备份 / 没审批执行被拒（退出码 4） |
+| 5 | **最小防护**：`retention --execute` / `maintain --cleanup` 要 `--approval` + 新鲜备份门；`stack.sh clean --yes` | `RetentionJob`、`MaintainJob`、`../../bin/stack.sh` | 没备份 / 没审批执行被拒（退出码 4） |
 
 **可以砍掉或后置：**
 
@@ -1170,7 +1170,7 @@ lake-service 的内存或日志里。
 - **周/月保留、CRR、版本控制、表级恢复、HA、Prometheus 告警、演练自动化/CI**：全部后置。
 - **`restore-drill.sh`**：最小版可以不做，手工照 runbook 跑一次，把记录写进 `docs/drills/YYYY-MM-DD.md` 即可。
 
-**一个要先定的实现细节：** 设计稿里 `bin/backup.sh` 要求零 JVM，但 manifest 需要读 Iceberg 快照/行数/口径。
+**一个要先定的实现细节：** 设计稿里 `../../bin/backup.sh` 要求零 JVM，但 manifest 需要读 Iceberg 快照/行数/口径。
 最小实现不能一边说脚本独立、一边在脚本里调 Spark 生成 manifest：
 
 - 推荐：manifest 用 `python3` 调 Trino HTTP（或 curl + jq）生成，仍然不依赖 JDK；
@@ -1181,7 +1181,7 @@ lake-service 的内存或日志里。
 
 1. 先写状态重置 SQL + `StateDbTables.EPHEMERAL` + 单测（纯本地，最快拿掉恢复时最大的坑）；
 2. `bin/backup.sh --scope full` + manifest；
-3. `bin/restore.sh` + 手工空环境恢复一次；
+3. `../../bin/restore.sh` + 手工空环境恢复一次；
 4. `RestoreVerifyJob`；
 5. 最小审批 / 备份门 + 一次演练记录。
 
@@ -1249,14 +1249,14 @@ bin/stack.sh clean
 | `StateDbHealthIndicatorTest` | 状态库 DOWN → 健康 DOWN |
 | `RestoreResetSqlTest` | 「模板清空的表」与 `StateDbTables.EPHEMERAL` **双向相等**（含 `query_events`）；`EPHEMERAL` 不含 `batch_runs`/`batch_log_lines`/`idempotency`/`query_text` |
 | `BatchJobServiceTest`（扩展） | 多实例提交/对账；恢复后 RUNNING→ABORTED 且 `recoverable='Y'` 会被湖表终态覆盖；QUEUED 取消留 `NULL`（与 `FINISH_RUN` 一致）；对账窗口以 `updated_ms` 计（恢复行必须刷 now）；重提命中同一条原地 requeue（不因键存在与否产生新 `run_id`） |
-| `RestoreScriptTest`（shell/CI） | `--dry-run`、`--confirm`、`--yes`；危险命令不执行；`--allow-cross-batch` 缺 `--reason` 直接拒绝；无 JDK 也能跑 `--scope metadata` 与 `bin/restore.sh` |
+| `RestoreScriptTest`（shell/CI） | `--dry-run`、`--confirm`、`--yes`；危险命令不执行；`--allow-cross-batch` 缺 `--reason` 直接拒绝；无 JDK 也能跑 `--scope metadata` 与 `../../bin/restore.sh` |
 
 ## 7. 明确不做
 
 - **不把 Iceberg 快照当备份**；不承诺 `FOR VERSION AS OF` 能救 catalog / 对象存储 / 区域级故障。
 - **不在 lake-service 里做通用备份调度器**；备份编排放外部，服务只提供运行态/只读校验入口。
 - **不把 `backup` 注册成 `LakeJobs` 作业**；备份必须在 lake-service / Spark 不可用时也能跑。
-- **不让备份/恢复脚本依赖 JDK、Maven 或 `spark-batch` 构建产物**；`bin/backup.sh` 只依赖
+- **不让备份/恢复脚本依赖 JDK、Maven 或 `spark-batch` 构建产物**；`../../bin/backup.sh` 只依赖
   Postgres 客户端与 S3 客户端，否则灾备主机上会先卡在 `java: command not found`。
 - **不做跨 bucket 自动改写 Iceberg 元数据路径**；恢复默认同 URI，换名走独立工具 + 评审。
 - **不做「热点元数据 + 旧 warehouse」的默认拼装**；同批次是默认也是唯一可做全量验收的路径，
@@ -1265,7 +1265,7 @@ bin/stack.sh clean
 - **不备份明文密钥**；不把 `LAKE_AUDIT_KEY`、S3/HMS 口令打进 dump 或 manifest。
 - **不用 `retention` 作业删备份**；备份保留独立策略，业务保留和备份保留分开。
 - **不把 `expire_snapshots --retain-last 5` 带进生产默认**；生产由时间窗口 + 最少个数配置驱动。
-- **不承诺审计 RPO=0**；审计事件集中化（G04.8）之前，只能备份 `logs/audit.log` 和 `lake_audit.query_text`。
+- **不承诺审计 RPO=0**；审计事件集中化（G04.8）之前，只能备份 `../../logs/audit.log` 和 `lake_audit.query_text`。
 - **不把 `bin/stack.sh clean` / `bin/infra.sh clean` 当恢复手段**；它们删数据卷，不是恢复命令。
 - **不在恢复完成前跑 `init` / `all` / `maintain` / `retention --execute`**；这些会掩盖或扩大损坏。
 
