@@ -112,7 +112,7 @@ Mono.fromRunnable(() -> {
 - **需要背压 / 取消语义**：`Flux.interval + onBackpressureLatest + concatMap(..., 1)`，见第 6 节。
 - **简单固定间隔采集**：普通虚拟线程 + `Thread.sleep`，见 `IcebergTableMetrics`、`GovernanceMetrics`。这类任务没有下游、没有背压，用 Flux 只是多一层。
 
-后台线程里 `block(Duration)` 是允许的（`GovernanceMetrics` 调 `DqResultService#recentStrict`），因为不在请求链路上。
+后台线程里 `block(Duration)` 是允许的（`GovernanceMetrics` 调 `DqResultService#latestPerCheck`），因为不在请求链路上。
 
 ---
 

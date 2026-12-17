@@ -194,6 +194,10 @@ D 分区缺失，看板会有可见跳变。DELETE 放在**单独的模板** `de
 | `gold_net_revenue` | ERROR | `dt=D` | 同上 |
 | `gold_row_count` | WARN | 回填模式跳过（observed=0，detail 注明） | 原检查比较相邻天；单日回填时邻日可能还没写，改中位数又会引入「基线为 0」的新坑，WARN 项不值得 |
 
+> 2026-12 补注（G07）：跳过证据行保留（`observed=0, logical_date=D`），但读侧按注册表的
+> `QualityScope` 选区——FULL_TABLE 项只认 `logical_date IS NULL` 的行，所以它不会进 gauge、
+> 不会进趋势，也不会被当成「那一天 PASS」。详见 [G07_DESIGN.md](G07_DESIGN.md) §3.2.2。
+
 `bronze_duplicate_rate` 收窄后，指标语义从「整表累计重复率」变成「当日重复率」，0.2 的阈值没有重新标定，
 PR3 要在注释里注明它仍是占位值。
 
@@ -450,7 +454,7 @@ bin/scheduled-batch.sh --job transform --date 2026-12-01 --kind backfill --wait
 - `mvn -B -ntp validate`（命名/格式门禁）
 - `bin/dev-batch.sh --job all --conf conf/platform.fixture.properties`
 
-`platform-common/src/test/resources/golden/quality/*.sql` 是七项检查「日常渲染」的全文样本，用来保证
+`platform-common/src/test/resources/golden/quality/*.sql` 是各检查项「日常渲染」的全文样本，用来保证
 PR3 之后不传逻辑日时 SQL 逐字节不变。有意改模板时用
 `GOLDEN_UPDATE=1 bin/test.sh -pl platform-common -Dtest=QualitySqlTest` 重新生成，并把 diff 一起 review。
 

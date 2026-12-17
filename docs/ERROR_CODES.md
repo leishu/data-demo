@@ -42,6 +42,7 @@ JSON 异常、鉴权短路、静态资源 404、SSE 首帧前失败都走同一�
 | `BATCH_CANCEL_CONFLICT` | 409 | 当前状态无法取消作业 | 稍后重试，或联系运维处理 | 执行器不可用，或作业由其他实例执行 |
 | `BATCH_NOT_READY` | 409 | 前置条件未满足 | 等上游作业完成、数据就绪后再提交 | 运行依赖或就绪信号未通过；质量门由 quality 作业的 BLOCKING 退出码经运行依赖阻断 |
 | `GOV_TABLE_UNKNOWN` | 400 | 未知业务表 | 从表清单里选一个表名 | 表名不在 LineageCatalog 白名单内 |
+| `GOV_QUALITY_CHECK_UNKNOWN` | 404 | 没有这个质量检查项 | 用 /api/governance/dq 里出现过的检查项名；全表口径项没有按日趋势 | 检查名不在 QualityChecks 注册表内，或 scope 不是 DAY |
 | `AUDIT_SQL_TEXT_NOT_FOUND` | 404 | 没有这条查询原文 | 确认事件 ID，或联系管理员开启原文保险箱 | 保险箱未开启或记录已过期 |
 | `AUDIT_RANGE_TOO_WIDE` | 400 | 审计查询时间范围过大 | 把 from / to 拆成更小的区间分段查询（单页上限见 details.limitDays） | lake.audit.page-max-days 已超；或 from 晚于 to |
 | `CLIENT_BAD_JSON` | 400 | 请求体不是合法 JSON | 检查请求体 JSON 语法，并带上 Content-Type: application/json | 请求体解析失败（@RequestBody 的 ServerWebInputException） |

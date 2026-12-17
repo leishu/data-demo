@@ -87,6 +87,11 @@ public final class SqlResources {
     public static final String QUALITY_GOLD_NET_REVENUE = "sql/quality/05_gold_net_revenue.sql";
     public static final String QUALITY_GOLD_ROW_COUNT = "sql/quality/06_gold_row_count.sql";
     public static final String QUALITY_BRONZE_DUPLICATE_RATE = "sql/quality/07_bronze_duplicate_rate.sql";
+    public static final String QUALITY_SILVER_BRONZE_RECONCILE = "sql/quality/08_silver_bronze_reconcile.sql";
+    public static final String QUALITY_SILVER_GOLD_RECONCILE = "sql/quality/09_silver_gold_reconcile.sql";
+    public static final String QUALITY_SILVER_STATUS_DOMAIN = "sql/quality/10_silver_status_domain.sql";
+    public static final String QUALITY_SILVER_LOOKUP_DOMAIN = "sql/quality/11_silver_lookup_domain.sql";
+    public static final String QUALITY_GOLD_SHARE_ANOMALY = "sql/quality/12_gold_share_anomaly.sql";
 
     private static final List<String> ALL = Collections.unmodifiableList(Arrays.asList(
             DDL_DATABASES, DDL_BRONZE, DDL_SILVER, DDL_GOLD, DDL_BATCH_RUNS, DDL_DQ_RESULTS,
@@ -98,6 +103,8 @@ public final class SqlResources {
             QUALITY_BRONZE_DUPLICATE_RATE,
             QUALITY_SILVER_UNIQUE, QUALITY_SILVER_NOT_NULL, QUALITY_SILVER_AMOUNT_RANGE,
             QUALITY_GOLD_REFUND_RATE, QUALITY_GOLD_NET_REVENUE, QUALITY_GOLD_ROW_COUNT,
+            QUALITY_SILVER_BRONZE_RECONCILE, QUALITY_SILVER_GOLD_RECONCILE,
+            QUALITY_SILVER_STATUS_DOMAIN, QUALITY_SILVER_LOOKUP_DOMAIN, QUALITY_GOLD_SHARE_ANOMALY,
             MIGRATE_BATCH_RUNS_ADD, MIGRATE_BATCH_RUNS_BACKFILL,
             MIGRATE_COL_STARTED_MS, MIGRATE_COL_FINISHED_MS,
             MIGRATE_SILVER_ADD_CHANNEL, MIGRATE_SILVER_BACKFILL_CHANNEL,

@@ -501,7 +501,7 @@ flowchart LR
 ### 4.4a 数据质量流（quality）
 
 - 从哪儿来：`common/quality/QualityChecks` 登记的 7 项检查（bronze 重复率（WARN 观测）、silver 唯一性 / 非空 / 金额范围、gold 退款率 0~1 / 净收入一致性 / 行数波动），SQL 外置在 `sql/quality/01..07_*.sql`。bronze 重复率把「纯追加重投会叠多少重复行」按整表累计落进 `ops.dq_results`，阈值是等真实投递规律确认的占位值。〔FACT｜SqlResources.java〕
-- 怎么流转：`QualityJob.run()` 逐项 `spark.sql()` 得到 observed / threshold / detail，`observed > threshold` 即失败；`snapshot_id` 按来源表 `committed_at` 最新快照取，让结果能定位数据版本；`--inject-faults` 用于演示注入脏数据。日常模式对 `--days` 窗口内每个有 silver 数据的日子各写一组检查（`logical_date=D`），无数据日跳过、不写假 PASS；`gold_row_count`（相邻天比值）只跑一次全表口径（`logical_date=NULL`）；`--logical-date` 回填仍只检查该日。ERROR 失败会抛异常让作业落 FAILED，WARN 只记录。〔FACT｜QualityJob.java〕
+- 怎么流转：`QualityJob.run()` 逐项 `spark.sql()` 得到 observed / threshold / detail，`observed > threshold` 即失败；`snapshot_id` 按来源表 `committed_at` 最新快照取，让结果能定位数据版本；`--inject-faults` 用于演示注入脏数据。日常模式对 `--days` 窗口内每个有数据（`bronze ∪ silver` 按 `event_time` 取日期并集）的日子各写一组检查（`logical_date=D`），无数据日跳过、不写假 PASS；`gold_row_count`（相邻天比值）只跑一次全表口径（`logical_date=NULL`）；`--logical-date` 回填仍只检查该日。ERROR 失败会抛异常让作业落 FAILED，WARN 只记录。〔FACT｜QualityJob.java〕
 - 到哪儿去：`ops.dq_results` 一行一检查（run_id 与 `ops.batch_runs` 对齐）；`GET /api/governance/dq` 展示证据并可点 run_id 跳作业日志；`GovernanceMetrics.collectQuality()` 读同一份结果打 gauge 并触发告警。〔FACT｜sql/ddl/50_ops_dq_results.sql〕〔FACT｜GovernanceMetrics.java#gauge〕
 
 > `all` 链路把 quality 放在 maintain/show 之前，作为链路验收：脏数据在这里阻断，不让它悄悄流到巡检结果里。〔FACT｜BatchApp.java〕
@@ -713,7 +713,7 @@ recoverableTerminals(更新于 6h 内, 每轮最多 50 条) → 查湖表终态
 - **原文保险箱**（可选，默认关闭）：开启后 SQL 经 `SqlRedactor` 启发式脱敏 → AES-GCM 加密（`eventId` 作 AAD）→ Postgres `lake_audit.query_text`，同时记录 `key_id`；密钥按 `key_id` 组成密钥环，轮换后旧原文仍可读。缺密钥/解密失败会抛错并计 `lake.audit.vault.decrypt.error`，不再伪装成 404。AUDITOR 可 `GET /api/audit/sql/{eventId}` 解密调阅、`POST .../hold` 置法律保全跳过 TTL，每次调阅再写一条 `audit.text_access`。〔FACT｜AuditTextStore.java〕〔FACT｜AuditController.java〕
 - **指标**：Micrometer 埋点同时经 `/actuator/metrics`（人看）与 `/actuator/prometheus`（抓取，需 BATCH 角色）暴露；内置 `micrometer-registry-prometheus`，名字含 `lake.query.*` / `lake.batch.*` / `lake.auth.denied` / `lake.auth.failed` / `lake.iceberg.*` / `lake.governance.*`。SLI/SLO 与 **8 条告警规则**（5 条核心 + 新鲜度超时 + ERROR 质量失败 + WARN 质量失败）见 `docs/OBSERVABILITY.md` 与 `infra/prometheus/rules/lake-slo.yml`。〔FACT｜LakeMetrics.java〕〔FACT｜infra/prometheus/rules/lake-slo.yml〕
 - **湖表指标采集**：`IcebergTableMetrics` 每 60s 经 Trino 查 `iceberg.lake."{table}$files"` / `$snapshots`，写 5 个带 `table` 标签的 gauge：`files` / `avg_file_size_bytes` / `total_size_bytes` / `snapshots` / `last_committed_epoch_ms`；Trino 没起或表不存在时保留上次值。〔FACT｜IcebergTableMetrics.java〕
-- **治理指标**：`GovernanceMetrics` 每 60s 从 `IcebergTableMetrics.snapshot()` 的 `committed_at` 换算新鲜度小时数并对 `GovernanceCatalog` 的 SLA 打 gauge（`lake.governance.freshness.hours` / `freshness.sla.hours`），从 `DqResultService.recentStrict()` 取最新质量结果打 `lake.governance.dq.failed`；读失败抛错、不清零，避免误报恢复。〔FACT｜GovernanceMetrics.java#gauge〕
+- **治理指标**：`GovernanceMetrics` 每 60s 从 `IcebergTableMetrics.snapshot()` 的 `committed_at` 换算新鲜度小时数并对 `GovernanceCatalog` 的 SLA 打 gauge（`lake.governance.freshness.hours` / `freshness.sla.hours`），从 `DqResultService.latestPerCheck()`（按 scope 选区）取最新质量结果打 `lake.governance.dq.failed`（带 `owner` 标签）；读失败抛错、不清零，避免误报恢复。〔FACT｜GovernanceMetrics.java#gauge〕
 - **监控栈**：可选 `monitoring` profile 起 Prometheus（host 网络，抓 `127.0.0.1:8088`，basic_auth=operator）与 Grafana（数据源/面板自动装载，9 个 panel）。〔FACT｜infra/docker-compose.yml〕〔FACT｜infra/prometheus/prometheus.yml〕
 
 ### 4.13 前端控制台流（lake-ui）

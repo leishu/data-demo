@@ -40,8 +40,15 @@ class SqlResourcesTest {
         vars.put("gold_select", "dt, merchant_id,");
         vars.put("gold_day", "DATE '2026-12-01'");
         vars.put("touched_filter", "");
-        vars.put("quality_filter", "order_id IS NOT NULL");
         vars.put("quality_where", "");
+        vars.put("range_where", "");
+        vars.put("range_and", "");
+        vars.put("range_prefix", "");
+        vars.put("range_label", "'all'");
+        vars.put("threshold", "1.0");
+        vars.put("status_domain", "'PAID', 'REFUNDED', 'CANCELLED'");
+        vars.put("category_domain", "'3C'");
+        vars.put("currency_domain", "'CNY'");
         vars.put("quality_detail_filter", "order_id IS NOT NULL");
         vars.put("dq_results_table",
                 TableRef.of(platformConfig.catalogName(), LakeTables.OPS_SCHEMA, LakeTables.DQ_RESULTS).fqn());

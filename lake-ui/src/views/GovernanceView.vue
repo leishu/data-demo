@@ -32,6 +32,61 @@ function runHref(runId) {
   return `#/jobs?run=${encodeURIComponent(runId || '')}`
 }
 
+const SPARK_W = 260
+const SPARK_H = 52
+
+// 趋势弹窗：只有 scope === 'DAY' 的检查项才有按日趋势（全表口径项后端会 404，不请求）
+const trendDialog = ref(false)
+const trendCheck = ref('')
+const trend = ref({ loading: false, error: null, data: null })
+
+async function openTrend(check) {
+  trendCheck.value = check
+  trendDialog.value = true
+  await loadTrend(check)
+}
+
+async function loadTrend(check) {
+  trend.value = { loading: true, error: null, data: null }
+  try {
+    const data = await api.dqTrend(check, 30)
+    // 快速切换检查项时旧请求可能晚回来：只认当前弹窗对应的那一个，避免旧数据覆盖
+    if (check !== trendCheck.value) return
+    trend.value = { loading: false, error: null, data }
+  } catch (e) {
+    if (check !== trendCheck.value) return
+    // 失败可重试：弹窗里给「重试」按钮，不靠关掉重开
+    trend.value = { loading: false, error: e, data: null }
+  }
+}
+
+function sparkX(index, count) {
+  return count <= 1 ? SPARK_W / 2 : (index / (count - 1)) * SPARK_W
+}
+
+function trendMax() {
+  const data = trend.value.data
+  if (!data) return 1
+  const values = data.points.map((p) => Number(p.observed) || 0)
+  return Math.max(Number(data.threshold) || 0, ...values, 0.001)
+}
+
+function sparkY(observed) {
+  return SPARK_H - ((Number(observed) || 0) / trendMax()) * SPARK_H
+}
+
+function thresholdY() {
+  return sparkY(trend.value.data?.threshold || 0)
+}
+
+function sparkPoints() {
+  const data = trend.value.data
+  if (!data) return ''
+  return data.points
+    .map((p, i) => `${sparkX(i, data.points.length).toFixed(1)},${sparkY(p.observed).toFixed(1)}`)
+    .join(' ')
+}
+
 function freshnessTag(row) {
   const status = row.freshness?.status
   return ({ OK: 'success', WARN: 'warning', BREACH: 'danger', UNKNOWN: 'info' })[status] || 'info'
@@ -133,8 +188,51 @@ onMounted(load)
           <el-table-column label="时间" width="200">
             <template #default="{ row }"><span class="faint">{{ fmtTime(row.checkedMs) }}</span></template>
           </el-table-column>
+          <el-table-column label="趋势" width="74">
+            <template #default="{ row }">
+              <el-button v-if="row.scope === 'DAY'" size="small" text @click="openTrend(row.check)">趋势</el-button>
+              <span v-else class="faint" title="全表口径项没有按日趋势">—</span>
+            </template>
+          </el-table-column>
         </el-table>
       </el-card>
+
+      <el-dialog v-model="trendDialog" :title="`近 30 天趋势 · ${trendCheck}`" width="560px">
+        <div class="trend">
+          <div class="trend-head">
+            <span class="faint">按逻辑日，每日取最新一次运行；点一下看该日证据</span>
+            <span v-if="trend.data && trend.data.threshold !== null" class="faint mono">
+              阈值 {{ num(trend.data.threshold) }}
+            </span>
+          </div>
+          <div v-if="trend.loading" class="faint">加载中…</div>
+          <div v-else-if="trend.error" class="trend-error">
+            <span class="faint">{{ trend.error?.message || '读不到趋势' }}</span>
+            <el-button size="small" text @click="loadTrend(trendCheck)">重试</el-button>
+          </div>
+          <div v-else-if="!(trend.data?.points || []).length" class="faint">
+            这个检查项窗口内没有按日结果
+          </div>
+          <template v-else>
+            <svg class="spark" :viewBox="`0 0 ${SPARK_W} ${SPARK_H}`">
+              <line :x1="0" :x2="SPARK_W" :y1="thresholdY()" :y2="thresholdY()" class="spark-threshold" />
+              <polyline :points="sparkPoints()" class="spark-line" />
+              <a v-for="(p, i) in trend.data.points" :key="p.logicalDate" :href="runHref(p.runId)">
+                <circle :cx="sparkX(i, trend.data.points.length)" :cy="sparkY(p.observed)"
+                        :r="p.passed ? 2.5 : 3.5" :class="['spark-dot', p.passed ? 'ok' : 'bad']">
+                  <title>{{ p.logicalDate }} · observed={{ num(p.observed) }} · {{ p.runId }}</title>
+                </circle>
+              </a>
+            </svg>
+            <div class="trend-points">
+              <a v-for="p in trend.data.points" :key="p.logicalDate" class="trend-point mono"
+                 :href="runHref(p.runId)">
+                {{ p.logicalDate }} · {{ num(p.observed) }}{{ p.passed ? '' : ' ✗' }}
+              </a>
+            </div>
+          </template>
+        </div>
+      </el-dialog>
 
       <el-card>
         <template #header>
@@ -314,6 +412,68 @@ onMounted(load)
 .loading-icon {
   font-size: 18px;
   color: var(--accent);
+}
+
+.trend {
+  display: grid;
+  gap: 6px;
+  padding: 4px 8px 8px;
+}
+
+.trend-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.trend-error {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.trend-points {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+}
+
+.trend-point {
+  color: var(--accent);
+  text-decoration: none;
+  font-size: 12px;
+}
+
+.trend-point:hover {
+  text-decoration: underline;
+}
+
+.spark {
+  width: 260px;
+  height: 52px;
+  overflow: visible;
+}
+
+.spark-line {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 1.5;
+}
+
+.spark-threshold {
+  stroke: var(--danger, #e5484d);
+  stroke-width: 1;
+  stroke-dasharray: 3 3;
+}
+
+.spark-dot.ok {
+  fill: var(--accent);
+}
+
+.spark-dot.bad {
+  fill: var(--danger, #e5484d);
 }
 
 .evidence {

@@ -73,6 +73,24 @@ class BatchDependencyGuardTest {
         assertDoesNotThrow(() -> new BatchDependencyGuard(conf).check());
     }
 
+    /**
+     * 质量阻断下游的配置写法：DAG 的 publish task 映射到作业 show（不是 publish），
+     * 所以依赖门的键必须是 show，写 publish 会被白名单拦下。
+     */
+    @Test
+    void 质量阻断下游的依赖门键是show而不是publish() {
+        Assumptions.assumeTrue(Files.isReadable(DAG_FILE), "仓库里没有 DAG 文件，跳过");
+        LakeProperties.Batch valid = batch(Map.of(LakeJobs.TRANSFORM, LakeJobs.INGEST,
+                LakeJobs.QUALITY, LakeJobs.TRANSFORM, LakeJobs.SHOW, LakeJobs.QUALITY));
+        valid.setWorkDir("..");
+        assertDoesNotThrow(() -> new BatchDependencyGuard(valid).check());
+
+        LakeProperties.Batch wrongKey = batch(Map.of(LakeJobs.SHOW, "publish"));
+        IllegalStateException e = assertThrows(IllegalStateException.class,
+                () -> new BatchDependencyGuard(wrongKey).check());
+        assertTrue(e.getMessage().contains("白名单"), e.getMessage());
+    }
+
     @Test
     void DAG的直接前置没配时启动失败() {
         Assumptions.assumeTrue(Files.isReadable(DAG_FILE), "仓库里没有 DAG 文件，跳过");

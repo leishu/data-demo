@@ -177,7 +177,7 @@ lake-ui：独立 Vue 前端，构建产物进 lake-service 静态资源，不参
 ## 9. 数据质量检查流
 
 ```
-QualityJob --job quality [--inject-faults]
+QualityJob --job quality [--inject-faults] [--inject-missing-rows <n>]
     │  逐项执行 sql/quality/*.sql（common 的 QualityChecks 是注册表）
     ▼
 observed / threshold / detail ──写──> ops.dq_results（run_id + snapshot_id）
@@ -190,13 +190,24 @@ observed / threshold / detail ──写──> ops.dq_results（run_id + snapsho
 
 - 所有检查统一产出「越大越差」的 `observed` 与允许上限 `threshold`，`observed > threshold` 即失败，
   Java 侧不需要为每种检查写一套比较逻辑；`detail` 存重复订单号/异常行示例作为证据。
-- 检查项与级别只在 `QualityChecks` 登记，SQL 全外置到 `sql/quality/`；DDL 在 `sql/ddl/50_ops_dq_results.sql`，
+- 检查项、级别、**口径范围（scope）、回看天数（lookbackDays）与阈值**只在 `QualityChecks` 登记，
+  SQL 全外置到 `sql/quality/`（模板用 `${threshold}` 渲染，不再写死字面量）；
+  范围谓词由 `QualitySql` 按 `scope` / `source` / `lookbackDays` 推导（gold 按 `dt`、silver/bronze 按
+  `event_time`，`lookbackDays=2` 生成相邻两日窗口），新增检查项不必再改范围谓词的 switch；
+  DDL 在 `sql/ddl/50_ops_dq_results.sql`，
   由 `LakeTables` 装载、`SqlResources` 登记，单测遍历保证没有漏模板。
-- 日常模式给 `--days` 窗口内每个有 silver 数据的日子各写一组检查（`logical_date=D`，silver/bronze 按
-  `event_time ∈ [D, D+1)`、gold 按 `dt=D`）；没有数据的日子跳过、不写假 PASS。`gold_row_count` 是相邻天
-  比值，只跑一次全表口径（`logical_date=NULL`）。`--logical-date` 回填仍只检查该日。
-- `--inject-faults` 只往 silver 写脏数据（不重跑 transform），所以能稳定命中唯一性与金额范围两项 ERROR；
-  集成测试用真实 Spark 验证「干净数据全 PASS → 注入后失败并留下证据」这条闭环。
+- 日常模式给 `--days` 窗口内每个有数据（`bronze ∪ silver` 按 `event_time` 取日期并集）的日子各写一组检查（`logical_date=D`，silver/bronze 按
+  `event_time ∈ [D, D+1)`、gold 按 `dt=D`）；没有数据的日子跳过、不写假 PASS。`FULL_TABLE` 项
+  （`gold_row_count`）只跑一次全表口径（`logical_date=NULL`）；`lookbackDays=2` 的项（`gold_share_anomaly`）
+  把 `dt BETWEEN D-1 AND D` 两日窗口拉进来。`--logical-date` 回填仍只检查该日。
+- 跨层对账用**去重键**：`silver_bronze_reconcile` 的分母是 bronze 当日 `count(DISTINCT order_id)`，
+  否则一次合法重投就会把该日比值永久钉在 ≥2；`silver_gold_reconcile` 两侧谓词与 gold 装载口径逐字对齐
+  （silver 侧 `dt=D AND status <> 'CANCELLED'`）。
+- `--inject-faults` 只往 silver 写脏数据（不重跑 transform，`dt` 与 `event_time` 都落在昨天），
+  `--inject-missing-rows` 按 `event_time` 删 silver 昨天的 n 行；集成测试用真实 Spark 验证
+  「干净数据全 PASS → 合法重投不误报 → 注入后失败并留下证据」这条闭环。
+- 读侧按 `QualityScope` 选区：DAY 项只认 `logical_date IS NOT NULL`，FULL_TABLE 项只认 `logical_date IS NULL`，
+  所以回填模式的跳过证据行不会冒充 PASS；趋势只支持 DAY 项（`/api/governance/dq/trend`）。
 - 结果表读不到（没跑 init / Trino 不可用）时接口返回空列表，治理页照常打开。
 
 ## 10. 血缘与保留

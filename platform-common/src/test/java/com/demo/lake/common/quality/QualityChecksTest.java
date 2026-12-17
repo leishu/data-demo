@@ -24,7 +24,7 @@ class QualityChecksTest {
     }
 
     @Test
-    void 七项检查登记完整且名字唯一() {
+    void 十二项检查登记完整且名字唯一() {
         Set<String> names = new HashSet<>();
         for (QualityCheck check : QualityChecks.ALL) {
             assertTrue(names.add(check.name()), "检查名重复: " + check.name());
@@ -32,7 +32,7 @@ class QualityChecksTest {
             assertNotNull(check.label());
             assertTrue(List.of("bronze", "silver", "gold").contains(check.source()));
         }
-        assertEquals(7, names.size());
+        assertEquals(12, names.size());
         assertEquals(QualitySeverity.ERROR, QualityChecks.GOLD_REFUND_RATE.severity());
         assertEquals(QualitySeverity.WARN, QualityChecks.GOLD_ROW_COUNT.severity());
         assertTrue(QualitySeverity.ERROR.failsJob());

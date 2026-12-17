@@ -1,6 +1,7 @@
 package com.demo.lake.server.controller;
 
 import com.demo.lake.server.governance.model.DqResultView;
+import com.demo.lake.server.governance.model.DqTrendView;
 import com.demo.lake.server.governance.model.GovernanceAsset;
 import com.demo.lake.server.governance.model.LineageView;
 import com.demo.lake.server.governance.model.RetentionAuditView;
@@ -47,6 +48,20 @@ public class GovernanceController {
             @RequestParam(defaultValue = "50")
             int limit) {
         return dq.recent(limit);
+    }
+
+    @Operation(summary = "质量检查趋势",
+            description = "按逻辑日一个点，每个逻辑日取最新一次运行；只支持按日检查项（scope = DAY），"
+                    + "全表口径项返回 404")
+    @GetMapping("/dq/trend")
+    public Mono<DqTrendView> dqTrend(
+            @Parameter(description = "检查项名字，如 silver_bronze_reconcile")
+            @RequestParam
+            String check,
+            @Parameter(description = "窗口天数，默认 30，最大 90")
+            @RequestParam(defaultValue = "30")
+            int days) {
+        return dq.trend(check, days);
     }
 
     @Operation(summary = "表血缘",

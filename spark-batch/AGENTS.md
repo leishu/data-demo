@@ -26,7 +26,7 @@ spark-batch/
         ├── MaintainJob.java                 # rewrite_data_files / rewrite_manifests / expire_snapshots
         ├── ShowJob.java                     # 只读巡检（快照/分区/小文件）
         ├── VerifySqlJob.java                # Spark 执行 sql/adhoc 脚本（跳过 @trino-only）
-        ├── QualityJob.java                  # 七项质量检查；日常按 --days 窗口逐日覆盖有数据的日子，结果写 ops.dq_results；--inject-faults 注入演示脏数据
+        ├── QualityJob.java                  # 12 项质量检查；日常按 --days 窗口逐日覆盖有数据的日子，结果写 ops.dq_results；--inject-faults 注入重复单/负金额、--inject-missing-rows <n> 注入缺失行演示脏数据
         ├── ReadinessJob.java                # 单日调度闸门：分区/文件数/schema 抽样，写 check_kind='GATE' 行
         ├── ReadinessScanJob.java            # 落地区库存扫描：窗口内每天写 check_kind='INVENTORY' 行（文件数/字节/到达时刻），目录不存在也写
         ├── ReadinessWriter.java             # GATE / INVENTORY 共用写入器（12 列；一批一次 append，写失败抛 Retryable）

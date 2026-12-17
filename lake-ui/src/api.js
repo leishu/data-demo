@@ -155,6 +155,8 @@ export const api = {
   tables: () => request('/api/tables'),
   governanceAssets: () => request('/api/governance/assets'),
   dqResults: (limit = 50) => request(`/api/governance/dq?limit=${limit}`),
+  dqTrend: (check, days = 30) =>
+    request(`/api/governance/dq/trend?check=${encodeURIComponent(check)}&days=${days}`),
   lineage: (table, limit = 50) =>
     request(`/api/governance/lineage?table=${encodeURIComponent(table)}&limit=${limit}`),
   retentionAudit: (limit = 50) => request(`/api/governance/retention?limit=${limit}`),

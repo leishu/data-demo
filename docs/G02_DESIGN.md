@@ -259,12 +259,14 @@ ${table_properties}
 
 #### 3.2.4 提交前置校验（纵深防御）
 
-`lake.batch.dependencies` 配置（示例）：
+`lake.batch.dependencies` 配置（示例；实际写在 `application.yml` 的 `lake.batch.dependencies` 下）：
 
 ```properties
 lake.batch.dependencies.transform=ingest
 lake.batch.dependencies.quality=transform
-lake.batch.dependencies.publish=quality
+# 注意：键必须是湖仓作业名。Airflow 的 publish task 映射到作业 show，
+# 写 publish 会被 BatchDependencyGuard 的白名单拒（见 G07_DESIGN §3.4.3）
+lake.batch.dependencies.show=quality
 lake.batch.readiness-jobs=ingest
 ```
 
@@ -407,7 +409,7 @@ readiness(PythonSensor)  →  ingest  →  transform  →  quality  →  publish
 |---|---|---|
 | `ingest` | 只读 `dt=<logical-date>/`，同 `run_id` 先删后写 | 原已实现 |
 | `transform` | silver 按 `event_time ∈ [D, D+1)` MERGE，target 额外要求 `t.dt = D`；gold 同时按 `dt=D` 与 event_time 区间覆盖，空日显式删分区 | `LogicalDateRange`、`bronze_to_silver.sql`、`silver_to_gold.sql`、`delete_gold_day.sql` |
-| `quality` | 七项检查按日收窄（`silver_unique` 用被 D 触达订单的半连接，保留跨日重复检测），空日默认阻断，`gold_row_count` 回填跳过 | `QualitySql`、`quality/*.sql`、`ops.dq_results.logical_date`（V8） |
+| `quality` | 检查项按日收窄（`silver_unique` 用被 D 触达订单的半连接，保留跨日重复检测），空日默认阻断，`gold_row_count` 回填跳过 | `QualitySql`、`quality/*.sql`、`ops.dq_results.logical_date`（V8） |
 | 并发 | `lake_batch.batch_pipeline_locks` 按管道 `orders` 互斥；有效性由 `batch_runs.heartbeat_ms` 推导，不维护第二套 TTL；抢占前先终止旧执行器 | `JdbcPipelineLeaseStore`、`LakeJobs.lockKeyOf`、`JobDispatcher` |
 
 `--logical-date` 由 `BatchApp.applyRunContext` 从 `BATCH_LOGICAL_DATE` 注入，与显式 `--days` 互斥；

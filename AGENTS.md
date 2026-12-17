@@ -32,7 +32,7 @@ lakehouse-demo/
 │       ├── transform/                     bronze→silver / silver→gold
 │       ├── ingest/                        入湖 INSERT 模板（显式列清单）+ 入湖账（按 source_dt 汇总）
 │       ├── migrate/                       V1–V12 迁移（V11/V12 为 bronze `source_dt` / silver `dt` 分区演进）+ 列定义片段
-│       ├── quality/                       七项数据质量检查 SQL
+│       ├── quality/                       12 项数据质量检查 SQL
 │       └── view/                          Trino 脱敏视图模板
 ├── spark-batch/              批处理：init / ingest / transform / evolve / maintain / show / verify-sql / quality / retention / readiness / readiness-scan / audit-retention（+ CLI 专用 fixture-source）
 │   └── src/main/java/com/demo/lake/batch/
@@ -176,6 +176,7 @@ mvn -pl lake-service -am package          # 必须 JDK 21
 - [docs/G02_DESIGN.md](docs/G02_DESIGN.md)：G02 编排/依赖/失败恢复的实施设计（数据模型、退出码契约、PR 拆分）
 - [docs/G03_DESIGN.md](docs/G03_DESIGN.md)：G03 备份/恢复/容灾的实施设计（恢复单元、RPO/RTO、备份 manifest、HA 与演练）
 - [docs/G04_DESIGN.md](docs/G04_DESIGN.md)：G04 权限/安全/合规的实施设计（IdP 与网关契约、引擎身份下推与行级权限、明文后门拆分、密钥轮转、PII 发现、DSAR、集中审计与防篡改）
+- [docs/G07_DESIGN.md](docs/G07_DESIGN.md)：G07 数据质量体系化的实施设计（跨层对账/值域/分布检查、趋势接口、阈值契约化、owner 告警路由、PR 拆分；设计稿）
 - [docs/BACKUP_RESTORE.md](docs/BACKUP_RESTORE.md)：G03 恢复目标与 runbook（RPO 24h / RTO 4h、同批次冷备份、`bin/backup.sh` / `bin/restore.sh`、`restore-verify`、破坏性操作防门、演练记录模板）
 - [docs/PIPELINE_CALENDAR_DESIGN.md](docs/PIPELINE_CALENDAR_DESIGN.md)：源数据到达与处理监控（日期 × 层）的设计（P0-1~P0-4 已实现：主轴 `dt`、独立页 `#/pipeline`、默认 14 日；含库存物化、KPI/时间轴/明细表口径、接口契约）
 - [docs/INGEST_CONTRACT.md](docs/INGEST_CONTRACT.md)：G01 入湖契约登记表 + 没上游数据时的夹具验收边界（external / fixture 两种来源语义）

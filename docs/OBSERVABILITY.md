@@ -46,7 +46,7 @@ lake-service 用 Micrometer 埋点，同时暴露 `GET /actuator/metrics`（人�
 | `lake.iceberg.last_committed_epoch_ms` | gauge | `table` | 最近快照提交时间（epoch 毫秒）；资产目录据此判定新鲜度 SLA |
 | `lake.governance.freshness.hours` | gauge | `table` | 最近快照距今小时数；无快照补 -1（UNKNOWN，不参与告警） |
 | `lake.governance.freshness.sla.hours` | gauge | `table` | 该表在 `GovernanceCatalog` 里登记的新鲜度 SLA（小时） |
-| `lake.governance.dq.failed` | gauge | `check`, `severity` | 最新一轮质量检查是否失败（1/0），恢复后清零 |
+| `lake.governance.dq.failed` | gauge | `check`, `severity`, `owner` | 该检查项最新一次检查是否失败（1/0），恢复后清零；`owner` 由 `QualityCheck.table` 查 `GovernanceCatalog` 派生，告警按它路由 |
 
 表级指标由 `IcebergTableMetrics` 每 60s 从 Trino 查元数据表写入，可用
 `lake.metrics.iceberg.enabled/interval-seconds/tables` 调整；表还不存在或 Trino 没起时保留上次的值，
@@ -55,9 +55,16 @@ lake-service 用 Micrometer 埋点，同时暴露 `GET /actuator/metrics`（人�
 没快照或采集未开启时返回 UNKNOWN，不会拿当前时间冒充更新时间。
 
 新鲜度与质量告警指标由 `GovernanceMetrics` 同样每 60s 换算一次：新鲜度直接读 `IcebergTableMetrics.snapshot()`，
-质量读 `ops.dq_results` 每个检查项的最新一条（治理页同一份数据），可用
+质量读 `ops.dq_results` 每个检查项的最新一条（`DqResultService.latestPerCheck()`，在 Trino 侧用
+`row_number()` 取，不再靠「最近 100 行」窗口兜底），可用
 `lake.metrics.governance.enabled/interval-seconds` 调整。服务只暴露数字，不在 Java 里判定告警，
 阈值交给 Prometheus 规则比较。
+
+**按 scope 选区**：`QualityScope.DAY` 项只认 `logical_date IS NOT NULL` 的行，`FULL_TABLE` 项
+（`gold_row_count`）只认 `logical_date IS NULL` 的行——回填模式给全表口径写的跳过证据行
+（`observed=0, logical_date=D`）两边都不算，不会冒充 PASS。
+**`lake_governance_dq_failed` 只表示「最新一次检查」，不是趋势**：趋势走
+`GET /api/governance/dq/trend?check=<name>&days=30`（每个逻辑日取最新一次运行，只支持 DAY 项）。
 
 Spring Boot 自带 `http.server.requests`、`jvm.*`、`hikari.*` 等基础指标，不再重复定义。状态库连接池在
 `hikari.*` 里按 `pool=batch-state` 区分（用户查询池是 `trino`，内部轮询池是 `trino-internal`）；
@@ -127,7 +134,9 @@ bin/infra.sh up monitoring                              # Prometheus :9090 + Gra
   持续 10 分钟；`>= 0` 条件会跳过没有快照的 UNKNOWN 表，不会在没跑 init 时误报。
   先查 ingest / transform 是否还在跑，再看 `/api/governance/assets` 的徽标。
 - **质量检查失败**：`lake_governance_dq_failed == 1`——ERROR 持续 5 分钟为 critical，
-  WARN 持续 15 分钟为 warning；去治理页按 `run_id` 跳作业日志看 `detail` 证据。
+  WARN 持续 15 分钟为 warning；告警带 `owner` 标签（来自 `GovernanceCatalog`），
+  `lake-slo.yml` 把它透传为告警 label，Alertmanager 按 owner 分派到责任人。
+  去治理页按 `run_id` 跳作业日志看 `detail` 证据；行上展开「趋势」看近 30 天 observed 曲线。
 
 ## 审计事件
 

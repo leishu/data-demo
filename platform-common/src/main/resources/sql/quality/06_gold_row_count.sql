@@ -9,6 +9,6 @@ WITH daily AS (
 SELECT CAST(coalesce(max(greatest(
          CAST(cur_cnt AS DOUBLE) / nullif(prev_cnt, 0),
          CAST(prev_cnt AS DOUBLE) / nullif(cur_cnt, 0))), 0.0) AS DOUBLE) AS observed,
-2.0 AS threshold,
+${threshold} AS threshold,
 '' AS detail
 FROM pairs

@@ -22,7 +22,7 @@
 > v8（2026-12-12）P1 第一条落地：日常 `ingest` 的窗口不再猜「最近 7 天」，改为从 bronze 的
 > `max(source_dt)` 水位线之后增量读（`--days` 保留为显式覆盖，无水位线时回退 7 天；水位线已追平今天则成功跳过）；
 > `nextAction` 的回填命令补上 `--backfill-key`（原命令缺它，复制到 CLI 会被 `RunIds.resolveBackfill` 直接拒绝）。
-> v9（2026-12-13）P1 第二条落地：日常 `quality` 对 `--days` 窗口内**每个有 silver 数据的日子**写一组检查
+> v9（2026-12-13）P1 第二条落地：日常 `quality` 对 `--days` 窗口内**每个有数据（bronze ∪ silver）的日子**写一组检查
 > （`logical_date=D`），历史日不再空白；没有数据的日子跳过、不写假 PASS；`gold_row_count` 仍是全表口径（`NULL`）。
 > v10（2026-12-13）P1 第三条落地：`retention` 作业按 `checked_ms` 清理 `ops.data_readiness`，只留最近 30 天
 > （`platform.pipeline.readiness-retention-days` 可改），且只删 `check_kind='INVENTORY'`——GATE 行与最新一批库存不受影响。
@@ -93,7 +93,7 @@ bronze/silver 分区是 `days(event_time)`，落地区是 `dt=YYYY-MM-DD`。同�
 日常 `transform --days 7` 一次写入 7 天的 silver/gold，但运行记录只有一行、`logical_date` 是今天。
 如果页面用「这一天有没有成功的 transform run」判断 DWD/ADS 是否存在，会把过去 6 天全判成「没跑」。
 → 存在性只看数据（§4.2），run 只显示「谁在什么时候写过」。
-同理，`quality` 日常按 `--days` 窗口逐日写 `dq_results`（只写有 silver 数据的日子），历史日不再因为
+同理，`quality` 日常按 `--days` 窗口逐日写 `dq_results`（只写有数据（bronze ∪ silver）的日子），历史日不再因为
 「只检查今天」而空白；没有数据的日子没有 DQ 行，页面应显示「未检查」而不是「PASS」或「质量缺失」。
 
 **陷阱 4：到达量和到达时间，现在两处都没有出处。**
@@ -169,9 +169,9 @@ ODS 同时给 `ingestRows`（按 `source_dt`）和 `bizRows`（按 `event_time`�
 当前规模可接受；数据量上来后要么改用 `event_time` 半开区间谓词先裁剪，要么给 silver 加 `dt` 分区
 （属于存储变更，不在本期）。gold 按 `dt` 分区，聚合是裁剪的。
 
-**DQ 的逐日口径（P1）**：日常 `quality` 对 `--days` 窗口内每个有 silver 数据的日子各写一组检查
+**DQ 的逐日口径（P1，G07 起改为 bronze ∪ silver）**：日常 `quality` 对 `--days` 窗口内每个有数据（`bronze ∪ silver` 按 `event_time` 取日期并集）的日子各写一组检查
 （`logical_date=D`，silver/bronze 按 `event_time ∈ [D, D+1)`、gold 按 `dt=D`），让历史日的 DQ 不再是空白。
-两条纪律：① 没有 silver 数据的日子**跳过**，不写 `observed=0` 的假 PASS——没检查过不能显示成通过；
+两条纪律：① 没有数据的日子**跳过**，不写 `observed=0` 的假 PASS——没检查过不能显示成通过；
 ② `gold_row_count` 是相邻天比值，无法按单日拆分，只跑一次全表口径并写 `logical_date=NULL`。
 
 ### 4.3 状态枚举与判定优先级

@@ -162,6 +162,9 @@ lake:
     dependencies:
       transform: ingest
       quality: transform
+      # Airflow 的 publish task 映射到作业 show（见 BatchDependencyGuard 的 TASK_JOB）；
+      # 要让服务侧也拦住「质量没过就不许发布」，取消注释下面这行（配置的键必须是湖仓作业名，不是 task_id）。
+      # show: quality
     # 就绪门（默认关闭）：需要就绪信号的 job，以及 job -> 数据源映射
     # readiness-jobs: ingest
     # readiness-sources.ingest: orders

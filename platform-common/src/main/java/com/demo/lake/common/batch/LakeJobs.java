@@ -125,8 +125,10 @@ public final class LakeJobs {
                             + "不一致抛 BlockingJobException（退出码 4），不写任何表",
                     RunSemantics.READ_ONLY).withCliOnly(),
             JobMeta.other(QUALITY, "数据质量",
-                    "跑 bronze 重复率/唯一性/非空/金额范围/退款率/净收入一致性/行数波动七项检查，结果写 ops.dq_results；"
-                            + "ERROR 项失败即作业失败（--inject-faults 可注入重复单与负金额演示）",
+                    "跑 12 项检查（唯一性/非空/金额范围/退款率/净收入一致性/行数波动/bronze 重复率，"
+                            + "加跨层对账/域完整性/分布异常），结果写 ops.dq_results；"
+                            + "ERROR 项失败即作业失败（--inject-faults 可注入重复单与负金额，"
+                            + "--inject-missing-rows <n> 注入缺失行验对账阻断）",
                     RunSemantics.AUDIT_WRITE),
             JobMeta.other(RETENTION, "保留治理",
                     "按 GovernanceCatalog 的保留期列出/删除业务表的旧分区，默认 dry-run 只列不删；"

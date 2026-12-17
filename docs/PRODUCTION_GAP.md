@@ -198,14 +198,16 @@
 
 #### G07 — 数据质量体系化
 
-**现状**：`sql/quality/*.sql` 七项检查（含 bronze 重复率观测），`QualityChecks` 注册表，`ops.dq_results` 存 observed / threshold / 证据 / run_id / snapshot_id；ERROR → 作业 FAILED，WARN 记录；`--inject-faults` 稳定注入重复单 + 负金额。
+> 实施方案（设计稿）见 [G07_DESIGN.md](G07_DESIGN.md)：跨层对账/值域/分布检查、趋势接口与 owner 路由、阈值契约化与 PR 拆分（先做 G07.2）。
 
-**不做会怎样**：这七项固定检查发现不了「上游悄悄少了一半」这类问题；没有趋势和告警路由，靠人盯看板。
+**现状**：`sql/quality/*.sql` 12 项检查（含 bronze 重复率观测），`QualityChecks` 注册表，`ops.dq_results` 存 observed / threshold / 证据 / run_id / snapshot_id；ERROR → 作业 FAILED，WARN 记录；`--inject-faults` 稳定注入重复单 + 负金额。
+
+**不做会怎样**：这些固定检查发现不了「上游悄悄少了一半」这类问题；没有趋势和告警路由，靠人盯看板。
 
 | # | 子任务 | 做什么 | 验收信号（Done 定义） | 依赖 | 估时 |
 |---|---|---|---|---|---|
 | G07.1 | 数据契约 | 与上游约定 schema + 质量阈值，入湖前校验；沿用 `SqlResourcesTest` 守卫模板登记的思路 | 上游字段/阈值变更需双方确认，破坏性变更被拒 | G01.3 | 3–5 |
-| G07.2 | 检查项扩展 | 在现有七项外加跨源行数/金额对账、引用完整性、分布异常检测（SQL 继续外置到 `sql/quality/`） | 上游数据少一半能被对账检查发现并留证据 | G01.2 | 5–8 |
+| G07.2 | 检查项扩展 | 在现有 12 项基础上补跨源行数/金额对账、引用完整性与更细的分布异常检测（SQL 继续外置到 `sql/quality/`） | 上游数据少一半能被对账检查发现并留证据 | G01.2 | 5–8 |
 | G07.3 | 质量趋势 | 基于 `ops.dq_results` 的 snapshot 序列做趋势与看板 | 能看某检查项过去 30 天的 observed 曲线 | — | 3–5 |
 | G07.4 | 告警路由 + 阻断 | ERROR 按责任人路由告警并阻断下游（与 G02.3 对接） | 注入脏数据后责任人收到告警、下游 DAG 不运行 | G02.1 | 2–4 |
 

@@ -1,0 +1,54 @@
+# Alertmanager 路由示例：质量告警按 owner 分派到责任人（G07_DESIGN §3.4.2 / §8.1）。
+#
+# 复制成 infra/alertmanager/alertmanager.yml 后生效；真实收件人地址属部署配置，不入库。
+# 告警 label 来自 lake-slo.yml（owner 透传自 lake_governance_dq_failed 的 owner 标签，
+# 值就是 GovernanceCatalog 里的中文 owner 原名，不做英文 slug 映射）。
+route:
+  receiver: default
+  group_by: ['alertname', 'slo', 'owner']
+  group_wait: 30s
+  group_interval: 5m
+  repeat_interval: 4h
+  routes:
+    # 质量告警：按 owner 分派到责任组（owner 名取自 GovernanceCatalog）
+    - matchers:
+        - slo="quality"
+        - owner="数据平台组"
+      receiver: quality-data-platform
+      continue: false
+    - matchers:
+        - slo="quality"
+        - owner="经营分析组"
+      receiver: quality-analytics
+      continue: false
+    # owner 缺失（目录没登记该检查项的表）必须落兜底 receiver，否则告警会静默丢
+    - matchers:
+        - slo="quality"
+        - owner="-"
+      receiver: quality-fallback
+
+receivers:
+  - name: default
+    email_configs:
+      - to: 'ops-oncall@example.com'
+        send_resolved: true
+  - name: quality-data-platform
+    email_configs:
+      - to: 'data-platform@example.com'
+        send_resolved: true
+  - name: quality-analytics
+    email_configs:
+      - to: 'analytics-owner@example.com'
+        send_resolved: true
+  - name: quality-fallback
+    email_configs:
+      - to: 'ops-oncall@example.com'
+        send_resolved: true
+
+# 以下三段是 Alertmanager 自己的运行配置（本地演示可用注释掉的默认值）
+# global:
+#   smtp_smarthost: 'localhost:25'
+#   smtp_from: 'alertmanager@example.com'
+#   smtp_require_tls: false
+# inhibit_rules: []
+# templates: []

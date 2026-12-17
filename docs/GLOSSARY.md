@@ -36,10 +36,11 @@
 | **敏感级别** | L1 公开 → L4 受限（`Sensitivity` 枚举）；页面按级别给徽标着色 |
 | **新鲜度 SLA** | 一张表允许的最大更新间隔（小时）；用 Iceberg 最近快照提交时间判定 OK / WARN(2×SLA 内) / BREACH / UNKNOWN |
 | **治理资产** | `/api/governance/assets` 的一行：`GovernanceCatalog` ∪ `information_schema` ∪ Iceberg 指标；未登记的表也会显示出来 |
-| **质量检查** | `quality` 作业的七项检查：bronze 重复率（WARN 观测）、银层唯一性/非空/金额范围、金层退款率/净收入一致性/相邻天行数波动；SQL 在 `sql/quality/` |
-| **检查级别** | ERROR 失败即作业 FAILED；WARN 只记录不阻断（行数波动用 WARN） |
+| **质量检查** | `quality` 作业的 12 项检查：bronze 重复率（WARN 观测）、银层唯一性/非空/金额范围、金层退款率/净收入一致性/相邻天行数波动，以及跨层对账（bronze↔silver 去重键行数、silver↔gold 金额）、域完整性（status / category+currency）、单商户占比突变；SQL 在 `sql/quality/`，阈值只在 `QualityChecks` |
+| **检查口径范围（scope）** | `QualityScope`：`DAY` 逐日逐日检，`FULL_TABLE` 只跑一次（`logical_date=NULL`，如相邻天行数波动）；读侧（趋势/指标）也按它选区 |
+| **检查级别** | ERROR 失败即作业 FAILED；WARN 只记录不阻断（行数波动、重复率、品类/币种值域、分布异常用 WARN） |
 | **dq_results** | `ops.dq_results`：一行一次检查，`run_id` 与 `ops.batch_runs` 对齐，`snapshot_id` 定位被检查表的最近快照，observed > threshold 即失败 |
-| **注入故障** | `--inject-faults`：quality 作业演示开关，往 silver 写两条重复订单号 + 一条负金额，稳定产出失败证据 |
+| **注入故障** | `--inject-faults`：quality 作业演示开关，往 silver 写两条重复订单号 + 一条负金额（`dt` 与 `event_time` 都落在昨天）；`--inject-missing-rows <n>` 按 `event_time` 删 silver 昨天的 n 行，验对账阻断 |
 | **血缘声明** | 写在 `sql/transform/*.sql` 头部注释里的 `@lineage table/column`，由 `LineageParser` 解析，`LineageCatalogTest` 防漂移 |
 | **写入级血缘** | `ops.lineage_runs`：每次作业写表后记 `run_id → table → snapshot_id`；靠快照映射拿版本级血缘，不动业务表结构 |
 | **保留治理** | `retention` 作业按 `GovernanceCatalog.retentionDays` 删旧分区，默认 dry-run；`--execute` 才真删，`--retention-days` 可覆盖天数；同一作业按 `checked_ms` 清理 `ops.data_readiness` 的 `INVENTORY` 行（默认 30 天，`platform.pipeline.readiness-retention-days` 可改） |

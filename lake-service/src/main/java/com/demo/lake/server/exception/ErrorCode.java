@@ -127,6 +127,11 @@ public enum ErrorCode {
             "未知业务表",
             "从表清单里选一个表名",
             "表名不在 LineageCatalog 白名单内"),
+    GOV_QUALITY_CHECK_UNKNOWN(
+            HttpStatus.NOT_FOUND,
+            "没有这个质量检查项",
+            "用 /api/governance/dq 里出现过的检查项名；全表口径项没有按日趋势",
+            "检查名不在 QualityChecks 注册表内，或 scope 不是 DAY"),
     AUDIT_SQL_TEXT_NOT_FOUND(
             HttpStatus.NOT_FOUND,
             "没有这条查询原文",

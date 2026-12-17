@@ -169,6 +169,9 @@ bin/infra.sh up monitoring                              # Prometheus :9090 + Gra
   这样「宿主机服务」和「全栈模式下的容器服务」用同一个 target 就能抓到。
 - 告警规则：`infra/prometheus/rules/lake-slo.yml`（8 条，对应 `docs/OBSERVABILITY.md`）；
   改完 `curl -X POST http://localhost:9090/-/reload` 热加载。
+- 告警路由：质量告警带 `owner` 标签（值来自 `GovernanceCatalog` 的 owner 原名），
+  分派示例见 `infra/alertmanager/alertmanager.yml.example`（邮件 receiver + `owner="-"` 兜底）；
+  Alertmanager 本身不进 compose，本地验收看 Prometheus `/api/v1/alerts` 的 `labels.owner` 即可。
 - Grafana（`http://localhost:3000`，`admin/admin`）自动装载 `Lakehouse` 文件夹里的 SLO 面板；
   数据源和面板都来自 `infra/grafana/provisioning/` 与 `infra/grafana/dashboards/`。
 - 停监控：`bin/infra.sh stop prometheus grafana`。`bin/infra.sh clean` 会连 `promdata` / `grafanadata` 一起删。

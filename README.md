@@ -211,12 +211,15 @@ open http://localhost:8088/swagger-ui.html # 接口文档（OpenAPI 3 / Swagger 
 - **有资产目录，责任人/级别只维护一份**。`platform-common` 的 `GovernanceCatalog` 用 Java 常量登记
   每张湖表的 owner / 业务域 / 分层 / 敏感级别 / 保留天数 / 新鲜度 SLA，`GovernanceCatalogTest` 守卫；
   服务把目录与 `information_schema`、Iceberg 快照指标合并成 `/api/governance/assets`，表浏览页直接渲染徽标。
-- **有数据质量作业**。`quality` 跑 bronze 重复率（观测）/ 唯一性 / 非空 / 金额范围 / 退款率 0~1 / 净收入一致性 / 行数波动七项检查，
-  SQL 在 `sql/quality/`，结果写 `ops.dq_results`（observed / threshold / 证据 / run_id / snapshot_id）；
-  日常按 `--days` 窗口给每个有 silver 数据的日子写一组检查（`logical_date=D`），无数据日跳过，
-  `gold_row_count`（相邻天比值）保持全表口径（`NULL`）；
-  ERROR 项失败即作业 FAILED，WARN 只记录。`bin/dev-batch.sh --job quality --inject-faults` 可注入重复单与负金额，
-  治理页 `#/governance` 能看到失败证据并点 run_id 跳回作业日志。
+- **有数据质量作业**。`quality` 在 `QualityChecks` 登记表上跑 12 项检查：bronze 重复率（观测）/ 唯一性 / 非空 /
+  金额范围 / 退款率 0~1 / 净收入一致性 / 行数波动（全表口径），外加跨层对账（bronze↔silver 行数、silver↔gold 金额）、
+  域完整性（status ERROR / category+currency WARN）与单商户占比突变（WARN，两日窗口）；
+  SQL 在 `sql/quality/`（阈值只在 `QualityChecks`，模板用 `${threshold}`），结果写 `ops.dq_results`（observed / threshold / 证据 / run_id / snapshot_id / logical_date）；
+  日常按 `--days` 窗口给每个有数据（`bronze ∪ silver` 按 `event_time` 取日期并集）的日子写一组检查（`logical_date=D`），无数据日跳过，
+  `FULL_TABLE` 项的 `gold_row_count` 保持全表口径（`NULL`）；
+  ERROR 项失败即作业 FAILED，WARN 只记录。`--inject-faults` 注入重复单与负金额（dt 与 event_time 都落在昨天），
+  `--inject-missing-rows <n>` 按 `event_time` 删掉 silver 昨天的 n 行验对账阻断；
+  治理页 `#/governance` 能看到失败证据并点 run_id 跳回作业日志，行上展开看近 30 天趋势（`/api/governance/dq/trend`）。
 - **有版本级血缘与保留治理**。每个写数据的作业结束把 `run_id → table → snapshot_id` 写进 `ops.lineage_runs`（建表/维护不记），
   不改业务表结构；表级/列级血缘声明就写在 `sql/transform/*.sql` 头部的 `@lineage` 注释里，
   `LineageCatalogTest` 防止改了 SQL 忘改声明。`bin/dev-batch.sh --job retention` 默认 dry-run 列出待删分区，
@@ -500,7 +503,7 @@ bin/stack.sh down        # 停服务与 infra，保留数据卷
 | `show` | 快照、历史、分区布局、数据抽样 | 只读巡检 |
 | `verify-sql` | 用 Spark 执行 ad-hoc 脚本 | 跳过 `@trino-only` 语句，其余做最小方言适配 |
 | `restore-verify` | 恢复后只读校验（CLI 专用，不进 `--job all`） | `--manifest <path>`：先验同批次（`metadata_id/batch == backup_id`），再逐表比对 snapshot / 行数 / 分区数 / schema_hash 与指标口径（`gmv`）；一致退出 0，不一致退出 4；不写任何表 |
-| `quality` | 跑七项数据质量检查 | 日常按 `--days` 窗口逐日覆盖有数据的日子（`logical_date=D`），无数据日跳过；`gold_row_count` 保持全表口径（`NULL`）；ERROR 失败即作业 FAILED，`--inject-faults` 可注入脏数据 |
+| `quality` | 跑 12 项数据质量检查（含跨层对账 / 域完整性 / 分布异常） | 日常按 `--days` 窗口逐日覆盖有数据的日子（`logical_date=D`），无数据日跳过；`gold_row_count` 保持全表口径（`NULL`）；ERROR 失败即作业 FAILED；`--inject-faults` 注入脏数据，`--inject-missing-rows <n>` 注入缺失行验对账阻断 |
 | `retention` | 按保留期列/删旧分区 + 库存表清理 | 默认 dry-run，`--execute` 才真删；`--execute` 必须带 `--approval <ticket>` 且新鲜备份门通过（不通过退出码 4）；业务表按 `retentionDays`，`ops.data_readiness` 按 `checked_ms` 留 30 天（只删 `INVENTORY`）；前后写 `ops.retention_audit`（含审批号） |
 | `readiness` | 单日调度闸门 | 只查 `--logical-date` 那一天，做分区/文件数/schema 抽样，写 `check_kind='GATE'` 行；结果供 `/api/batch/readiness/{job}` 查询 |
 | `readiness-scan` | 落地区库存扫描 | 扫 `--days`（默认 92）窗口内每天的 `dt=` 目录，每天写一行 `check_kind='INVENTORY'` 的库存（文件数/字节/到达时刻）；目录不存在也写行，不进 `--job all` |
