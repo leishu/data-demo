@@ -2,7 +2,7 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { Loading } from '@element-plus/icons-vue'
 import { api } from '@/api'
-import { fmtTime } from '@/utils'
+import { fmtDay, fmtTime } from '@/utils'
 import ErrorNotice from '@/components/ErrorNotice.vue'
 
 const LIMIT = 100
@@ -177,12 +177,17 @@ onMounted(load)
               <span class="mono evidence" :title="row.detail || ''">{{ row.detail || '—' }}</span>
             </template>
           </el-table-column>
-          <el-table-column label="快照" width="110">
-            <template #default="{ row }"><span class="mono faint">{{ row.snapshotId || '—' }}</span></template>
+          <el-table-column label="逻辑日" width="110">
+            <template #default="{ row }">
+              <span class="mono faint" :title="row.snapshotId ? `快照 ${row.snapshotId}` : '全表口径，无逻辑日'">
+                {{ row.logicalDate ? fmtDay(row.logicalDate) : '—' }}
+              </span>
+            </template>
           </el-table-column>
           <el-table-column label="运行" min-width="170">
             <template #default="{ row }">
-              <a class="run-link mono" :href="runHref(row.runId)">{{ row.runId }}</a>
+              <a class="run-link mono" :href="runHref(row.runId)"
+                 :title="row.snapshotId ? `快照 ${row.snapshotId}` : ''">{{ row.runId }}</a>
             </template>
           </el-table-column>
           <el-table-column label="时间" width="200">
@@ -220,14 +225,14 @@ onMounted(load)
               <a v-for="(p, i) in trend.data.points" :key="p.logicalDate" :href="runHref(p.runId)">
                 <circle :cx="sparkX(i, trend.data.points.length)" :cy="sparkY(p.observed)"
                         :r="p.passed ? 2.5 : 3.5" :class="['spark-dot', p.passed ? 'ok' : 'bad']">
-                  <title>{{ p.logicalDate }} · observed={{ num(p.observed) }} · {{ p.runId }}</title>
+                  <title>{{ fmtDay(p.logicalDate) }} · observed={{ num(p.observed) }} · {{ p.runId }}</title>
                 </circle>
               </a>
             </svg>
             <div class="trend-points">
               <a v-for="p in trend.data.points" :key="p.logicalDate" class="trend-point mono"
                  :href="runHref(p.runId)">
-                {{ p.logicalDate }} · {{ num(p.observed) }}{{ p.passed ? '' : ' ✗' }}
+                {{ fmtDay(p.logicalDate) }} · {{ num(p.observed) }}{{ p.passed ? '' : ' ✗' }}
               </a>
             </div>
           </template>

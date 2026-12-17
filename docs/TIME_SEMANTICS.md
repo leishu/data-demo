@@ -58,6 +58,11 @@
 | 日轴（`days[].date`、业务日、`dt` / `source_dt`、`future`） | **UTC 日标签** | 分区键就是 UTC 日 |
 | 与「今天」绑定的日界（缺省窗口 `to`、`kpi.today`、`kpi.arrivalDays`、run id 的时间部分） | **展示时区** | 问的是「人看的今天」，答案得跟页面显示的时刻同一个日界 |
 
+**展示格式**（前端统一走 `lake-ui/src/utils.js`，不要在页面里自己拼格式）：
+
+- **绝对时刻**：`YYYY年MM月DD日 HH:mm:ss`（24 小时制，展示时区），由 `fmtTime` 渲染；原本不显示秒的紧凑位用 `YYYY年MM月DD日 HH:mm`（`fmtMinute`）；只要日期用 `YYYY年MM月DD日`（`fmtDate`）。
+- **业务日 / 日期轴**：`YYYY-MM-DD` 原样展示或 `YYYY年MM月DD日`（`fmtDay`），不经过时区换算（它本来就是 UTC 日标签，不是时刻）。
+
 **违反了会怎样**：北京 00:00–08:00 到货的批次挂在昨天的柱子上，柱子 tooltip 却写着今天的时刻。
 
 ## 4. JDBC 边界传无时区值，不传 `java.sql.Timestamp`
@@ -120,7 +125,7 @@
 | Trino 参数绑定 | `LocalDateTime` / `LocalDate` / `java.sql.Date` / 数字 / 字符串 | `Timestamp`、`Instant`、`Date`（`QueryService.jdbcParam` 拦） |
 | Trino 结果 | `LocalDateTime`（UTC 墙钟，补 `Z` 输出）、`OffsetDateTime`/`ZonedDateTime` 转 `Instant` | `Timestamp.toString()` |
 | HTTP 出参 | ISO-8601 带 `Z` / epoch 毫秒 | 本地化格式串 |
-| 前端渲染 | `utils.js` 的 `fmtTime` / `fmtMinute` / `fmtDate` / `todayDate` + `displayZone` | 页面里自己 `new Date()` 拼时区 |
+| 前端渲染 | `utils.js` 的 `fmtTime`（`YYYY年MM月DD日 HH:mm:ss`）/ `fmtMinute` / `fmtDate` / `todayDate` + `displayZone` | 页面里自己 `new Date()` 拼时区或自拼时间格式 |
 | 调度器 / 脚本 | `--date` 传业务日（UTC 日标签），缺省 UTC 今天 | 用本机 `date +%F` 当业务日 |
 
 ## 自查
