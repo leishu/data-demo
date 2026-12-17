@@ -9,7 +9,6 @@ import org.springframework.jdbc.core.JdbcTemplate;
 
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -51,14 +50,14 @@ class LakeViewDdlTest {
             }
         };
         LakeViewDdl ddl = new LakeViewDdl(jdbc, platformConfig, fastRetry());
-        AtomicBoolean returned = new AtomicBoolean();
+        CountDownLatch startReturned = new CountDownLatch(1);
         Thread starter = Thread.ofVirtual().name("test-start").start(() -> {
             ddl.start();
-            returned.set(true);
+            startReturned.countDown();
         });
         try {
             assertTrue(entered.await(5, TimeUnit.SECONDS), "后台线程应开始建视图");
-            assertTrue(returned.get(), "start() 不能等 DDL 执行完才返回");
+            assertTrue(startReturned.await(5, TimeUnit.SECONDS), "start() 不能等 DDL 执行完才返回");
             assertTrue(ddl.isRetrying());
         } finally {
             release.countDown();
