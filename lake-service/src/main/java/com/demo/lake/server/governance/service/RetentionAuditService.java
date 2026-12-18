@@ -2,6 +2,7 @@ package com.demo.lake.server.governance.service;
 
 import com.demo.lake.common.catalog.LakeTables;
 import com.demo.lake.common.config.PlatformConfig;
+import com.demo.lake.server.governance.model.RetentionAuditPageView;
 import com.demo.lake.server.governance.model.RetentionAuditView;
 import com.demo.lake.server.query.model.QueryResult;
 import com.demo.lake.server.query.service.QueryService;
@@ -20,10 +21,12 @@ import java.util.regex.Pattern;
 @RequiredArgsConstructor
 public class RetentionAuditService {
 
-    private static final String SELECT = """
+    /** 同一 run 的 start/done 可能共用 audited_ms，补 run_id / event 做稳定排序键，否则翻页会重、会漏 */
+    private static final String SELECT_PAGE = """
             SELECT run_id, event, table_name, dry_run, partitions, row_count, audited_ms, detail
-            FROM %s ORDER BY audited_ms DESC LIMIT %d
+            FROM %s ORDER BY audited_ms DESC, run_id DESC, event ASC OFFSET %d LIMIT %d
             """;
+    private static final String COUNT_ALL = "SELECT count(*) FROM %s";
     private static final Pattern IDENTIFIER = Pattern.compile("[A-Za-z_][A-Za-z0-9_]*");
     private static final int MAX_LIMIT = 100;
 
@@ -31,23 +34,39 @@ public class RetentionAuditService {
     private final PlatformConfig platformConfig;
     private final Scheduler blocking;
 
-    public Mono<List<RetentionAuditView>> recent(int limit) {
-        return Mono.fromCallable(() -> load(Math.clamp(limit, 1, MAX_LIMIT))).subscribeOn(blocking);
+    /**
+     * 分页读保留审计事件。
+     *
+     * @param limit  每页条数，夹到 1~100
+     * @param offset 起始偏移（0 基），负数当 0
+     */
+    public Mono<RetentionAuditPageView> page(
+            int limit,
+            int offset) {
+        int cappedLimit = Math.clamp(limit, 1, MAX_LIMIT);
+        int cappedOffset = Math.max(offset, 0);
+        return Mono.fromCallable(() -> loadPage(cappedLimit, cappedOffset)).subscribeOn(blocking);
     }
 
-    private List<RetentionAuditView> load(int cappedLimit) {
+    private RetentionAuditPageView loadPage(
+            int cappedLimit,
+            int cappedOffset) {
         try {
-            QueryResult result = queryService.executeQuiet(String.format(SELECT, table(), cappedLimit), null);
+            String tableName = table();
+            QueryResult result = queryService.executeQuiet(
+                    String.format(SELECT_PAGE, tableName, cappedOffset, cappedLimit), null);
             List<RetentionAuditView> out = new java.util.ArrayList<>();
             for (List<String> row : result.rows()) {
                 out.add(new RetentionAuditView(
                         text(row, 0), text(row, 1), text(row, 2), Boolean.parseBoolean(text(row, 3)),
                         toInt(text(row, 4)), toLong(text(row, 5)), toLong(text(row, 6)), text(row, 7)));
             }
-            return List.copyOf(out);
+            long total = toLong(queryService.executeQuiet(
+                    String.format(COUNT_ALL, tableName), null).rows().getFirst().getFirst());
+            return new RetentionAuditPageView(List.copyOf(out), total, cappedOffset, cappedLimit);
         } catch (RuntimeException e) {
             log.warn("读保留审计事件失败: {}", e.getMessage());
-            return List.of();
+            return new RetentionAuditPageView(List.of(), 0, cappedOffset, cappedLimit);
         }
     }
 

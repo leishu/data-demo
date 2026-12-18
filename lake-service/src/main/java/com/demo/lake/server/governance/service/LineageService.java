@@ -8,6 +8,7 @@ import com.demo.lake.server.exception.ApiException;
 import com.demo.lake.server.exception.ErrorCode;
 import com.demo.lake.server.governance.model.LineageView;
 import com.demo.lake.server.governance.model.LineageView.ColumnEdgeView;
+import com.demo.lake.server.governance.model.LineageView.RunPageView;
 import com.demo.lake.server.governance.model.LineageView.RunView;
 import com.demo.lake.server.query.model.QueryResult;
 import com.demo.lake.server.query.service.QueryService;
@@ -33,10 +34,12 @@ import java.util.regex.Pattern;
 @RequiredArgsConstructor
 public class LineageService {
 
+    /** 同一张表一次 run 只写一行，不过 recorded_ms 相同时仍靠 run_id / job 定序，否则翻页会重、会漏 */
     private static final String SELECT_RUNS = """
             SELECT run_id, job, snapshot_id, recorded_ms FROM %s WHERE table_name = ?
-            ORDER BY recorded_ms DESC LIMIT %d
+            ORDER BY recorded_ms DESC, run_id DESC, job ASC OFFSET %d LIMIT %d
             """;
+    private static final String COUNT_RUNS = "SELECT count(*) FROM %s WHERE table_name = ?";
     private static final Pattern IDENTIFIER = Pattern.compile("[A-Za-z_][A-Za-z0-9_]*");
     private static final int MAX_LIMIT = 100;
 
@@ -44,17 +47,29 @@ public class LineageService {
     private final PlatformConfig platformConfig;
     private final Scheduler blocking;
 
-    public Mono<LineageView> forTable(String table, int limit) {
+    /**
+     * 一张表的血缘；{@code limit} / {@code offset} 只作用于「最近写入」，列级声明一次给全。
+     *
+     * @param table  业务表名，必须在 {@link LineageCatalog} 白名单里
+     * @param limit  最近写入每页条数，夹到 1~100
+     * @param offset 最近写入起始偏移（0 基），负数当 0
+     */
+    public Mono<LineageView> forTable(
+            String table,
+            int limit,
+            int offset) {
         if (!LineageCatalog.knownTable(table)) {
             return Mono.error(new ApiException(ErrorCode.GOV_TABLE_UNKNOWN,
-                    "未知业务表: " + table, Map.of("table", table)));
+                    "未知业务表: " + table, Map.of("table", table == null ? "" : table)));
         }
+        int cappedLimit = Math.clamp(limit, 1, MAX_LIMIT);
+        int cappedOffset = Math.max(offset, 0);
         return Mono.fromCallable(() -> new LineageView(
                 table,
                 LineageCatalog.upstream(table),
                 LineageCatalog.downstream(table),
                 columns(table),
-                runs(table, limit))).subscribeOn(blocking);
+                runs(table, cappedLimit, cappedOffset))).subscribeOn(blocking);
     }
 
     private static List<ColumnEdgeView> columns(String table) {
@@ -66,19 +81,30 @@ public class LineageService {
         return List.copyOf(out);
     }
 
-    private List<RunView> runs(String table, int limit) {
+    private RunPageView runs(
+            String table,
+            int cappedLimit,
+            int cappedOffset) {
         try {
-            String sql = String.format(SELECT_RUNS, table(), Math.clamp(limit, 1, MAX_LIMIT));
-            QueryResult result = queryService.executeQuiet(sql, null, table);
+            String tableName = table();
+            QueryResult result = queryService.executeQuiet(
+                    String.format(SELECT_RUNS, tableName, cappedOffset, cappedLimit), null, table);
             List<RunView> out = new ArrayList<>();
             for (List<String> row : result.rows()) {
                 out.add(new RunView(text(row, 0), text(row, 1), text(row, 2), toLong(text(row, 3))));
             }
-            return List.copyOf(out);
+            long total = toCount(queryService.executeQuiet(
+                    String.format(COUNT_RUNS, tableName), null, table).rows().getFirst().getFirst());
+            return new RunPageView(List.copyOf(out), total, cappedOffset, cappedLimit);
         } catch (RuntimeException e) {
             log.warn("读写入血缘失败 {}: {}", table, e.getMessage());
-            return List.of();
+            return new RunPageView(List.of(), 0, cappedOffset, cappedLimit);
         }
+    }
+
+    private static long toCount(String value) {
+        Long count = toLong(value);
+        return count == null ? 0L : count;
     }
 
     private String table() {

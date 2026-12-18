@@ -153,19 +153,39 @@ else
   bad "治理资产字段不完整：$(head -c 300 "${TMP}/body" 2>/dev/null || true)"
 fi
 
-code="$(req GET "/api/governance/dq?limit=5" "")"
+code="$(req GET "/api/governance/dq?limit=5&offset=0" "")"
 check_code "GET /api/governance/dq" 200 "${code}"
+if grep -q '"items"' "${TMP}/body" && grep -q '"total"' "${TMP}/body" \
+    && grep -q '"offset"' "${TMP}/body"; then
+  ok "质量检查接口带分页信封"
+else
+  bad "质量检查分页字段不完整：$(head -c 300 "${TMP}/body" 2>/dev/null || true)"
+fi
 
-code="$(req GET "/api/governance/lineage?table=gold_daily_revenue" "")"
+code="$(req GET "/api/governance/dq/latest" "")"
+check_code "GET /api/governance/dq/latest" 200 "${code}"
+if grep -q '"check"' "${TMP}/body" && grep -q '"passed"' "${TMP}/body"; then
+  ok "质量检查最新状态每项一条"
+else
+  bad "质量检查最新状态字段不完整：$(head -c 300 "${TMP}/body" 2>/dev/null || true)"
+fi
+
+code="$(req GET "/api/governance/lineage?table=gold_daily_revenue&limit=5&offset=0" "")"
 check_code "GET /api/governance/lineage" 200 "${code}"
-if grep -q '"upstream"' "${TMP}/body" && grep -q '"columns"' "${TMP}/body"; then
-  ok "血缘接口含上游与列级声明"
+if grep -q '"upstream"' "${TMP}/body" && grep -q '"columns"' "${TMP}/body" \
+    && grep -q '"runs"' "${TMP}/body" && grep -q '"total"' "${TMP}/body"; then
+  ok "血缘接口含上游与列级声明，最近写入带分页信封"
 else
   bad "血缘接口字段不完整：$(head -c 300 "${TMP}/body" 2>/dev/null || true)"
 fi
 
-code="$(req GET "/api/governance/retention?limit=5" "")"
+code="$(req GET "/api/governance/retention?limit=5&offset=0" "")"
 check_code "GET /api/governance/retention" 200 "${code}"
+if grep -q '"items"' "${TMP}/body" && grep -q '"total"' "${TMP}/body"; then
+  ok "保留审计接口带分页信封"
+else
+  bad "保留审计分页字段不完整：$(head -c 300 "${TMP}/body" 2>/dev/null || true)"
+fi
 
 step "3. 同步查询"
 code="$(req POST /api/query '{"sql":"select count(*) as c from silver_orders","maxRows":10}')"

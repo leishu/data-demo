@@ -4,6 +4,7 @@ import com.demo.lake.common.config.PlatformConfig;
 import com.demo.lake.server.config.LakeProperties;
 import com.demo.lake.server.exception.ApiException;
 import com.demo.lake.server.exception.ErrorCode;
+import com.demo.lake.server.governance.model.DqResultPageView;
 import com.demo.lake.server.governance.model.DqResultView;
 import com.demo.lake.server.governance.model.DqTrendView;
 import com.demo.lake.server.query.model.QueryResult;
@@ -12,6 +13,8 @@ import org.junit.jupiter.api.Test;
 import reactor.core.scheduler.Schedulers;
 
 import java.time.LocalDate;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -32,6 +35,10 @@ class DqResultServiceTest {
                 2, false, 0, null);
     }
 
+    private static QueryResult count(long total) {
+        return new QueryResult(List.of(), List.of(List.of(String.valueOf(total))), 1, false, 0, null);
+    }
+
     private static FakeQueries fake(boolean fail) {
         return new FakeQueries(result(), fail);
     }
@@ -42,7 +49,8 @@ class DqResultServiceTest {
 
     @Test
     void 结果映射并现算通过与否() {
-        List<DqResultView> views = service(fake(false)).recent(50).block();
+        DqResultPageView page = service(fake(false)).page(50, 0, false).block();
+        List<DqResultView> views = page.items();
 
         assertEquals(2, views.size());
         DqResultView failed = views.getFirst();
@@ -61,17 +69,97 @@ class DqResultServiceTest {
     @Test
     void 查询读到的是ops表且check列被双引号包住() {
         FakeQueries fakeQueries = fake(false);
-        service(fakeQueries).recent(500).block();
+        service(fakeQueries).page(500, 0, false).block();
 
-        assertTrue(fakeQueries.lastSql.contains("ops.dq_results"), fakeQueries.lastSql);
-        assertTrue(fakeQueries.lastSql.contains("\"check\""), fakeQueries.lastSql);
-        assertTrue(fakeQueries.lastSql.contains("LIMIT 100"), fakeQueries.lastSql);
-        assertTrue(fakeQueries.lastSql.contains("logical_date"), fakeQueries.lastSql);
+        String sql = fakeQueries.pageSql();
+        assertTrue(sql.contains("ops.dq_results"), sql);
+        assertTrue(sql.contains("\"check\""), sql);
+        assertTrue(sql.contains("LIMIT 100"), sql);
+        assertTrue(sql.contains("logical_date"), sql);
     }
 
     @Test
-    void 表不存在或查询失败时降级为空列表() {
-        assertTrue(service(fake(true)).recent(50).block().isEmpty());
+    void 分页把offset与稳定排序带进SQL() {
+        FakeQueries fakeQueries = fake(false);
+        DqResultPageView page = service(fakeQueries).page(20, 40, false).block();
+
+        String sql = fakeQueries.pageSql();
+        assertTrue(sql.contains("OFFSET 40 LIMIT 20"), sql);
+        assertTrue(sql.contains("ORDER BY checked_ms DESC, run_id DESC, \"check\" ASC, logical_date DESC"), sql);
+        assertFalse(sql.contains(" WHERE "), "failedOnly=false 不该带过滤: " + sql);
+        assertEquals(40, page.offset());
+        assertEquals(20, page.limit());
+    }
+
+    @Test
+    void failedOnly只查失败行并让total跟着筛选走() {
+        FakeQueries fakeQueries = fake(false);
+        DqResultPageView failedOnly = service(fakeQueries).page(20, 0, true).block();
+
+        String pageSql = fakeQueries.pageSql();
+        assertTrue(pageSql.contains(" WHERE observed IS NULL OR threshold IS NULL OR observed > threshold"), pageSql);
+        String countSql = fakeQueries.sqlContaining("count(");
+        assertTrue(countSql.contains(" WHERE observed IS NULL OR threshold IS NULL OR observed > threshold"), countSql);
+        assertEquals(7L, failedOnly.total());
+    }
+
+    @Test
+    void 最新状态每项一条且失败排前() {
+        // 固定数据：silver_unique 失败（1.0 > 0.0，ERROR），gold_refund_rate 通过（0.5 <= 1.0）
+        FakeQueries fakeQueries = fake(false);
+        List<DqResultView> latest = service(fakeQueries).latest().block();
+
+        assertEquals(2, latest.size(), "每项检查一条，不按运行次数累加");
+        assertEquals("silver_unique", latest.getFirst().check(), "失败的排前面");
+        assertFalse(latest.getFirst().passed());
+        assertTrue(latest.get(1).passed());
+        String latestSql = fakeQueries.sqlContaining("PARTITION BY");
+        assertTrue(latestSql.contains("PARTITION BY \"check\", (logical_date IS NULL)"), latestSql);
+    }
+
+    @Test
+    void latest按注册表scope校选区_跨口径旧行不算() {
+        // 旧版本在切 scope 前写的跨口径行：bronze_duplicate_rate 是 DAY 项却有空逻辑日旧行，
+        // gold_row_count 是 FULL_TABLE 项却有带逻辑日的回填跳过行——两者都不能进最新状态
+        QueryResult mixed = new QueryResult(List.of(), List.of(
+                Arrays.asList("run-1", "123", "bronze_duplicate_rate", "WARN", "0.9", "0.2",
+                        "stale", "1700000000000", null),
+                List.of("run-1", "123", "bronze_duplicate_rate", "WARN", "0.1", "0.2",
+                        "fresh", "1700000000001", DAY),
+                List.of("run-1", "123", "gold_row_count", "WARN", "9.0", "2.0",
+                        "backfill skip", "1700000000002", DAY),
+                Arrays.asList("run-1", "123", "gold_row_count", "WARN", "2.5", "2.0",
+                        "real fail", "1700000000003", null)),
+                4, false, 0, null);
+        List<DqResultView> latest = service(new FakeQueries(mixed, count(4), false)).latest().block();
+
+        assertEquals(2, latest.size(), "两个检查项各一条");
+        assertEquals("gold_row_count", latest.getFirst().check(), "真的失败是 gold_row_count 的 FULL_TABLE 行");
+        assertEquals("bronze_duplicate_rate", latest.get(1).check(), "取带逻辑日的那条（通过），旧行不算");
+        assertTrue(latest.get(1).passed());
+        assertNotNull(latest.get(1).logicalDate());
+    }
+
+    @Test
+    void 最新状态读不到时降级为空列表() {
+        assertTrue(service(fake(true)).latest().block().isEmpty());
+    }
+
+    @Test
+    void 负数offset与超大limit被夹住() {
+        DqResultPageView page = service(fake(false)).page(500, -5, false).block();
+
+        assertEquals(0, page.offset());
+        assertEquals(100, page.limit());
+    }
+
+    @Test
+    void 表不存在或查询失败时降级为空页() {
+        DqResultPageView page = service(fake(true)).page(50, 0, true).block();
+
+        assertNotNull(page);
+        assertTrue(page.items().isEmpty());
+        assertEquals(0L, page.total());
     }
 
     @Test
@@ -134,15 +222,25 @@ class DqResultServiceTest {
         assertEquals(ErrorCode.GOV_QUALITY_CHECK_UNKNOWN, fullTable.code());
     }
 
-    /** 不连 Trino：只替掉 executeQuiet，验证装配与降级 */
+    /**
+     * 不连 Trino：只替掉 executeQuiet，按 SQL 形状分发——分页读一次要打三条 SQL
+     * （本页、count、最新观测汇总），固定返回同一个结果会把条数断言全带偏。
+     */
     private static final class FakeQueries extends QueryService {
-        private final QueryResult result;
+        private final QueryResult rows;
+        private final QueryResult count;
         private final boolean fail;
+        private final List<String> executedSqls = new ArrayList<>();
         private String lastSql;
 
-        FakeQueries(QueryResult result, boolean fail) {
+        FakeQueries(QueryResult rows, boolean fail) {
+            this(rows, count(7), fail);
+        }
+
+        FakeQueries(QueryResult rows, QueryResult count, boolean fail) {
             super(null, null, new LakeProperties(), PlatformConfig.load(), Schedulers.immediate(), null);
-            this.result = result;
+            this.rows = rows;
+            this.count = count;
             this.fail = fail;
         }
 
@@ -161,10 +259,22 @@ class DqResultServiceTest {
 
         private QueryResult answer(String sql) {
             lastSql = sql;
+            executedSqls.add(sql);
             if (fail) {
                 throw new IllegalStateException("表不存在");
             }
-            return result;
+            return sql.contains("count(") ? count : rows;
+        }
+
+
+
+        String pageSql() {
+            return executedSqls.stream().filter(sql -> sql.contains("OFFSET ") && sql.contains("ORDER BY checked_ms"))
+                    .findFirst().orElseThrow();
+        }
+
+        String sqlContaining(String needle) {
+            return executedSqls.stream().filter(sql -> sql.contains(needle)).findFirst().orElseThrow();
         }
     }
 }

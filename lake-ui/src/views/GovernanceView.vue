@@ -2,23 +2,45 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { Loading } from '@element-plus/icons-vue'
 import { api } from '@/api'
-import { fmtDay, fmtTime } from '@/utils'
+import { fmtDay, fmtMinute, fmtTime } from '@/utils'
 import ErrorNotice from '@/components/ErrorNotice.vue'
 
-const LIMIT = 100
+const PAGE_SIZES = [10, 20, 50]
 
-const dq = ref([])
 const assets = ref([])
 const lineage = ref(null)
 const selectedTable = ref('gold_daily_revenue')
-const retention = ref([])
 const loading = ref(false)
 const error = ref(null)
 const showAll = ref(false)
 
-const failed = computed(() => dq.value.filter((r) => !r.passed))
-const visible = computed(() => (showAll.value ? dq.value : failed.value))
-const failedErrors = computed(() => failed.value.filter((r) => r.severity === 'ERROR').length)
+// 质量检查两种视图：
+//   latest  = 每项检查最新一次观测（一行一项，行数上界=检查项数，不分页），页头徽标和表格都用它
+//   history = ops.dq_results 历史明细分页（一行=某次运行的一项检查，回填再乘逻辑日）
+const dqViewMode = ref('latest')
+const dqLatestRows = ref([])
+const dqLatestFailedChecks = computed(() => dqLatestRows.value.filter((r) => !r.passed).length)
+const dqLatestErrorChecks = computed(
+  () => dqLatestRows.value.filter((r) => !r.passed && r.severity === 'ERROR').length)
+const dqRows = ref([])
+const dqTotal = ref(0)
+const dqPageNumber = ref(1)
+const dqPageSize = ref(20)
+const dqLoading = ref(false)
+
+// 保留审计：服务端分页
+const retentionRows = ref([])
+const retentionTotal = ref(0)
+const retentionPageNumber = ref(1)
+const retentionPageSize = ref(20)
+
+// 最近写入：服务端分页，跟随选中的表（换表回到第 1 页）
+const runsPageNumber = ref(1)
+const runsPageSize = ref(10)
+
+function offsetOf(pageNumber, pageSize) {
+  return (pageNumber - 1) * pageSize
+}
 
 function severityType(severity) {
   return severity === 'ERROR' ? 'danger' : 'warning'
@@ -95,37 +117,172 @@ function freshnessTag(row) {
 const tableOptions = computed(() =>
   assets.value.length ? assets.value.map((a) => a.table) : ['bronze_orders', 'silver_orders', 'gold_daily_revenue'])
 
+// 质量检查表格：逻辑日 / 运行 / 时间 三列是「这次观测属于哪次运行」的元信息，
+// 同一 run 的相邻行值相同（时间按分钟展示，同一 run 写完 7~12 项只差几秒），合并单元格避免每行重复。
+// 逻辑日与时间都带上 runId 做分组键：跨 run 即使值相同也不合并，避免把两次运行的记录并成一块。
+const dqTableRows = computed(() => (dqViewMode.value === 'latest' ? dqLatestRows.value : dqRows.value))
+
+function dqMergeKey(row, property) {
+  const runId = row.runId || ''
+  if (property === 'runId') return runId
+  if (property === 'logicalDate') return `${runId}|${row.logicalDate || ''}`
+  if (property === 'checkedMs') return `${runId}|${fmtMinute(row.checkedMs)}`
+  return null
+}
+
+/** 连续相同值合成一块：块首行给 rowspan=块大小，块内其余行给 0（不渲染） */
+function groupSpans(rows, property) {
+  const spans = rows.map(() => 0)
+  let start = 0
+  for (let i = 1; i <= rows.length; i += 1) {
+    const boundary = i === rows.length
+      || dqMergeKey(rows[i], property) !== dqMergeKey(rows[start], property)
+    if (boundary) {
+      spans[start] = i - start
+      start = i
+    }
+  }
+  return spans
+}
+
+const dqSpans = computed(() => ({
+  logicalDate: groupSpans(dqTableRows.value, 'logicalDate'),
+  runId: groupSpans(dqTableRows.value, 'runId'),
+  checkedMs: groupSpans(dqTableRows.value, 'checkedMs')
+}))
+
+function dqSpanMethod({ rowIndex, column }) {
+  const spans = dqSpans.value[column.property]
+  if (!spans) return { rowspan: 1, colspan: 1 }
+  return { rowspan: spans[rowIndex] || 0, colspan: 1 }
+}
+
+async function loadDq() {
+  dqLoading.value = true
+  error.value = null
+  try {
+    const page = await api.dqResults({
+      limit: dqPageSize.value,
+      offset: offsetOf(dqPageNumber.value, dqPageSize.value),
+      failedOnly: !showAll.value
+    })
+    dqRows.value = page?.items || []
+    dqTotal.value = page?.total || 0
+  } catch (e) {
+    dqRows.value = []
+    dqTotal.value = 0
+    error.value = e
+  } finally {
+    dqLoading.value = false
+  }
+}
+
+async function onDqModeChange() {
+  error.value = null
+  if (dqViewMode.value === 'history') {
+    await loadDq()
+    return
+  }
+  try {
+    dqLatestRows.value = (await api.dqLatest()) || []
+  } catch (e) {
+    dqLatestRows.value = []
+    error.value = e
+  }
+}
+
+async function loadRetention() {
+  try {
+    const page = await api.retentionAudit({
+      limit: retentionPageSize.value,
+      offset: offsetOf(retentionPageNumber.value, retentionPageSize.value)
+    })
+    retentionRows.value = page?.items || []
+    retentionTotal.value = page?.total || 0
+  } catch (e) {
+    // 保留审计是补充信息：读不到就当空列表，不挡质量页
+    retentionRows.value = []
+    retentionTotal.value = 0
+  }
+}
+
 async function loadLineage() {
   try {
-    lineage.value = await api.lineage(selectedTable.value, LIMIT)
+    lineage.value = await api.lineage(selectedTable.value, {
+      limit: runsPageSize.value,
+      offset: offsetOf(runsPageNumber.value, runsPageSize.value)
+    })
   } catch (e) {
     lineage.value = null
   }
+}
+
+function onShowAllChange() {
+  dqPageNumber.value = 1
+  loadDq()
+}
+
+function onDqPageChange(pageNumber) {
+  dqPageNumber.value = pageNumber
+  loadDq()
+}
+
+function onDqSizeChange(pageSize) {
+  dqPageSize.value = pageSize
+  dqPageNumber.value = 1
+  loadDq()
+}
+
+function onRetentionPageChange(pageNumber) {
+  retentionPageNumber.value = pageNumber
+  loadRetention()
+}
+
+function onRetentionSizeChange(pageSize) {
+  retentionPageSize.value = pageSize
+  retentionPageNumber.value = 1
+  loadRetention()
+}
+
+function onRunsPageChange(pageNumber) {
+  runsPageNumber.value = pageNumber
+  loadLineage()
+}
+
+function onRunsSizeChange(pageSize) {
+  runsPageSize.value = pageSize
+  runsPageNumber.value = 1
+  loadLineage()
 }
 
 async function load() {
   loading.value = true
   error.value = null
   try {
-    // 目录/血缘/审计读不到不挡质量页：它们都是补充信息
-    const [dqRows, assetRows, retentionRows] = await Promise.all([
-      api.dqResults(LIMIT),
+    // 目录/血缘/审计读不到不挡质量页：它们都是补充信息（各自内部兑底）
+    const [latestRows, assetRows] = await Promise.all([
+      api.dqLatest(),
       api.governanceAssets().catch(() => []),
-      api.retentionAudit(LIMIT).catch(() => [])
+      loadRetention(),
+      loadLineage()
     ])
-    dq.value = Array.isArray(dqRows) ? dqRows : []
+    dqLatestRows.value = Array.isArray(latestRows) ? latestRows : []
     assets.value = Array.isArray(assetRows) ? assetRows : []
-    retention.value = Array.isArray(retentionRows) ? retentionRows : []
-    await loadLineage()
+    if (dqViewMode.value === 'history') {
+      await loadDq()
+    }
   } catch (e) {
-    dq.value = []
+    dqLatestRows.value = []
     error.value = e
   } finally {
     loading.value = false
   }
 }
 
-watch(selectedTable, loadLineage)
+watch(selectedTable, () => {
+  runsPageNumber.value = 1
+  loadLineage()
+})
 onMounted(load)
 </script>
 
@@ -142,24 +299,66 @@ onMounted(load)
           <div class="card-head">
             <div class="head-left">
               <span class="card-title">质量检查</span>
-              <el-tag size="small" type="danger" effect="light">{{ failedErrors }} 项 ERROR 失败</el-tag>
-              <el-tag size="small" type="warning" effect="light">{{ failed.length }} 项失败</el-tag>
+              <span
+                class="faint note"
+                title="每项检查只看最新一次观测（DAY 项取最新逻辑日，FULL_TABLE 项取全表口径）"
+              >最新观测</span>
+              <el-tag
+                size="small"
+                type="danger"
+                effect="light"
+                title="每项检查最新一次观测里 severity=ERROR 且失败"
+              >
+                {{ dqLatestErrorChecks }} 项 ERROR
+              </el-tag>
+              <el-tag
+                size="small"
+                type="warning"
+                effect="light"
+                title="每项检查最新一次观测里失败"
+              >
+                {{ dqLatestFailedChecks }} 项失败
+              </el-tag>
+              <span class="faint note" title="只统计有观测记录的检查项">已观测 {{ dqLatestRows.length }} 项</span>
             </div>
             <div class="extra">
-              <el-checkbox v-model="showAll" size="small">显示全部</el-checkbox>
+              <el-radio-group v-model="dqViewMode" size="small" @change="onDqModeChange">
+                <el-radio-button value="latest">最新状态</el-radio-button>
+                <el-radio-button value="history">历史明细</el-radio-button>
+              </el-radio-group>
+              <el-checkbox
+                v-if="dqViewMode === 'history'"
+                v-model="showAll"
+                size="small"
+                @change="onShowAllChange"
+              >显示全部</el-checkbox>
               <el-button size="small" text :loading="loading" @click="load">刷新</el-button>
             </div>
           </div>
         </template>
 
-        <div v-if="loading && !dq.length" class="state-box">
+        <div v-if="dqViewMode === 'history' && dqLoading && !dqRows.length" class="state-box">
           <el-icon class="is-loading loading-icon"><Loading /></el-icon>
         </div>
         <el-empty
-          v-else-if="!visible.length"
-          :description="showAll ? '还没有检查结果，先跑一次 quality 作业' : '最近没有失败项'"
+          v-else-if="!(dqViewMode === 'latest' ? dqLatestRows : dqRows).length"
+          :description="dqViewMode === 'history' && !showAll ? '没有失败项' : '还没有检查结果，先跑一次 quality 作业'"
         />
-        <el-table v-else :data="visible" size="small" stripe style="width: 100%">
+        <el-table
+          v-else
+          :data="dqTableRows"
+          size="small"
+          stripe
+          style="width: 100%"
+          :span-method="dqSpanMethod"
+        >
+          <el-table-column label="结论" width="72">
+            <template #default="{ row }">
+              <el-tag size="small" :type="row.passed ? 'success' : 'danger'" effect="light">
+                {{ row.passed ? '通过' : '失败' }}
+              </el-tag>
+            </template>
+          </el-table-column>
           <el-table-column prop="check" label="检查项" min-width="150" />
           <el-table-column label="级别" width="90">
             <template #default="{ row }">
@@ -177,21 +376,23 @@ onMounted(load)
               <span class="mono evidence" :title="row.detail || ''">{{ row.detail || '—' }}</span>
             </template>
           </el-table-column>
-          <el-table-column label="逻辑日" width="110">
+          <el-table-column prop="logicalDate" label="逻辑日" width="110">
             <template #default="{ row }">
               <span class="mono faint" :title="row.snapshotId ? `快照 ${row.snapshotId}` : '全表口径，无逻辑日'">
                 {{ row.logicalDate ? fmtDay(row.logicalDate) : '—' }}
               </span>
             </template>
           </el-table-column>
-          <el-table-column label="运行" min-width="170">
+          <el-table-column prop="runId" label="运行" min-width="170">
             <template #default="{ row }">
               <a class="run-link mono" :href="runHref(row.runId)"
                  :title="row.snapshotId ? `快照 ${row.snapshotId}` : ''">{{ row.runId }}</a>
             </template>
           </el-table-column>
-          <el-table-column label="时间" width="200">
-            <template #default="{ row }"><span class="faint">{{ fmtTime(row.checkedMs) }}</span></template>
+          <el-table-column prop="checkedMs" label="时间" width="160">
+            <template #default="{ row }">
+              <span class="faint" :title="fmtTime(row.checkedMs)">{{ fmtMinute(row.checkedMs) }}</span>
+            </template>
           </el-table-column>
           <el-table-column label="趋势" width="74">
             <template #default="{ row }">
@@ -200,6 +401,22 @@ onMounted(load)
             </template>
           </el-table-column>
         </el-table>
+        <div v-if="dqViewMode === 'history' && dqTotal > 0" class="pager">
+          <span class="faint pager-total">
+            共 {{ dqTotal }} 条{{ showAll ? '检查记录' : '失败记录' }}（历史明细，每行一次检查）
+          </span>
+          <el-pagination
+            :current-page="dqPageNumber"
+            :page-size="dqPageSize"
+            :page-sizes="PAGE_SIZES"
+            :total="dqTotal"
+            size="small"
+            background
+            layout="sizes, prev, pager, next"
+            @current-change="onDqPageChange"
+            @size-change="onDqSizeChange"
+          />
+        </div>
       </el-card>
 
       <el-dialog v-model="trendDialog" :title="`近 30 天趋势 · ${trendCheck}`" width="560px">
@@ -299,7 +516,7 @@ onMounted(load)
             <el-table-column prop="targetColumn" label="目标列" min-width="120" />
           </el-table>
           <div class="sub-title">最近写入（点 run_id 看作业日志）</div>
-          <el-table :data="lineage.runs" size="small" stripe style="width: 100%">
+          <el-table :data="lineage.runs?.items || []" size="small" stripe style="width: 100%">
             <el-table-column label="运行" min-width="180">
               <template #default="{ row }">
                 <a class="run-link mono" :href="runHref(row.runId)">{{ row.runId }}</a>
@@ -311,7 +528,21 @@ onMounted(load)
               <template #default="{ row }">{{ fmtTime(row.recordedMs) }}</template>
             </el-table-column>
           </el-table>
-          <div v-if="!lineage.runs.length" class="faint note empty-note">
+          <div v-if="lineage.runs?.total > 0" class="pager">
+            <span class="faint pager-total">共 {{ lineage.runs.total }} 条写入记录</span>
+            <el-pagination
+              :current-page="runsPageNumber"
+              :page-size="runsPageSize"
+              :page-sizes="PAGE_SIZES"
+              :total="lineage.runs.total"
+              size="small"
+              background
+              layout="sizes, prev, pager, next"
+              @current-change="onRunsPageChange"
+              @size-change="onRunsSizeChange"
+            />
+          </div>
+          <div v-if="!lineage.runs?.total" class="faint note empty-note">
             这张表还没有写入血缘记录，先跑一次 ingest / transform
           </div>
         </div>
@@ -324,7 +555,7 @@ onMounted(load)
             <span class="faint note">执行前后各一条事件，dry-run 同样留痕</span>
           </div>
         </template>
-        <el-table :data="retention" size="small" stripe style="width: 100%">
+        <el-table :data="retentionRows" size="small" stripe style="width: 100%">
           <el-table-column prop="event" label="事件" width="140" />
           <el-table-column prop="table" label="表" min-width="150" />
           <el-table-column label="模式" width="100">
@@ -345,7 +576,21 @@ onMounted(load)
             <template #default="{ row }">{{ fmtTime(row.auditedMs) }}</template>
           </el-table-column>
         </el-table>
-        <el-empty v-if="!retention.length" description="还没有保留作业审计事件" :image-size="40" />
+        <div v-if="retentionTotal > 0" class="pager">
+          <span class="faint pager-total">共 {{ retentionTotal }} 条审计事件</span>
+          <el-pagination
+            :current-page="retentionPageNumber"
+            :page-size="retentionPageSize"
+            :page-sizes="PAGE_SIZES"
+            :total="retentionTotal"
+            size="small"
+            background
+            layout="sizes, prev, pager, next"
+            @current-change="onRetentionPageChange"
+            @size-change="onRetentionSizeChange"
+          />
+        </div>
+        <el-empty v-if="!retentionRows.length" description="还没有保留作业审计事件" :image-size="40" />
       </el-card>
     </template>
   </div>
@@ -401,6 +646,19 @@ onMounted(load)
   font-size: 12px;
   font-weight: 600;
   margin-top: 4px;
+}
+
+.pager {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding-top: 8px;
+}
+
+.pager-total {
+  font-size: 11.5px;
 }
 
 .empty-note {

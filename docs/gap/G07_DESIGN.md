@@ -434,7 +434,7 @@ Tags tags = Tags.of("check", safe(row.check()), "severity", safe(row.severity())
 | `QualityDomainCatalog` | `platform-common/.../quality/` | 新增：`status` / `category` / `currency` 白名单契约常量（名字待评审，避免 `Helper/Util`） |
 | `QualitySql` | `platform-common/.../quality/` | **不认识任何具体检查项**：业务谓词在模板里；范围谓词统一按 `scope`/`source`/`lookbackDays` 推导；注入 `${threshold}`、`${range_prefix}`、`${quality_where}`/`${range_where}`、`${range_and}`、`${touched_filter}`、`${range_label}`、`${status_domain}`/`${category_domain}`/`${currency_domain}` |
 | `QualityJob` | `spark-batch/.../job/` | `check.scope()` 替代名字比较；跳过行用 `check.threshold()`；`--inject-missing-rows`；注入行 `dt` 对齐 `event_time`；逐日窗口取 `silver ∪ bronze`；打总耗时 |
-| `DqResultService` | `server/governance/service/` | SELECT 补 `logical_date`；新增 `trend(...)`；`recent` 保持治理页语义 |
+| `DqResultService` | `server/governance/service/` | SELECT 补 `logical_date`；新增 `trend(...)`；`page(limit, offset, failedOnly)` 历史明细分页；`latest()` 每项检查最新观测（按 scope 校选区，治理页「最新状态」与徒标） |
 | `DqResultService` / 新窗口查询 | 同上 | `latestPerCheck()`：`row_number() OVER (PARTITION BY check, (logical_date IS NULL))`，替代 100 行窗口 |
 | `DqResultView` | `server/governance/model/` | 增 `logicalDate` 与 `scope`（由注册表现算）；页面按 `scope === 'DAY'` 才给趋势入口 |
 | `DqTrendView` | `server/governance/model/` | 趋势响应（check / threshold / points） |

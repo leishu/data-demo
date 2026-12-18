@@ -7,6 +7,7 @@ import com.demo.lake.common.quality.QualityChecks;
 import com.demo.lake.common.quality.QualityScope;
 import com.demo.lake.server.exception.ApiException;
 import com.demo.lake.server.exception.ErrorCode;
+import com.demo.lake.server.governance.model.DqResultPageView;
 import com.demo.lake.server.governance.model.DqResultView;
 import com.demo.lake.server.governance.model.DqTrendPointView;
 import com.demo.lake.server.governance.model.DqTrendView;
@@ -21,14 +22,18 @@ import reactor.core.scheduler.Scheduler;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.regex.Pattern;
 
 /**
  * 读湖表 {@code ops.dq_results}（quality 作业写入的失败/通过证据）。
  *
- * <p>和 {@code BatchHistoryService} 一样是旁路数据：表还没建或 Trino 不可用时 {@link #recent(int)}
- * 返回空列表，不让治理页因为质量问题打不开；{@link #latestPerCheck()} 与 {@link #trend(String, int)}
+ * <p>和 {@code BatchHistoryService} 一样是旁路数据：表还没建或 Trino 不可用时
+ * {@link #page(int, int, boolean)} 返回空页，不让治理页因为质量问题打不开；
+ * {@link #latestPerCheck()} 与 {@link #trend(String, int)}
  * 是严格版本（读失败要抛），给指标采集与趋势曲线用——它们必须能区分「全部通过」和「根本没读到」。</p>
  *
  * <p><b>按注册表的 scope 选区</b>：{@link QualityScope#DAY} 项只认 {@code logical_date IS NOT NULL}
@@ -42,7 +47,13 @@ public class DqResultService {
 
     private static final String COLUMNS = "run_id, snapshot_id, \"check\", severity, observed, threshold,"
             + " detail, checked_ms, logical_date";
-    private static final String SELECT = "SELECT " + COLUMNS + " FROM %s ORDER BY checked_ms DESC LIMIT %d";
+    /** 失败口径：与 Java 侧 passed 判定一致（observed > threshold 或无法判定） */
+    private static final String FAILED_PREDICATE =
+            " observed IS NULL OR threshold IS NULL OR observed > threshold";
+    /** 排序要稳定：同一 run 的多行 checked_ms 可能相同，补 run_id / check / logical_date 做键，否则翻页会重、会漏 */
+    private static final String SELECT_PAGE = "SELECT " + COLUMNS + " FROM %s%s"
+            + " ORDER BY checked_ms DESC, run_id DESC, \"check\" ASC, logical_date DESC OFFSET %d LIMIT %d";
+    private static final String COUNT_FILTERED = "SELECT count(*) FROM %s%s";
     private static final String TREND = """
             SELECT logical_date, observed, threshold, run_id FROM (
               SELECT logical_date, observed, threshold, run_id, checked_ms,
@@ -77,13 +88,44 @@ public class DqResultService {
     private final PlatformConfig platformConfig;
     private final Scheduler blocking;
 
-    public Mono<List<DqResultView>> recent(int limit) {
+    /**
+     * 分页读质量检查结果（治理页用）。
+     *
+     * @param limit      每页条数，夹到 1~100
+     * @param offset     起始偏移（0 基），负数当 0
+     * @param failedOnly true = 只返回失败行
+     */
+    public Mono<DqResultPageView> page(
+            int limit,
+            int offset,
+            boolean failedOnly) {
+        int cappedLimit = Math.clamp(limit, 1, MAX_LIMIT);
+        int cappedOffset = Math.max(offset, 0);
         return Mono.fromCallable(() -> {
             try {
-                return loadStrict(Math.clamp(limit, 1, MAX_LIMIT));
+                return loadPage(cappedLimit, cappedOffset, failedOnly);
             } catch (RuntimeException e) {
-                // 治理页是旁路：表还没建或 Trino 不可用时返回空列表，别让页面打不开
+                // 治理页是旁路：表还没建或 Trino 不可用时返回空页，别让页面打不开
                 log.warn("读质量检查结果失败: {}", e.getMessage());
+                return new DqResultPageView(List.of(), 0, cappedOffset, cappedLimit);
+            }
+        }).subscribeOn(blocking);
+    }
+
+    /**
+     * 每项检查的最新观测（治理页「最新状态」表格用）：一行一项，行数上界是注册表的检查项数，
+     * 不需要分页；失败项排在前面（ERROR 先于 WARN），同级别按检查项名。
+     *
+     * <p>旁路语义跟 {@link #page(int, int, boolean)} 一样：表没建或 Trino 不可用时返回空列表，
+     * 不拖垮治理页。指标采集要严格版，走 {@link #latestPerCheck()}。</p>
+     */
+    public Mono<List<DqResultView>> latest() {
+        return Mono.fromCallable(() -> {
+            try {
+                List<DqResultView> latest = latestByCheck(loadLatestRows());
+                return latest;
+            } catch (RuntimeException e) {
+                log.warn("读质量检查最新观测失败: {}", e.getMessage());
                 return List.<DqResultView>of();
             }
         }).subscribeOn(blocking);
@@ -137,9 +179,62 @@ public class DqResultService {
         }).subscribeOn(blocking);
     }
 
-    private List<DqResultView> loadStrict(int cappedLimit) {
-        QueryResult result = queryService.executeQuiet(String.format(SELECT, table(), cappedLimit), null);
-        return result.rows().stream().map(DqResultService::toView).toList();
+    private DqResultPageView loadPage(
+            int cappedLimit,
+            int cappedOffset,
+            boolean failedOnly) {
+        String tableName = table();
+        String where = failedOnly ? " WHERE" + FAILED_PREDICATE : "";
+        List<DqResultView> items = queryService.executeQuiet(
+                        String.format(SELECT_PAGE, tableName, where, cappedOffset, cappedLimit), null)
+                .rows().stream().map(DqResultService::toView).toList();
+        long total = count(String.format(COUNT_FILTERED, tableName, where));
+        return new DqResultPageView(items, total, cappedOffset, cappedLimit);
+    }
+
+    private List<DqResultView> loadLatestRows() {
+        return queryService.executeQuiet(String.format(LATEST_PER_CHECK, table()), null)
+                .rows().stream().map(DqResultService::toView).toList();
+    }
+
+    /**
+     * 每项检查留一条最新观测：按注册表的 scope 校选区，{@link QualityScope#DAY} 只认带逻辑日的行，
+     * {@link QualityScope#FULL_TABLE} 只认 {@code logical_date IS NULL} 的行——与
+     * {@code GovernanceMetrics.collectQuality()} 同口径。
+     *
+     * <p>不校选区的话，旧版本在切 scope 之前写下的跨口径行（比如 DAY 项的
+     * {@code logical_date IS NULL} 旧行）会一直以「最新 FULL_TABLE 观测」的身份占坑，
+     * 列表里会多出一条其实早已不再产出的失败。</p>
+     *
+     * <p>顺序：失败在前（passed=false），同结果里 severity=ERROR 在前，再按检查项名，保证每次打开顺序稳定。</p>
+     */
+    private static List<DqResultView> latestByCheck(List<DqResultView> latestRows) {
+        Map<String, DqResultView> latest = new LinkedHashMap<>();
+        for (DqResultView row : latestRows) {
+            QualityCheck check = row.check() == null ? null : QualityChecks.get(row.check());
+            if (check == null) {
+                continue;
+            }
+            boolean scoped = check.scope() == QualityScope.DAY
+                    ? row.logicalDate() != null : row.logicalDate() == null;
+            if (scoped) {
+                latest.putIfAbsent(row.check(), row);
+            }
+        }
+        List<DqResultView> out = new ArrayList<>(latest.values());
+        out.sort(Comparator.comparing(DqResultView::passed)
+                .thenComparing(row -> "ERROR".equals(row.severity()) ? 0 : 1)
+                .thenComparing(row -> row.check() == null ? "" : row.check()));
+        return List.copyOf(out);
+    }
+
+    private long count(String sql) {
+        return toCount(queryService.executeQuiet(sql, null).rows().getFirst(), 0);
+    }
+
+    private static long toCount(List<String> row, int index) {
+        Long value = toLong(text(row, index));
+        return value == null ? 0L : value;
     }
 
     private List<DqResultView> loadLatestPerCheck() {

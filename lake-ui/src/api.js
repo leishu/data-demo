@@ -154,12 +154,17 @@ export const api = {
   query: (sql, maxRows) => request('/api/query', { method: 'POST', body: { sql, maxRows } }),
   tables: () => request('/api/tables'),
   governanceAssets: () => request('/api/governance/assets'),
-  dqResults: (limit = 50) => request(`/api/governance/dq?limit=${limit}`),
+  // 治理页三张表走服务端分页（offset/limit + total），信封字段见 GovernanceController
+  dqResults: ({ limit = 50, offset = 0, failedOnly = false } = {}) =>
+    request(`/api/governance/dq?limit=${limit}&offset=${offset}&failedOnly=${failedOnly}`),
+  // 每项检查的最新一次观测（一级一项，不分页），治理页「最新状态」表格与徒标用
+  dqLatest: () => request('/api/governance/dq/latest'),
   dqTrend: (check, days = 30) =>
     request(`/api/governance/dq/trend?check=${encodeURIComponent(check)}&days=${days}`),
-  lineage: (table, limit = 50) =>
-    request(`/api/governance/lineage?table=${encodeURIComponent(table)}&limit=${limit}`),
-  retentionAudit: (limit = 50) => request(`/api/governance/retention?limit=${limit}`),
+  lineage: (table, { limit = 50, offset = 0 } = {}) =>
+    request(`/api/governance/lineage?table=${encodeURIComponent(table)}&limit=${limit}&offset=${offset}`),
+  retentionAudit: ({ limit = 50, offset = 0 } = {}) =>
+    request(`/api/governance/retention?limit=${limit}&offset=${offset}`),
   sample: (table, limit = 50) =>
     request(`/api/tables/${encodeURIComponent(table)}/sample?limit=${limit}`),
   config: () => request('/api/config'),

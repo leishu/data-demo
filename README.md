@@ -176,9 +176,10 @@ open http://localhost:8088/swagger-ui.html # 接口文档（OpenAPI 3 / Swagger 
 | `POST /api/semantics/query` | 执行语义查询（固定 Trino 方言），同样受配额与审计约束 |
 | `GET /api/tables` | 当前库的表清单 + 字段清单（读 Trino 的 `information_schema`，字段 `comment` 即 DDL 里的中文名） |
 | `GET /api/governance/assets` | 治理资产清单：`GovernanceCatalog` ∪ `information_schema` ∪ Iceberg 指标，含 owner / 域 / 分层 / 敏感级别 / 保留天数 / 新鲜度 SLA / 多久没更新 |
-| `GET /api/governance/dq?limit=50` | 最近质量检查结果（`ops.dq_results`），含 observed / threshold / 证据 / 所属 run_id；表不存在返回空列表 |
-| `GET /api/governance/lineage?table=gold_daily_revenue` | 表级/列级血缘（声明在转换 SQL 注释里）+ 该表最近写入的 run_id / snapshot_id（`ops.lineage_runs`） |
-| `GET /api/governance/retention?limit=50` | 保留作业执行前后的审计事件（`ops.retention_audit`），含 dry_run / 命中分区与行数 |
+| `GET /api/governance/dq?limit=50&offset=0&failedOnly=false` | 质量检查结果（`ops.dq_results`）历史明细分页，含 observed / threshold / 证据 / 所属 run_id；`failedOnly=true` 只返回失败行；`total` 是当前筛选下的历史行数；表不存在返回空页 |
+| `GET /api/governance/dq/latest` | 质量检查最新状态：每项检查取最新一次观测（DAY 项只认逻辑日非空、FULL_TABLE 项只认 `logical_date IS NULL`），行数 = 检查项数，失败在前；治理页徒标与「最新状态」表格都读它 |
+| `GET /api/governance/lineage?table=gold_daily_revenue&limit=50&offset=0` | 表级/列级血缘（声明在转换 SQL 注释里）+ 该表最近写入的 run_id / snapshot_id（`ops.lineage_runs`，分页信封在 `runs`）；`limit` / `offset` 只作用于最近写入 |
+| `GET /api/governance/retention?limit=50&offset=0` | 保留作业执行前后的审计事件（`ops.retention_audit`）分页，含 dry_run / 命中分区与行数 |
 | `GET /api/tables/{t}/sample?limit=10` | 采样一张表 |
 | `GET /api/config` | QUERY 只回显目录名、查询上限与作业卡片标题；Trino / warehouse / HMS、连接池与命令模板仅 BATCH/OPS 可见；`batch.jobs` 带标题/描述/分组/是否仅命令行 |
 | `POST /api/pipeline/calendar` | 到达与处理日历：LANDING/ODS/DWD/ADS × 业务日 + KPI + 对账 + RUN/DQ 信号；body 带 `from/to/source/axis/view`，`from/to` 默认近 14 个业务日，`axis=BIZ_DATE\|ARRIVAL_DATE`，`view=MATRIX\|CALENDAR`（省略按角色：BATCH/OPS 矩阵、只读角色月历；月历缺省整月），跨度上限 92 天 |
