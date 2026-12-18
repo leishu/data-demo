@@ -48,20 +48,19 @@ export function statusLabel(day) {
   const cells = day.cells || []
   const last = [...cells].reverse().find((cell) => cell.status !== 'OK')
   if (!last) return '完成'
-  const layer = LAYERS.find((item) => item.key === last.layer)?.label || last.layer
-  if (last.layer === 'LANDING' && last.status === 'UNKNOWN') return '未扫描'
-  switch (last.status) {
-    case 'MISSING':
-      return `${layer} 断链`
-    case 'PARTIAL':
-      return `${layer} 有残差`
-    case 'UNKNOWN':
-      return `${layer} 读不到`
-    case 'NO_DATA':
-      return `${layer} 无数据`
-    default:
-      return STATUS_TEXT[last.status] || last.status || '—'
+  // 同一最差状态可能落在多层（典型：DWD 有残差时 ADS 被上游封顶为有残差）。
+  // 只报最靠后的那一层会把上游根因藏掉，所以把处于同一最差状态的层一起列出。
+  const target = overall === 'MISSING' || overall === 'PARTIAL' ? overall : last.status
+  const layers = cells
+    .filter((cell) => cell.status === target)
+    .map((cell) => LAYERS.find((item) => item.key === cell.layer)?.label || cell.layer)
+  if (target === 'UNKNOWN') {
+    if (layers.length === 1 && layers[0] === 'LANDING') return '未扫描'
+    return `${layers.join('/')} 读不到`
   }
+  if (target === 'MISSING') return `${layers.join('/')} 断链`
+  if (target === 'PARTIAL') return `${layers.join('/')} 有残差`
+  return STATUS_TEXT[target] || target || '—'
 }
 
 export function statusText(status) {
@@ -153,6 +152,116 @@ export function fmtSignedMoney(value) {
   const number = Number(value)
   if (!Number.isFinite(number)) return String(value)
   return number > 0 ? `+${fmtMoney(number)}` : fmtMoney(number)
+}
+
+/**
+ * 一天/一层为什么被标成「有残差」（PARTIAL）——与后端判定逐条对齐，供抽屉、悬停提示复用。
+ *
+ * <p>残差不是单一数字，而是「已经处理过、但层间没对齐，或本日新到数据还没处理完」的状态。
+ * 返回 `{ layer, text }[]`，只解释状态确实为 PARTIAL 的层；灰色差额（重复事件、搬日、
+ * 宽限期内的迟到）不在这里，它们本来就不会把格子打成 PARTIAL。</p>
+ */
+export function residualReasons(day) {
+  const cells = day?.cells || []
+  const cellOf = (layer) => cells.find((cell) => cell.layer === layer) || null
+  const landing = cellOf('LANDING')
+  const ods = cellOf('ODS')
+  const dwd = cellOf('DWD')
+  const ads = cellOf('ADS')
+  const reconcile = day?.reconcile ?? day?.reconciliation ?? null
+  const isDefect = (status) => status === 'MISSING' || status === 'PARTIAL'
+  const reasons = []
+  const add = (layer, text) => reasons.push({ layer, text })
+
+  if (landing?.status === 'PARTIAL') {
+    add(
+      'LANDING',
+      `上游文件已到但不满足就绪条件${landing.reason ? `（${landing.reason}）` : '（ready=false）'}`
+    )
+  }
+
+  if (ods?.status === 'PARTIAL') {
+    if (isDefect(landing?.status)) {
+      add('ODS', '上游 LANDING 有缺口，ODS 被封顶为有残差')
+    } else {
+      add('ODS', '入湖数据存在未消除的残差')
+    }
+  }
+
+  if (dwd?.status === 'PARTIAL') {
+    const staleMissing = Number(reconcile?.staleMissing || 0)
+    const lateMissing = Number(reconcile?.lateMissing || 0)
+    const dwdRows = Number(dwd.rows || 0)
+    const ingestMs = ods?.lastTimeMs ?? ods?.lastIngestMs ?? null
+    const dwdWriteMs = dwd.lastTimeMs ?? dwd.lastUpdatedMs ?? null
+    const ingestedAfterProcess =
+      ingestMs !== null &&
+      ingestMs !== undefined &&
+      (dwdWriteMs === null || dwdWriteMs === undefined || Number(ingestMs) > Number(dwdWriteMs))
+    let explained = false
+    if (isDefect(ods?.status)) {
+      add('DWD', `上游 ODS ${ods.status === 'MISSING' ? '断链' : '有残差'}，DWD 被封顶为有残差`)
+      explained = true
+    }
+    if (staleMissing > 0) {
+      add(
+        'DWD',
+        `${fmtNum(staleMissing)} 个订单的最新事件在上次处理前就已到达，但 silver 没有这一天的行（staleMissing：该处理却没处理）`
+      )
+      explained = true
+    }
+    if (lateMissing > 0 && ingestedAfterProcess && dwdRows > 0) {
+      add(
+        'DWD',
+        `本日投递批次 ${fmtMinute(ingestMs)} 入湖，晚于 silver 最近写入 ${fmtMinute(
+          dwdWriteMs
+        )}；${fmtNum(lateMissing)} 个订单尚未进 silver（已入湖未 transform）`
+      )
+      explained = true
+    } else if (lateMissing > 0) {
+      add(
+        'DWD',
+        `${fmtNum(lateMissing)} 个订单的迟到数据超过宽限期仍未进 silver（lateMissing）`
+      )
+      explained = true
+    }
+    if (!explained) {
+      add('DWD', '本日 silver 与 bronze 对账仍有未消除的差额（见下方「跨层对账」）')
+    }
+  }
+
+  if (ads?.status === 'PARTIAL') {
+    const orderDelta = Number(reconcile?.goldOrderCntDelta || 0)
+    const gmvDelta = Number(reconcile?.goldGmvDelta || 0)
+    let explained = false
+    if (isDefect(ods?.status) || isDefect(dwd?.status)) {
+      add('ADS', '上游 DWD/ODS 有缺口，ADS 被封顶为有残差')
+      explained = true
+    }
+    if (reconcile && orderDelta !== 0) {
+      add(
+        'ADS',
+        `恒等式 1 不平：gold 订单数之和比 silver 非取消行数${orderDelta > 0 ? '多' : '少'} ${fmtNum(
+          Math.abs(orderDelta)
+        )}`
+      )
+      explained = true
+    }
+    if (reconcile && Math.abs(gmvDelta) > 0.01) {
+      add(
+        'ADS',
+        `恒等式 2 不平：gold GMV 比 silver 非取消金额${gmvDelta > 0 ? '多' : '少'} ${fmtMoney(
+          Math.abs(gmvDelta)
+        )}`
+      )
+      explained = true
+    }
+    if (!explained) {
+      add('ADS', 'gold 与 silver 之间存在未消除的残差（见下方「跨层对账」）')
+    }
+  }
+
+  return reasons
 }
 
 export function cellSummary(cell) {

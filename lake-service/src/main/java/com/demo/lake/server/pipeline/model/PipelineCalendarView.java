@@ -231,7 +231,7 @@ public record PipelineCalendarView(
             boolean overdue,
             @Schema(description = "固定 LANDING→ODS→DWD→ADS 四格；不适用的字段为 null")
             List<CellView> cells,
-            @Schema(description = "到达 → DWD/ADS 的数据派生耗时；终点优先取首次完成记账")
+            @Schema(description = "耗时：累计（到达 → 各层）+ 分段（ODS→DWD、DWD→ADS）；终点优先取首次完成记账")
             LatencyView latency,
             @Schema(description = "运行记录信号（旁证）：run 的 logical_date 是运行日，不是被写的那一天")
             RunSignalView run,
@@ -369,17 +369,24 @@ public record PipelineCalendarView(
     }
 
     /**
-     * 到达 → DWD / ADS 的数据派生耗时，不用 batch_runs.durationMs。
+     * 到达 → 各层写入的耗时，不用 batch_runs.durationMs。
      *
-     * <p>起点是<b>首次到达</b>（不是最近一次到达），终点优先取 {@link DayView#completion()} 的首次完成记账；
-     * 没有记账时退回最近写入（含重算时间）。任一端缺失或终点早于起点时给 null，不给负数。</p>
+     * <p>累计口径（{@code arriveTo*}）起点是<b>首次到达</b>（不是最近一次到达），终点优先取首次完成记账；
+     * 分段口径（{@code odsToDwdMs} / {@code dwdToAdsMs}）是相邻两层写入时刻之差，三段相加即端到端
+     * （到达 → ADS 写入）。任一端缺失或终点早于起点时给 null，不给负数。</p>
      */
-    @Schema(description = "端到端耗时：首次到达 → 首次完成；没有记账时退回最近写入，口径见 completion.basis")
+    @Schema(description = "耗时：累计口径（首次到达 → 各层完成）+ 分段口径（ODS→DWD、DWD→ADS），口径见 completion.basis")
     public record LatencyView(
-            @Schema(description = "首次到达 → DWD 完成（毫秒）；读不到、或完成早于到达（更早一轮处理）时为 null")
+            @Schema(description = "首次到达 → ODS 首批入湖（毫秒）；入湖账读不到或首批入湖早于到达时为 null")
+            Long arriveToOdsMs,
+            @Schema(description = "首次到达 → DWD 完成（毫秒）；最早留存写入早于到达时取到达后的第一笔写入，读不到或到达后无写入时为 null")
             Long arriveToDwdMs,
             @Schema(description = "首次到达 → ADS 完成（毫秒）；ADS 没有时退回 DWD 的时刻")
-            Long arriveToAdsMs) {
+            Long arriveToAdsMs,
+            @Schema(description = "ODS 首批入湖 → DWD 完成（毫秒）；任一端缺失或 DWD 早于入湖时为 null")
+            Long odsToDwdMs,
+            @Schema(description = "DWD 完成 → ADS 完成（毫秒）；任一端缺失或 ADS 早于 DWD 时为 null")
+            Long dwdToAdsMs) {
     }
 
     /** 该日运行记录信号；不覆盖数据状态。 */

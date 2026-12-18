@@ -689,7 +689,7 @@ public class PipelineCalendarService {
             CellView odsCell = odsCell(odsSourceDt.available(), reconcile.available(), odsRow, reconcileRow,
                     landingCell.files() != null && landingCell.files() > 0);
             CellView dwdCell = dwdCell(reconcile.available(), silver.available(), reconcileRow, silverRow,
-                    date, utcToday, reconcileGraceDays, dwdWrites, odsCell.status());
+                    date, utcToday, reconcileGraceDays, dwdWrites, odsCell.status(), odsCell.lastTimeMs());
             CellView adsCell = adsCell(reconcile.available(), silver.available(), gold.available(),
                     reconcileRow, silverRow, goldRow, adsWrites, odsCell.status(), dwdCell.status());
             List<CellView> cells = List.of(landingCell, odsCell, dwdCell, adsCell);
@@ -711,7 +711,7 @@ public class PipelineCalendarService {
             CompletionView completion = completion(
                     dwdCell, adsCell, dwdWrites.firstDoneMs(), adsWrites.firstDoneMs());
             LatencyView latency = latency(
-                    landingCell, dwdCell, adsCell, dwdWrites.firstDoneMs(), adsWrites.firstDoneMs());
+                    landingCell, odsCell, dwdCell, adsCell, dwdWrites, adsWrites);
             boolean inventoryFresh = landingCell.checkedAt() != null
                     && !landingCell.stale();
             boolean landingNeedsAttention = cells.getFirst().status() == PipelineStatus.NO_DATA
@@ -979,6 +979,17 @@ public class PipelineCalendarService {
                 (int) batches);
     }
 
+    /**
+     * DWD 格：本日行数 + 对账残差判状态。
+     *
+     * <p>{@code ownIngestMs} 是本日<b>投递批次</b>（{@code source_dt = D}）最近一次入湖时刻。
+     * 入湖晚于本日 silver 最近一次写入（{@code max(updated_at)} 或账本最近写入），<b>且对账里确实
+     * 还有本日最新事件未进 silver（{@code lateMissing > 0}）</b>时，说明这一批已经进 bronze
+     * 但 transform 还没跑——典型是「今天已入湖、DWD 还是昨天的」。此时哪怕 silver 里还有几条上一轮
+     * 写进来的零散行（迟到/早到事件），也不能标正常：有行封顶 {@code PARTIAL}，0 行走 {@code MISSING}。
+     * 只看本日投递批次且要求 {@code lateMissing > 0}：历史日重投一批重复/已处理事件时（入湖晚于
+     * 上次写入，但 silver 已含全部应有订单），{@code lateMissing=0}，不能把已处理完的日子长期标黄。</p>
+     */
     private static CellView dwdCell(
             boolean reconcileAvailable,
             boolean silverAvailable,
@@ -988,7 +999,8 @@ public class PipelineCalendarService {
             LocalDate today,
             int reconcileGraceDays,
             LayerWriteSummary writes,
-            PipelineStatus odsStatus) {
+            PipelineStatus odsStatus,
+            Long ownIngestMs) {
         if (!reconcileAvailable || !silverAvailable) {
             return CellView.unknown(PipelineLayer.DWD);
         }
@@ -998,22 +1010,28 @@ public class PipelineCalendarService {
         long lateMissing = reconcileRow == null ? 0 : longValue(reconcileRow, 5);
         boolean lateMissingEscalated = lateMissing > 0
                 && lateMissingEscalated(date, today, reconcileGraceDays);
-        PipelineStatus status = capByUpstream(
-                PipelineStatus.downstream(rows, bizRows > 0, staleMissing > 0 || lateMissingEscalated),
-                odsStatus,
-                rows);
         Long rawLastWriteMs = silverRow == null ? null : nullableLong(silverRow, 4);
         Long rawEarliestWriteMs = silverRow == null ? null : nullableLong(silverRow, 5);
         Long rawRounds = silverRow == null ? null : nullableLong(silverRow, 6);
         Long firstDoneMs = writes.firstDoneMs();
+        Long ledgerEarliestMs = writes.earliestMs();
+        Long ledgerLatestMs = writes.latestMs();
+        Long lastProcessedMs = maxNullable(rawLastWriteMs, ledgerLatestMs);
+        boolean ingestedAfterProcess = ownIngestMs != null
+                && bizRows > 0
+                && lateMissing > 0
+                && (lastProcessedMs == null || ownIngestMs > lastProcessedMs);
+        PipelineStatus status = capByUpstream(
+                PipelineStatus.downstream(rows, bizRows > 0,
+                        staleMissing > 0 || lateMissingEscalated || (ingestedAfterProcess && rows > 0)),
+                odsStatus,
+                rows);
         // silver 走 MERGE，只更新有变化的行：没被迟到数据碰过的旧行保留首次写入时的
         // updated_at，所以 min(updated_at) 就是这一天现存最早的一次写入。
         // 只有一种 updated_at 时 min == max，也照实标最早留存写入（可能只写过一次），
         // 不再写成「最近写入」——那会让同一天四层里 DWD 的标签跟 ADS 的首次完成对不上。
         // 它仍弱于账本（更早的行若全被后续更新覆盖就推不准），所以单独标 EARLIEST_WRITE，
         // 不冒充 FIRST_DONE；ADS 是 INSERT OVERWRITE 全量刷新，min == max，用不上这条。
-        Long ledgerEarliestMs = writes.earliestMs();
-        Long ledgerLatestMs = writes.latestMs();
         Long lastTimeMs = maxNullable(rawLastWriteMs, ledgerLatestMs);
         boolean inferEarliest = firstDoneMs == null && rawEarliestWriteMs != null;
         Long shownMs;
@@ -1339,47 +1357,108 @@ public class PipelineCalendarService {
     }
 
     /**
-     * 到达 → DWD / ADS 的耗时，起点取<b>首次到达</b>（没有首次时退回 {@code arrivedMs}），
-     * 终点优先取首次完成记账。
+     * 各层耗时：累计口径（到达 → ODS/DWD/ADS）与分段口径（ODS→DWD、DWD→ADS）。
+     *
+     * <p>累计口径起点取<b>首次到达</b>（没有首次时退回 {@code arrivedMs}），终点优先取首次完成记账；
+     * 分段口径取相邻两层完成时刻之差，三段首尾相接、相加即端到端（到达 → ADS 写入）。</p>
      *
      * <p>同一天重投过时 {@code arrivedMs} 会变成最近一次到达的时刻；拿它算延迟会把
      * 「首日到达、隔天才处理」的账算成「最近一次重投后 29 分钟就处理完了」。
      * 延迟的口径是「数据最早什么时候到、什么时候处理完」，所以起点必须是首次到达——
      * 与页面上「到达时间」列展示的口径一致。最近一次到达只用于到达时间列的副行/今日到达归集。</p>
      *
-     * <p>{@code dwdFirstDoneMs} / {@code adsFirstDoneMs} 为 null 时退回该层的 {@code max(updated_at)}：
-     * 这是「最近写入」，含后来重算的时间，所以字段值本身没错，只是口径更弱——由
-     * {@link CompletionView#basis()} 告诉页面该写哪一个词。</p>
+     * <p>终点优先取首次完成记账。没有首次完成时，若最早留存写入早于首次到达（silver 里上一轮
+     * 处理留下的零散行，例如 12-18 在 12-17 就写过 3 条），不能拿它当这一批的完成时刻——
+     * 那会算出负延迟然后整段变成「不可算」。此时取<b>到达之后的第一笔写入</b>（账本事件或
+     * {@code max(updated_at)}），把「到达 → 这批处理完」如实算出来；只有到达之后确实没有任何
+     * 写入（数据是更早一轮处理的）才返回 null。</p>
      */
     private static LatencyView latency(
             CellView landing,
+            CellView ods,
             CellView dwd,
             CellView ads,
-            Long dwdFirstDoneMs,
-            Long adsFirstDoneMs) {
+            LayerWriteSummary dwdWrites,
+            LayerWriteSummary adsWrites) {
         Long arrivedMs = landing.firstTimeMs() == null ? landing.arrivedMs() : landing.firstTimeMs();
-        Long dwdDoneMs = dwdFirstDoneMs != null
-                ? dwdFirstDoneMs
-                : (dwd.firstTimeMs() != null ? dwd.firstTimeMs() : dwd.lastUpdatedMs());
-        Long adsDoneMs = adsFirstDoneMs == null ? ads.lastUpdatedMs() : adsFirstDoneMs;
-        Long arriveToDwdMs = durationSinceArrival(arrivedMs, dwdDoneMs);
+        Long odsDoneMs = odsLatencyDoneMs(ods, arrivedMs);
+        Long dwdStartMs = odsDoneMs != null ? odsDoneMs : arrivedMs;
+        Long dwdDoneMs = latencyDoneMs(dwdWrites, dwd, dwdStartMs);
+        Long adsStartMs = dwdDoneMs != null ? dwdDoneMs : dwdStartMs;
+        Long adsDoneMs = latencyDoneMs(adsWrites, ads, adsStartMs);
+        Long arriveToOdsMs = durationBetween(arrivedMs, odsDoneMs);
+        Long arriveToDwdMs = durationBetween(arrivedMs, dwdDoneMs);
         Long adsOrDwdDoneMs = adsDoneMs == null ? dwdDoneMs : adsDoneMs;
-        Long arriveToAdsMs = durationSinceArrival(arrivedMs, adsOrDwdDoneMs);
-        return new LatencyView(arriveToDwdMs, arriveToAdsMs);
+        Long arriveToAdsMs = durationBetween(arrivedMs, adsOrDwdDoneMs);
+        Long odsToDwdMs = durationBetween(odsDoneMs, dwdDoneMs);
+        Long dwdToAdsMs = durationBetween(dwdDoneMs, adsDoneMs);
+        return new LatencyView(arriveToOdsMs, arriveToDwdMs, arriveToAdsMs, odsToDwdMs, dwdToAdsMs);
     }
 
-    private static Long durationSinceArrival(
-            Long arrivedMs,
+    /**
+     * ODS 的完成时刻：本日投递批次的首批入湖时刻；首批早于到达（前一天写下的早到行）时取到达之后的
+     * 最近入湖时刻（重投），仍早于到达就退回首批（由 {@link #durationSinceArrival} 判为不可算）。
+     *
+     * <p>入湖账只有首批/末批两个时刻，没有逐笔事件，所以只能在这两者里选；这与 DWD 用账本事件
+     * 选「到达后第一笔」是同一原则：延迟的终点必须是这一批数据到达之后发生的事。</p>
+     */
+    private static Long odsLatencyDoneMs(
+            CellView ods,
+            Long arrivedMs) {
+        Long firstIngestMs = ods.firstTimeMs() != null ? ods.firstTimeMs() : ods.lastIngestMs();
+        if (firstIngestMs != null && (arrivedMs == null || firstIngestMs >= arrivedMs)) {
+            return firstIngestMs;
+        }
+        Long lastIngestMs = ods.lastTimeMs() != null ? ods.lastTimeMs() : ods.lastIngestMs();
+        if (lastIngestMs != null && (arrivedMs == null || lastIngestMs >= arrivedMs)) {
+            return lastIngestMs;
+        }
+        return firstIngestMs != null ? firstIngestMs : lastIngestMs;
+    }
+
+    /**
+     * 某层的「完成时刻」：首次完成记账 → 到达之后的最早写入 → 最早留存写入（可能早于到达）。
+     *
+     * <p>中间那一步是给「业务日当天早到的零散行在前一天就被写过」准备的：首 = 最早留存写入，
+     * 但它不是这一批数据的完成时刻，拿它算延迟只会得到负数。</p>
+     */
+    private static Long latencyDoneMs(
+            LayerWriteSummary writes,
+            CellView cell,
+            Long arrivedMs) {
+        if (writes.firstDoneMs() != null) {
+            return writes.firstDoneMs();
+        }
+        Long firstTimeMs = cell.firstTimeMs();
+        if (firstTimeMs != null && (arrivedMs == null || firstTimeMs >= arrivedMs)) {
+            return firstTimeMs;
+        }
+        if (arrivedMs != null) {
+            for (LayerWriteEvent event : writes.events()) {
+                if (event.writtenMs() >= arrivedMs) {
+                    return event.writtenMs();
+                }
+            }
+        }
+        Long lastTimeMs = cell.lastTimeMs() != null ? cell.lastTimeMs() : cell.lastUpdatedMs();
+        if (lastTimeMs != null && (arrivedMs == null || lastTimeMs >= arrivedMs)) {
+            return lastTimeMs;
+        }
+        return firstTimeMs != null ? firstTimeMs : cell.lastUpdatedMs();
+    }
+
+    private static Long durationBetween(
+            Long startMs,
             Long doneMs) {
-        if (arrivedMs == null || doneMs == null) {
+        if (startMs == null || doneMs == null) {
             return null;
         }
         // 结束早于开始 = 这两个时刻不是同一批数据的故事（典型：上游重投，文件 mtime 比处理时刻还新）。
         // 负数会被读成"负的延迟"，比留空更误导；这类情况在 run 明细里能看出是重投。
-        if (doneMs < arrivedMs) {
+        if (doneMs < startMs) {
             return null;
         }
-        return doneMs - arrivedMs;
+        return doneMs - startMs;
     }
 
     private static RunSignalView runSignal(List<List<String>> rows) {

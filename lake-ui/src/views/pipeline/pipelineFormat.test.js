@@ -13,6 +13,7 @@ import {
   fmtSignedMoney,
   monthBounds,
   overallStatus,
+  residualReasons,
   statusClass,
   statusGlyph,
   statusLabel,
@@ -40,6 +41,30 @@ describe('pipelineFormat 展示与状态口径', () => {
         { layer: 'DWD', status: 'MISSING' }
       ]
     })).toBe('DWD 断链')
+    expect(statusLabel({
+      cells: [
+        { layer: 'LANDING', status: 'OK' },
+        { layer: 'ODS', status: 'OK' },
+        { layer: 'DWD', status: 'PARTIAL' },
+        { layer: 'ADS', status: 'PARTIAL' }
+      ]
+    })).toBe('DWD/ADS 有残差')
+    expect(statusLabel({
+      cells: [
+        { layer: 'LANDING', status: 'OK' },
+        { layer: 'ODS', status: 'OK' },
+        { layer: 'DWD', status: 'MISSING' },
+        { layer: 'ADS', status: 'PARTIAL' }
+      ]
+    })).toBe('DWD 断链')
+    expect(statusLabel({
+      cells: [
+        { layer: 'LANDING', status: 'OK' },
+        { layer: 'ODS', status: 'OK' },
+        { layer: 'DWD', status: 'OK' },
+        { layer: 'ADS', status: 'OK' }
+      ]
+    })).toBe('完成')
   })
 
   it('状态映射与样式类保持一致', () => {
@@ -76,6 +101,50 @@ describe('pipelineFormat 展示与状态口径', () => {
     expect(monthBounds('2026-02-10')).toEqual({ from: '2026-02-01', to: '2026-02-28' })
     expect(utcDayStart(Date.parse('2026-12-10T23:30:00Z'))).toBe(Date.parse('2026-12-10T00:00:00Z'))
     expect(fmtLag(2 * 86400000 + 3 * 3600000)).toBe('2d 3h')
+  })
+
+  it('residualReasons 解释已入湖未处理与下游封顶', () => {
+    const day = {
+      cells: [
+        { layer: 'LANDING', status: 'OK' },
+        { layer: 'ODS', status: 'OK', lastTimeMs: 2000 },
+        { layer: 'DWD', status: 'PARTIAL', rows: 3, lastTimeMs: 1000 },
+        { layer: 'ADS', status: 'PARTIAL', rows: 3 }
+      ],
+      reconcile: { lateMissing: 1776, staleMissing: 0, goldOrderCntDelta: 0, goldGmvDelta: 0 }
+    }
+    const reasons = residualReasons(day)
+    const dwd = reasons.find((reason) => reason.layer === 'DWD')
+    const ads = reasons.find((reason) => reason.layer === 'ADS')
+    expect(dwd?.text).toContain('1,776')
+    expect(dwd?.text).toContain('已入湖未 transform')
+    expect(ads?.text).toContain('上游 DWD/ODS 有缺口')
+  })
+
+  it('residualReasons 区分 staleMissing 与恒等式残差，正常日不产生原因', () => {
+    const stale = residualReasons({
+      cells: [
+        { layer: 'DWD', status: 'PARTIAL', rows: 10, lastTimeMs: 2000 },
+        { layer: 'ADS', status: 'PARTIAL', rows: 3 }
+      ],
+      reconcile: { lateMissing: 0, staleMissing: 5, goldOrderCntDelta: -2, goldGmvDelta: 0.12 }
+    })
+    expect(stale.some((reason) => reason.layer === 'DWD' && reason.text.includes('staleMissing'))).toBe(true)
+    const adsText = stale.filter((reason) => reason.layer === 'ADS').map((reason) => reason.text).join(' ')
+    expect(adsText).toContain('恒等式 1')
+    expect(adsText).toContain('恒等式 2')
+
+    expect(
+      residualReasons({
+        cells: [
+          { layer: 'LANDING', status: 'OK' },
+          { layer: 'ODS', status: 'OK', lastTimeMs: 3000 },
+          { layer: 'DWD', status: 'OK', rows: 10, lastTimeMs: 1000 },
+          { layer: 'ADS', status: 'OK', rows: 3 }
+        ],
+        reconcile: { lateMissing: 0, staleMissing: 0, goldOrderCntDelta: 0, goldGmvDelta: 0 }
+      })
+    ).toEqual([])
   })
 
   it('extractCommand 取最后一条 bin/ 命令行', () => {

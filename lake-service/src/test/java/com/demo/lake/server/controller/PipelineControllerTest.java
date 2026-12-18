@@ -100,7 +100,7 @@ class PipelineControllerTest {
                 LocalDate.of(2026, 12, 1),
                 "orders",
                 List.of(),
-                new PipelineCalendarView.LatencyView(null, null),
+                new PipelineCalendarView.LatencyView(null, null, null, null, null),
                 List.of(),
                 List.of(),
                 List.of(),

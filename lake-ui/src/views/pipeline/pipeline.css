@@ -68,6 +68,42 @@
   display: inline-block;
 }
 
+.residual-help {
+  border: 1px solid var(--border-soft);
+  border-radius: 8px;
+  background: var(--panel-2);
+  padding: 8px 12px;
+  font-size: 12px;
+}
+
+.residual-help summary {
+  cursor: pointer;
+  color: var(--muted);
+  user-select: none;
+}
+
+.residual-help summary:hover {
+  color: var(--text);
+}
+
+.residual-help-body {
+  margin-top: 8px;
+  display: grid;
+  gap: 6px;
+  line-height: 1.65;
+}
+
+.residual-help-body p,
+.residual-help-body ol {
+  margin: 0;
+}
+
+.residual-help-body ol {
+  padding-left: 18px;
+  display: grid;
+  gap: 3px;
+}
+
 .kpi-grid {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));

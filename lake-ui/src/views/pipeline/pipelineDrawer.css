@@ -25,6 +25,14 @@
   font-weight: 600;
 }
 
+.residual-box {
+  margin-top: 10px;
+}
+
+.residual-box .warn-line {
+  line-height: 1.6;
+}
+
 .recon-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));

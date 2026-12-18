@@ -24,6 +24,7 @@ import {
   fmtSigned,
   fmtSignedMoney,
   overallStatus,
+  residualReasons,
   runHref,
   statusLabel,
   statusText,
@@ -53,6 +54,8 @@ const detailLanding = computed(
   () => detailCells.value.find((cell) => cell.layer === 'LANDING') || {}
 )
 const detailWarnings = computed(() => detail.value?.warnings || [])
+/** 当日「为什么有残差」：只列状态为 PARTIAL 的层，文案与后端判定逐条对齐 */
+const residuals = computed(() => residualReasons(detail.value))
 const drawerOverdue = computed(
   () => Boolean(detail.value?.overdue) && !detailLanding.value.stale
 )
@@ -80,35 +83,59 @@ const drawerStatus = computed(() => {
 })
 
 const LATENCY_BASIS_META = {
-  FIRST_DONE: { tag: '真实延迟', type: 'success', hint: '首次到达 → 首次写入完成' },
+  FIRST_DONE: { tag: '真实延迟', type: 'success', hint: '上游就绪 → 首次写入完成' },
   EARLIEST_WRITE: { tag: '推断', type: 'warning', hint: '无首次完成记录，按最早留存写入估算' },
   LAST_WRITE: { tag: '含重算', type: 'warning', hint: '无首次完成记录，按最近写入估算，含后来重算时间' }
 }
 
-/** 端到端延迟展示：每层带上口径标签，并解释为什么算不出来（而不是只给一个横线或裸秒数） */
+/**
+ * 各层耗时：按数据链路拆成三段（到达 → ODS 入湖 → DWD 写入 → ADS 写入），
+ * 三段首尾相接、相加即端到端延迟；主表「耗时」列仍用累计口径（到达 → ADS/DWD）。
+ */
 const latencyItems = computed(() => {
   const current = detail.value
   if (!current) return []
   const cells = current.cells || []
   const cellOf = (layer) => cells.find((cell) => cell.layer === layer) || null
   const landingCell = cellOf('LANDING')
+  const odsCell = cellOf('ODS')
   const landedMs = landingCell?.firstTimeMs ?? landingCell?.arrivedMs ?? null
+  const odsIngestMs = odsCell?.firstTimeMs ?? odsCell?.lastIngestMs ?? null
   const items = [
-    { layer: 'DWD', label: '到达 → DWD 写入', value: current.latency?.arriveToDwdMs ?? null },
-    { layer: 'ADS', label: '到达 → ADS 写入', value: current.latency?.arriveToAdsMs ?? null }
+    { layer: 'ODS', label: '到达 → ODS 入湖', value: current.latency?.arriveToOdsMs ?? null },
+    { layer: 'DWD', label: 'ODS 入湖 → DWD 写入', value: current.latency?.odsToDwdMs ?? null },
+    { layer: 'ADS', label: 'DWD 写入 → ADS 写入', value: current.latency?.dwdToAdsMs ?? null }
   ]
   return items.map((item) => {
     const cell = cellOf(item.layer)
-    const meta = LATENCY_BASIS_META[cell?.lastWriteBasis] || {
-      tag: '不可算',
-      type: 'info',
-      hint: '缺少到达或写入时间'
+    let meta = item.layer === 'ODS'
+      ? { tag: '真实延迟', type: 'success', hint: '首次到达 → 首批入湖完成' }
+      : LATENCY_BASIS_META[cell?.lastWriteBasis] || {
+        tag: '不可算',
+        type: 'info',
+        hint: '缺少到达或写入时间'
+      }
+    // 最早留存写入早于 ODS 入湖（前一天写下的早到零散行）：延迟实际取的是入湖之后的第一笔写入，
+    // 不能沿用「按最早留存写入估算」的提示，否则标签和数字口径对不上
+    if (
+      cell?.lastWriteBasis === 'EARLIEST_WRITE' &&
+      odsIngestMs !== null &&
+      cell?.firstTimeMs !== null &&
+      cell?.firstTimeMs !== undefined &&
+      Number(cell.firstTimeMs) < Number(odsIngestMs)
+    ) {
+      meta = {
+        tag: '推断',
+        type: 'warning',
+        hint: '无首次完成记录；最早留存写入早于 ODS 入湖，按入湖后的首次写入估算'
+      }
     }
     if (item.value === null || item.value === undefined) {
-      const doneMs = cell?.lastUpdatedMs ?? null
-      const hint = landedMs !== null && doneMs !== null && doneMs < landedMs
-        ? '写入早于首次到达（更早一轮处理），不显示负延迟'
-        : '缺少首次到达或该层写入时间，暂时算不出'
+      const doneMs = cell?.lastUpdatedMs ?? cell?.lastIngestMs ?? null
+      const startMs = item.layer === 'DWD' ? odsIngestMs : landedMs
+      const hint = startMs !== null && doneMs !== null && doneMs < startMs
+        ? '写入早于上游完成（更早一轮处理），不显示负延迟'
+        : '缺少上游或该层写入时间，暂时算不出'
       return { ...item, tag: '不可算', tagType: 'info', hint }
     }
     return { ...item, tag: meta.tag, tagType: meta.type, hint: meta.hint }
@@ -380,6 +407,19 @@ async function copyCommand(text) {
       基准仍是第一次到达，不会因为最近一次重投把等待时间抹掉。
     </div>
 
+    <el-alert
+      v-if="residuals.length"
+      class="residual-box"
+      type="warning"
+      :closable="false"
+      show-icon
+      title="为什么这一天被标为「有残差」"
+    >
+      <div v-for="(reason, index) in residuals" :key="index" class="warn-line">
+        <span class="mono">{{ reason.layer }}</span> · {{ reason.text }}
+      </div>
+    </el-alert>
+
     <div class="section-title">跨层对账</div>
     <div v-if="reconciliationItems().length" class="recon-grid">
       <div v-for="item in reconciliationItems()" :key="item.key" class="recon-item" :title="item.hint">
@@ -393,10 +433,15 @@ async function copyCommand(text) {
         : '该日窗口内没有事件归属，没有对账数据——不是「对账干净」' }}
     </div>
     <div class="faint note recon-note">
-      灰=正常现象（迟到、搬日、重复事件）；红=要动手：`staleMissing` 与恒等式 1/2 残差。对账窗口右边界多取一天（覆盖到 to+1 那天：右端是排他上界 `to+2`）。
+      <b>残差是什么：</b>「有残差」= 这一天已经处理过、各层也有数据，但层与层没对齐，或有本日新到的数据还没处理完
+      （不是所有差额都算残差）。<b>怎么出现：</b>① 本日投递批次已入湖但 transform 未跑（已入湖未处理）；
+      ② 订单最新事件在上次处理前就到了、silver 却缺这一天（`staleMissing`）；③ gold 订单数 / GMV 与 silver
+      非取消行对不平（恒等式 1/2 残差）；④ 上游断链或有残差时下游被封顶。灰=正常现象（重复事件、跨日搬出、
+      silver 落后、宽限期内的迟到未处理），不参与配色；红=要动手。对账窗口右边界多取一天（覆盖到 to+1 那天：
+      右端是排他上界 `to+2`）。
     </div>
 
-    <div class="section-title">端到端延迟</div>
+    <div class="section-title">各层耗时</div>
     <div class="latency-grid">
       <div v-for="item in latencyItems" :key="item.layer" class="latency-card">
         <div class="latency-head">
@@ -408,7 +453,8 @@ async function copyCommand(text) {
       </div>
     </div>
     <div class="faint note latency-note">
-      端到端延迟 = 首次到达 → 首次写入完成，看的是数据落地后多久能被下游查到，不是作业运行耗时（作业耗时看下方「当日运行」）。
+      各层耗时按链路拆成三段：到达 → ODS 入湖 → DWD 写入 → ADS 写入，三段相加即端到端延迟（主表「耗时」列仍显示累计值）。
+      看的是数据落地后多久能被下游查到，不是作业运行耗时（作业耗时看下方「当日运行」）。
       只有标「真实延迟」才是按首次完成记录算的；「推断 / 含重算」是缺少首次完成记录时的估算，可能包含后续重算时间。
     </div>
 

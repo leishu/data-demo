@@ -190,6 +190,13 @@ ODS 同时给 `ingestRows`（按 `source_dt`）和 `bizRows`（按 `event_time`�
 即使 bronze 里有别的投递日迟到进来的业务日事件（`bizRows>0`），该格也必须是 `MISSING`——
 「今天的数据已到达未处理」不能因为两条历史迟到事件显示成正常/完成。
 
+**DWD 的判断先看本日投递批次有没有被 transform 处理。** 本日投递批次（`source_dt=D`）最近一次入湖时刻
+晚于本日 silver 最近一次写入（`max(updated_at)` 或 `ops.layer_writes` 最近写入），且对账里还有本日最新
+事件未进 silver（`lateMissing > 0`）时，说明这一批已经进 bronze 但 transform 还没跑。此时哪怕 silver/gold
+里还有上一轮写进来的零散行（迟到/早到事件），也不能标 `OK`：有行封顶 `PARTIAL`，0 行按上游有量判
+`MISSING`。只比较本日投递批次、不看所有迟到事件，并且要求 `lateMissing > 0`——历史日重投一批重复/已处理
+事件时入湖也会晚于上次写入，但 silver 已含全部应有订单（`lateMissing=0`），不能把已处理完的日子长期标黄。
+
 `lateMissing` / `staleRows` / `dupEvents` **不**把格子打成 `PARTIAL`：前者是正常迟到，后两者随下一次
 transform 自动消失。一条迟到记录就让整行变黄，等于让页面每天都是黄的（夹具本身就有 10% 迟到）。
 
@@ -719,7 +726,8 @@ V9b 回填了历史 `source_dt`、手工补过数——任何一条发生在汇�
         {"layer": "ADS", "status": "OK", "rows": 42, "orderCnt": 1162, "gmv": 128000.00,
          "lastUpdatedMs": 1796992860000}
       ],
-      "latency": {"arriveToDwdMs": 15240000, "arriveToAdsMs": 16140000},
+      "latency": {"arriveToOdsMs": 2880000, "arriveToDwdMs": 15240000, "arriveToAdsMs": 16140000,
+                  "odsToDwdMs": 12360000, "dwdToAdsMs": 900000},
       "run": {"count": 2, "failed": false, "lastStatus": "SUCCEEDED", "lastFinishedMs": 1796991960000},
       "dq": {"status": "PASS", "checks": 5, "failed": 0},
       "reconcile": {"expected": 1170, "dupEvents": 10, "movedOut": 0, "cancelled": 8,
@@ -731,8 +739,10 @@ V9b 回填了历史 `source_dt`、手工补过数——任何一条发生在汇�
 ```
 
 示例里每个时间戳都指同一件事，别当成随手填的占位：`12-10` 的数据在 `12-11 08:12` 到达
-（`arrivedMs`），`09:00` 入湖（`lastIngestMs`），`12:26` 跑完 transform（`lastUpdatedMs` /
-`lastFinishedMs`，即 4h14m → `arriveToDwdMs=15240000`），`12:41` 重算完 gold（4h29m），
+（`arrivedMs`），`09:00` 入湖（`lastIngestMs`，到达→入湖 48m → `arriveToOdsMs=2880000`），
+`12:26` 跑完 transform（`lastUpdatedMs` / `lastFinishedMs`，即 4h14m → `arriveToDwdMs=15240000`，
+分段入湖→DWD 3h26m → `odsToDwdMs=12360000`），`12:41` 重算完 gold（4h29m → `arriveToAdsMs=16140000`，
+分段 DWD→ADS 15m → `dwdToAdsMs=900000`），
 `13:00` 扫描库存，`13:10` 页面生成。上一版这四个数字互相对不上（4 小时的状态条配 24 分钟的延迟），
 改稿时按这条链重算了一遍。
 
@@ -780,6 +790,14 @@ V9b 回填了历史 `source_dt`、手工补过数——任何一条发生在汇�
   起点是**首次到达** `landing.firstTimeMs`（没有时退回 `arrivedMs`），与页面「到达时间」列同一口径；
   同一天重投过时 `arrivedMs` 已变成最近一次到达的时刻，拿它当起点会把「12-14 到、12-15 才处理」
   算成「到达后 29m」。最近一次到达只用于到达时间列副行与今日到达归集。
+  `arriveToOdsMs` 是「首次到达 → 本日投递批次首批入湖」，终点取入湖账的 `first_ingest_ms`
+  （早于到达时取到达后的 `last_ingest_ms`，仍早于到达才给 `null`）；入湖账是实际写入时刻，标「真实延迟」。
+  分段口径 `odsToDwdMs` = ODS 首批入湖 → DWD 完成、`dwdToAdsMs` = DWD 完成 → ADS 完成，三段相加即端到端；
+  抽屉按这三段展示（避免三段都从到达起算时看不出中间层各自花了多久），主表「耗时」列仍用累计的 `arriveToAdsMs`。
+  终点优先取首次完成记账（`first_done`）；没有首次完成时，如果最早留存写入**早于**首次到达
+  （典型：业务日当天早到的零散行在前一天就被 transform 写过，如 12-18 在 12-17 02:03 留下 3 行），
+  不能拿它当这一批的完成时刻（会算出负延迟、整段变成「不可算」），而是取**到达之后的第一笔写入**
+  （账本事件或 `max(updated_at)`）；只有到达之后确实没有任何写入时才给 `null`。
   这条口径成立的前提是**日常 `silver→gold` 与 bronze→silver 用同一个 `days` 窗口**（§7.2）：
   只要 gold 比 silver 宽一天，每天都会把全部分区重写一遍，`max(updated_at)` 全等于本次运行时刻，
   「延迟」就退化成「重算距今多久」。
@@ -1061,7 +1079,7 @@ FROM %s WHERE logical_date BETWEEN ? AND ? ORDER BY checked_ms;
 | 到达时间 | `LANDING.firstTimeMs`（首次到达，`first_arrived_ms`）+ `arrivalBasis` | 多个到达批次时主值给首次到达，副行写「共 N 批 · 近 lastTimeMs」；`_SUCCESS` 的 mtime；`FILE_MTIME` 时标"参考"（§5.3） |
 | 到达量 | `LANDING.bytes` / `files` | **不是行数**。行数只有入湖后才有，那是 `ingestRows`，重投会翻倍 |
 | ~~分区数~~ → **文件/批次** | `files` + `landing.rounds`（到达批次）+ `ods.batches`（入湖批次） | 单源单分区下"分区数"恒为 1，没有信息量；批次数才有。**两个批次必须分开写**：到达批次是落地库存按 `arrived_ms` 去重的批数（同一批被扫多次算 1 批，>1 = 重投过），入湖批次是 bronze 里该 `source_dt` 的 ingest run 数。两者不等是常态：到了还没处理（到达 1 · 入湖 0）、重投了但只 ingest 过第一批（到达 2 · 入湖 1）；只写一个「批次」会让人把入湖账误读成到达次数。`files` 与 `rounds` 来自库存扫描，`batches` 来自入湖账，对账查询失败不影响它们（§4.2）。`0 / 1` 是合法组合——落地目录没到过（0 文件），但 bronze 里有这一天历史回填的那一批 |
-| 状态 | `cells` 归约 | 取"最靠后的非 OK 层"，并显示该层名（如 `ADS 有残差`） |
+| 状态 | `cells` 归约 | 列出处于**最差状态**的全部层（如 `DWD/ADS 有残差`）；同状态只报最后一层会藏掉上游根因（DWD 有残差时 ADS 只是被封顶） |
 | **完成时间** | `ops.layer_writes` 里该日该层最早一条 `first_done=true` 写入事件（§4.7）；没有这类事件退回 `gold.max(updated_at)` / `silver.max(updated_at)` | 两种来源必须由 `completion.basis` 区分：前者的列头写「完成时间」，后者灰字标注「最近写入」 |
 | 耗时 | `完成时间 − 到达时间` | 有记账时是真实端到端延迟；退回最近写入时含后来重算的时间，**不是这一次作业的耗时**（作业耗时在抽屉里按 run 给） |
 | 操作 | — | 查看详情 / 复制回填命令 / 跳日志；**不在此处触发作业** |

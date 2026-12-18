@@ -151,7 +151,13 @@ function detailPayload(date = '2026-12-11', marker = '2026-12-11') {
       goldOrderCntDelta: 0,
       goldGmvDelta: 0.12
     },
-    latency: { arriveToDwdMs: 3600000, arriveToAdsMs: 5400000 },
+    latency: {
+      arriveToOdsMs: 1800000,
+      arriveToDwdMs: 3600000,
+      arriveToAdsMs: 5400000,
+      odsToDwdMs: 1800000,
+      dwdToAdsMs: 1800000
+    },
     runs: [
       {
         runId: 'run-123',
@@ -248,9 +254,15 @@ describe('PipelineView 单日抽屉关键交互', () => {
     expect(document.body.textContent).toContain('本次单日查询有降级')
     expect(document.body.textContent).toContain('有失败运行')
     expect(document.body.textContent).toContain('该处理却没处理')
+    expect(document.body.textContent).toContain('为什么这一天被标为「有残差」')
+    expect(document.body.textContent).toContain('staleMissing')
+    expect(document.body.textContent).toContain('什么是「残差」？怎么出现的')
     expect(document.body.textContent).toContain('run-123')
     expect(document.body.textContent).toContain('bronze_duplicate_rate')
     expect(document.body.textContent).toContain('共 1 批到达')
+    expect(document.body.textContent).toContain('到达 → ODS 入湖')
+    expect(document.body.textContent).toContain('ODS 入湖 → DWD 写入')
+    expect(document.body.textContent).toContain('DWD 写入 → ADS 写入')
     expect(document.body.textContent).toContain('复制命令')
   })
 

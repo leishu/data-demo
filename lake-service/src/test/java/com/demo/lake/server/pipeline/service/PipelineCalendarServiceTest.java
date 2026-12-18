@@ -387,6 +387,100 @@ class PipelineCalendarServiceTest {
     }
 
     @Test
+    void ingestedBatchNotYetTransformedIsPartialEvenWhenStraySilverRowsExist() {
+        // 12-18 现场：今天这批已入湖（ODS 有行），但 transform 还没跑，DWD/ADS 还是昨天写下的
+        // 3 条零散行；对账里 1776 条因为入湖晚于上次处理被归到 lateMissing（正常迟到，灰）。
+        // 不能因为 silver/gold 有这 3 行就把 DWD/ADS 标成正常——「今天已入湖未处理」必须可见。
+        long arrived = arrivedMs(DATE);
+        long ingestMs = arrived + 60_000;
+        long lastTransformMs = arrived - 30 * 60_000;
+        FakeQueries queryFake = emptyQueries();
+        queryFake.respond(0, result(List.of(Arrays.asList(DAY, "true", null, "23", "96664",
+                String.valueOf(arrived), "SUCCESS_MARKER", String.valueOf(NOW.toEpochMilli()), "scan",
+                String.valueOf(arrived), "1"))));
+        queryFake.respond(2, result(List.of(Arrays.asList(DAY, "2056", "1",
+                String.valueOf(ingestMs), String.valueOf(ingestMs), "run-ingest"))));
+        queryFake.respond(3, result(List.of(Arrays.asList(
+                DAY, "1832", "1780", "1779", "3", "1776", "0", DAY))));
+        queryFake.respond(4, result(List.of(Arrays.asList(DAY, "3", "0", "1813.08",
+                String.valueOf(lastTransformMs), String.valueOf(lastTransformMs), "1"))));
+        queryFake.respond(5, result(List.of(Arrays.asList(DAY, "3", "3", "1813.08",
+                String.valueOf(lastTransformMs + 4000)))));
+        PipelineCalendarService service = service(queryFake, new LakeProperties(), NOW, 0, 0);
+
+        DayView day = service.calendar(DATE, DATE, "orders", null).days().getFirst();
+
+        assertEquals(PipelineStatus.OK, day.cells().get(1).status(), "已入湖，ODS 正常");
+        assertEquals(PipelineStatus.PARTIAL, day.cells().get(2).status(),
+                "入湖晚于上次 transform 写入：DWD 有残留行也只能是部分，不能标正常");
+        assertEquals(PipelineStatus.PARTIAL, day.cells().get(3).status(), "DWD 未处理完时 ADS 不能显示正常");
+        assertEquals(PipelineStatus.PARTIAL,
+                PipelineStatus.overall(day.cells().stream().map(CellView::status).toList()));
+
+        FakeQueries drawerQueries = emptyQueries();
+        drawerQueries.respond(0, queryFake.responded(0));
+        drawerQueries.respond(2, queryFake.responded(2));
+        drawerQueries.respond(3, queryFake.responded(3));
+        drawerQueries.respond(4, queryFake.responded(4));
+        drawerQueries.respond(5, queryFake.responded(5));
+        PipelineDayView detail = service(drawerQueries, new LakeProperties(), NOW, 0, 0).day(DATE, "orders");
+        assertTrue(detail.nextAction().contains("--job transform --backfill"), detail.nextAction());
+        assertTrue(detail.nextAction().contains("--backfill-key transform-" + DAY), detail.nextAction());
+    }
+
+    @Test
+    void lateEventsFromNextBatchDoNotTurnAlreadyProcessedDayPartial() {
+        // 次日投递的批次里 10% 迟到事件（event_time 落在本日）晚于本日 transform 入湖，
+        // 会进 lateMissing；但本日自己的投递批次早已处理完，不能因此把本日长期标黄。
+        long arrived = arrivedMs(DATE);
+        long ingestMs = arrived + 30 * 60_000;
+        long processedMs = arrived + 4 * 60 * 60_000;
+        FakeQueries queryFake = completeDayQueries();
+        queryFake.respond(3, result(List.of(Arrays.asList(
+                DAY, "2054", "2040", "2007", "2032", "223", "0", DAY))));
+        queryFake.respond(4, result(List.of(Arrays.asList(DAY, "2032", "68", "100000.00",
+                String.valueOf(processedMs), String.valueOf(processedMs), "1"))));
+        queryFake.respond(5, result(List.of(Arrays.asList(DAY, "100", "1964", "100000.00",
+                String.valueOf(processedMs + 15 * 60_000)))));
+        DayView day = service(queryFake, new LakeProperties(), NOW, 0, 0)
+                .calendar(DATE, DATE, "orders", null).days().getFirst();
+
+        assertTrue(ingestMs < processedMs, "本日批次入湖早于本日 transform 写入");
+        assertEquals(223L, day.reconcile().lateMissing());
+        assertEquals(PipelineStatus.OK, day.cells().get(2).status());
+        assertEquals(PipelineStatus.OK, day.cells().get(3).status());
+    }
+
+    @Test
+    void lateReingestOfAlreadyProcessedHistoricalDayStaysOk() {
+        // 12-10 现场：历史日 12-17 又入湖了一批（晚于 silver 最近写入 12-14），
+        // 但 silver 已含全部应有订单（lateMissing=0、staleMissing=0、恒等式平）。
+        // 这是重投/迟到事件，不是「已入湖未处理」，不能把历史日标成残差。
+        long arrived = arrivedMs(DATE);
+        long ingestMs = arrived + 5 * 24 * 60 * 60_000L;
+        long processedMs = arrived + 2 * 24 * 60 * 60_000L;
+        FakeQueries queryFake = completeDayQueries();
+        queryFake.respond(2, result(List.of(Arrays.asList(DAY, "12300", "6",
+                String.valueOf(ingestMs), String.valueOf(ingestMs), "run-reingest"))));
+        queryFake.respond(3, result(List.of(Arrays.asList(
+                DAY, "11595", "1990", "1988", "1988", "0", "0", DAY))));
+        queryFake.respond(4, result(List.of(Arrays.asList(DAY, "1988", "84", "100000.00",
+                String.valueOf(processedMs), String.valueOf(processedMs), "1"))));
+        queryFake.respond(5, result(List.of(Arrays.asList(DAY, "100", "1904", "100000.00",
+                String.valueOf(processedMs + 60_000)))));
+        DayView day = service(queryFake, new LakeProperties(), NOW, 0, 0)
+                .calendar(DATE, DATE, "orders", null).days().getFirst();
+
+        assertTrue(ingestMs > processedMs, "历史日重投入湖晚于上次 transform 写入");
+        assertEquals(0L, day.reconcile().lateMissing());
+        assertEquals(PipelineStatus.OK, day.cells().get(2).status(),
+                "lateMissing=0 说明这一批不需要再处理，不能标残差");
+        assertEquals(PipelineStatus.OK, day.cells().get(3).status());
+        assertEquals(PipelineStatus.OK,
+                PipelineStatus.overall(day.cells().stream().map(CellView::status).toList()));
+    }
+
+    @Test
     void dwdPartialCapsAdsToPartial() {
         // DWD 有 staleMissing（残余缺口），ADS 恒等式对的是 silver 自身所以残差为 0，
         // 但 ADS 不能比 DWD 更健康：金表同样缺了这些单。
@@ -802,10 +896,14 @@ class PipelineCalendarServiceTest {
         // 同一天抽屉报 PARTIAL + 回填命令、矩阵却报 OK）
         assertEquals(LocalDateTime.of(DATE.plusDays(9), LocalTime.MIDNIGHT), queryFake.params.get(3)[1],
                 "抽屉的 E(D) 需要往后看穿（D+7 天窗口 + 1 天缓冲），不能只看 D+1");
-        // 抽屉也要给 latency（§6.2）：到达 → DWD/ADS 的数据派生耗时，起点是首次到达（比最近到达早 3 天）
+        // 抽屉也要给 latency（§6.2）：累计（首次到达 → 各层）+ 分段（ODS→DWD、DWD→ADS）
         long firstArrivalOffset = 3L * 24 * 60 * 60 * 1000;
+        assertEquals(firstArrivalOffset + 30 * 60 * 1000L, view.latency().arriveToOdsMs());
         assertEquals(firstArrivalOffset + 4 * 60 * 60 * 1000L, view.latency().arriveToDwdMs());
         assertEquals(firstArrivalOffset + 4 * 60 * 60 * 1000L + 15 * 60 * 1000L, view.latency().arriveToAdsMs());
+        assertEquals(3 * 60 * 60 * 1000L + 30 * 60 * 1000L, view.latency().odsToDwdMs(),
+                "分段：ODS 入湖（到达后 30m）→ DWD 写入（到达后 4h）");
+        assertEquals(15 * 60 * 1000L, view.latency().dwdToAdsMs());
         assertEquals(1, view.runs().size());
         PipelineDayView.PipelineRunView run = view.runs().getFirst();
         assertEquals("run-1", run.runId());
@@ -874,6 +972,45 @@ class PipelineCalendarServiceTest {
     }
 
     @Test
+    void latencyUsesWriteAfterArrivalWhenEarliestRowPredatesArrival() {
+        // 12-18 现场：本日投递批次 03:05 到达，但 silver 里有 3 条前一天 02:03 就写下的早到行
+        // （min(updated_at) 早于到达），15:45 transform 才把这一批处理完（账本只有 REWRITE，
+        // 因为这一层已有行、不算 first_done）。延迟必须算「到达 → 15:45 这次写入」，
+        // 不能因为最早留存写入早于到达就整段变成「不可算」。
+        FakeQueries queryFake = completeDayQueries();
+        long firstArrivalMs = arrivedMs(DATE) - 3L * 24 * 60 * 60 * 1000;
+        long earliestMs = firstArrivalMs - 24 * 60 * 60 * 1000L;
+        long ingestMs = firstArrivalMs + 4 * 60 * 60 * 1000L + 8 * 60 * 1000L + 22 * 1000L;
+        long doneMs = firstArrivalMs + 4 * 60 * 60 * 1000L + 39 * 60 * 1000L + 43 * 1000L;
+        long adsDoneMs = doneMs + 3 * 1000L;
+        queryFake.respond(2, result(List.of(Arrays.asList(DAY, "2056", "1",
+                String.valueOf(ingestMs), String.valueOf(ingestMs), "ingest-1"))));
+        queryFake.respond(4, result(List.of(Arrays.asList(DAY, "1170", "8", "128000.00",
+                String.valueOf(doneMs), String.valueOf(earliestMs), "2"))));
+        queryFake.respond(5, result(List.of(Arrays.asList(DAY, "42", "1162", "128000.00",
+                String.valueOf(adsDoneMs)))));
+        queryFake.respond(8, result(List.of(
+                Arrays.asList(DAY, "DWD", "false", String.valueOf(doneMs), "run-today"),
+                Arrays.asList(DAY, "ADS", "false", String.valueOf(adsDoneMs), "run-today"))));
+
+        DayView day = service(queryFake, new LakeProperties(), NOW, 0, 0)
+                .calendar(DATE, DATE, "orders", null).days().getFirst();
+
+        CellView dwd = day.cells().get(2);
+        assertEquals("EARLIEST_WRITE", dwd.lastWriteBasis());
+        assertEquals(earliestMs, dwd.firstTimeMs(), "首 = 最早留存写入，仍如实显示前一天的时刻");
+        assertEquals(doneMs, dwd.lastTimeMs());
+        assertEquals(4 * 60 * 60 * 1000L + 8 * 60 * 1000L + 22 * 1000L, day.latency().arriveToOdsMs(),
+                "ODS 也要给出到达 → 首批入湖的耗时");
+        assertEquals(31 * 60 * 1000L + 21 * 1000L, day.latency().odsToDwdMs(),
+                "分段：ODS 入湖 07:14:05 → DWD 写入 07:45:26");
+        assertEquals(4 * 60 * 60 * 1000L + 39 * 60 * 1000L + 43 * 1000L, day.latency().arriveToDwdMs(),
+                "到达 → 今天这批的写入，不能因为最早留存写入早于到达就算不可算");
+        assertEquals(4 * 60 * 60 * 1000L + 39 * 60 * 1000L + 46 * 1000L, day.latency().arriveToAdsMs());
+        assertEquals(3 * 1000L, day.latency().dwdToAdsMs(), "DWD 07:45:26 → ADS 07:45:29");
+    }
+
+    @Test
     void dwdWithoutProgressInfersEarliestRetainedWriteFromOldRows() {
         // silver 用 MERGE，只改有变化的行：12-14 首次写入后没被迟到数据碰过的旧行
         // 保留 10:38 的 updated_at，所以没记账时也能从 min(updated_at) 推断出最早写入，
@@ -893,9 +1030,10 @@ class PipelineCalendarServiceTest {
         assertEquals(earliestMs, dwd.firstTimeMs());
         assertEquals(lastWriteMs, dwd.lastTimeMs());
         assertEquals(2, dwd.rounds(), "silver 留存两种 updated_at → 写入次数 2");
-        // 延迟按最早留存写入算，不能再把等待时间算成一整天
+        // 延迟按最早留存写入算，不能再把等待时间算成一整天；分段从 ODS 入湖（到达后 30m）起算
         long firstArrivalMs = arrivedMs(DATE) - 3L * 24 * 60 * 60 * 1000;
         assertEquals(earliestMs - firstArrivalMs, day.latency().arriveToDwdMs());
+        assertEquals(earliestMs - (arrivedMs(DATE) + 30 * 60 * 1000L), day.latency().odsToDwdMs());
         // ADS 只有 overwrite 后的 max(updated_at)，仍是 LAST_WRITE
         assertEquals("LAST_WRITE", day.cells().get(3).lastWriteBasis());
     }
@@ -1279,8 +1417,8 @@ class PipelineCalendarServiceTest {
     void firstDoneProgressWinsOverLastWrite() {
         FakeQueries queryFake = completeDayQueries();
         long arrivedMs = arrivedMs(DATE);
-        long dwdFirstDone = arrivedMs + 20 * 60 * 1000L;
-        long adsFirstDone = arrivedMs + 30 * 60 * 1000L;
+        long dwdFirstDone = arrivedMs + 40 * 60 * 1000L;
+        long adsFirstDone = arrivedMs + 50 * 60 * 1000L;
         queryFake.respond(8, result(List.of(
                 Arrays.asList(DAY, "DWD", "true", String.valueOf(dwdFirstDone), "run-dwd-first"),
                 Arrays.asList(DAY, "ADS", "true", String.valueOf(adsFirstDone), "run-ads-first"))));
@@ -1292,11 +1430,14 @@ class PipelineCalendarServiceTest {
         assertEquals(PipelineCalendarView.CompletionView.FIRST_DONE, day.completion().basis());
         assertEquals(adsFirstDone, day.completion().doneMs());
         assertEquals(2, day.cells().get(3).rounds(),
-                "ADS 首次完成 30m 与最近写入 4h15m 不同 → 能看到的写入时刻 2 个");
+                "ADS 首次完成 50m 与最近写入 4h15m 不同 → 能看到的写入时刻 2 个");
         // 起点是首次到达（夹具里比最近到达早 3 天），不是最近一次重投的到达时刻
         long firstArrivalOffset = 3L * 24 * 60 * 60 * 1000;
-        assertEquals(firstArrivalOffset + 20 * 60 * 1000L, day.latency().arriveToDwdMs());
-        assertEquals(firstArrivalOffset + 30 * 60 * 1000L, day.latency().arriveToAdsMs());
+        assertEquals(firstArrivalOffset + 30 * 60 * 1000L, day.latency().arriveToOdsMs());
+        assertEquals(firstArrivalOffset + 40 * 60 * 1000L, day.latency().arriveToDwdMs());
+        assertEquals(firstArrivalOffset + 50 * 60 * 1000L, day.latency().arriveToAdsMs());
+        assertEquals(10 * 60 * 1000L, day.latency().odsToDwdMs());
+        assertEquals(10 * 60 * 1000L, day.latency().dwdToAdsMs());
     }
 
     /** 没有记账（启用记账之前的日子）时退回最近写入，并如实标 LAST_WRITE，不冒充「首次完成」。 */
@@ -1462,6 +1603,10 @@ class PipelineCalendarServiceTest {
                 responses.add(new QueryResult(List.of(), List.of(), 0, false, 0, null));
             }
             responses.set(queryIndex, queryResult);
+        }
+
+        QueryResult responded(int queryIndex) {
+            return responses.get(queryIndex);
         }
 
         @Override

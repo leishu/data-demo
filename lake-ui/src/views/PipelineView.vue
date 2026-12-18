@@ -35,6 +35,7 @@ import {
   layerName,
   monthBounds,
   overallStatus,
+  residualReasons,
   runClass,
   runGlyph,
   runHref,
@@ -440,6 +441,11 @@ function cellTooltip(row, cell) {
   }
   if (isOverdue(row) && cell.layer === 'LANDING') lines.push('应到未到：超过了到达期限仍不满足')
   if (cell.layer === 'ODS' && Number(cell.batches) > 1) lines.push('重投：同一投递日出现多个批次')
+  if (cell.status === 'PARTIAL') {
+    const reasons = residualReasons(row).filter((reason) => reason.layer === cell.layer)
+    if (reasons.length) lines.push('有残差的原因：')
+    for (const reason of reasons) lines.push(`· ${reason.text}`)
+  }
   if (row.future) lines.push(`未来：${businessDayStartNote.value}`)
   return lines.join('\n')
 }
@@ -451,6 +457,7 @@ function monthCellTooltip(cell) {
   if (cell.overdue) lines.push('应到未到：超过到达期限仍不满足')
   if (cell.runFailed) lines.push('该日有失败的运行记录（角标，不覆盖数据状态）')
   if (cell.dqStatus && cell.dqStatus !== 'NOT_CHECKED') lines.push(`质量检查：${cell.dqStatus}`)
+  if (cell.status === 'PARTIAL') lines.push('有残差：点开当日明细看具体原因与下一步命令')
   if (cell.future) lines.push(`未来日期：业务日还没开始（${businessDayStartNote.value}），没有数据属于正常`)
   lines.push('点击查看当日明细')
   return lines.join('\n')
@@ -995,6 +1002,27 @@ class="faint"
         </button>
       </div>
 
+      <details class="residual-help">
+        <summary>什么是「残差」？怎么出现的</summary>
+        <div class="residual-help-body">
+          <p>
+            <b>残差</b>（琥珀色「有残差」，接口状态 <span class="mono">PARTIAL</span>）= 这一天已经处理过、各层也有数据，
+            但层与层没对齐，或有本日新到的数据还没处理完。<b>不是所有差额都算残差</b>。
+          </p>
+          <p>常见来源（点开某一天，抽屉会给出当日具体原因和下一步命令）：</p>
+          <ol>
+            <li><b>已入湖未处理</b>：本日投递批次已进 bronze，但 silver 还缺这些订单（transform 还没跑）。</li>
+            <li><b>该处理却没处理（staleMissing）</b>：订单最新事件在上次 transform 之前就到了，silver 却缺这一天。</li>
+            <li><b>跨层不平（恒等式 1/2）</b>：gold 的订单数 / GMV 与 silver 非取消行对不上。</li>
+            <li><b>上游有缺口</b>：ODS/DWD 断链或有残差时，下游会被封顶为有残差。</li>
+          </ol>
+          <p class="faint">
+            重复事件、跨日搬出、silver 落后、宽限期内的迟到未处理是灰色正常现象，不会单独把一天标成残差；
+            迟到超过宽限期（默认 D+3）才升级为残差。鼠标悬停时间轴格子也会显示该层残差原因。
+          </p>
+        </div>
+      </details>
+
       <el-card>
         <template #header>
           <div class="card-head">
@@ -1210,7 +1238,12 @@ class="faint"
               <span class="panel-bar err"><i :style="{ width: `${percent(rangeKpi.missing)}%` }"></i></span>
               <span class="faint">{{ percent(rangeKpi.missing) }}%</span>
             </div>
-            <div class="panel-row" :class="{ active: statusFilter === 'partial' }" @click="setFilter('partial')">
+            <div
+              class="panel-row"
+              :class="{ active: statusFilter === 'partial' }"
+              title="残差 = 已处理过但层间没对齐，或有本日新到数据没处理完；点开某一天看具体原因"
+              @click="setFilter('partial')"
+            >
               <span>· 残差</span>
               <b>{{ rangeKpi.partial ?? 0 }}</b>
               <span class="panel-bar warn"><i :style="{ width: `${percent(rangeKpi.partial)}%` }"></i></span>
@@ -1369,7 +1402,7 @@ class="faint"
             </template>
           </el-table-column>
 
-          <el-table-column label="状态" width="106">
+          <el-table-column label="状态" width="136">
             <template #default="{ row }">
               <el-tag
                 size="small"
