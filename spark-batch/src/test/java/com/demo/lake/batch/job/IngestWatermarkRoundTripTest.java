@@ -83,6 +83,25 @@ class IngestWatermarkRoundTripTest {
         assertTrue(spark.table(bronze.fqn()).count() > afterFirst, "显式 --days 应覆盖水位线重新读取");
     }
 
+    @Test
+    void emptyWindowStillRunsPrepareBronzeCleanup() throws Exception {
+        new IngestJob().run(spark, platformConfig, Args.parse(new String[]{"--job", LakeJobs.INGEST}));
+        // 水位线已追平今天：窗口为空，但仍要执行老表清理（删除无法归属批次的 run_id IS NULL 旧行）
+        spark.sql("INSERT INTO " + bronze.fqn()
+                + " (order_id, user_id, merchant_id, category, amount, currency, status, event_time,"
+                + " ingest_time, source_file, source_dt, run_id)"
+                + " VALUES ('OLD-NULL-RUN', 'U1', 'M1', '3C', CAST(1.00 AS DECIMAL(12,2)), 'CNY', 'PAID',"
+                + " current_timestamp(), current_timestamp(), 'legacy', DATE '" + today + "', NULL)");
+        assertEquals(1L, spark.sql("SELECT count(*) FROM " + bronze.fqn()
+                + " WHERE run_id IS NULL").head().getLong(0));
+
+        new IngestJob().run(spark, platformConfig, Args.parse(new String[]{"--job", LakeJobs.INGEST}));
+
+        assertEquals(0L, spark.sql("SELECT count(*) FROM " + bronze.fqn()
+                + " WHERE run_id IS NULL").head().getLong(0),
+                "空窗口提前返回不能跳过 prepareBronze 的旧脏行清理");
+    }
+
     private long distinctSourceDays() {
         return spark.sql("SELECT count(DISTINCT source_dt) FROM " + bronze.fqn()).head().getLong(0);
     }

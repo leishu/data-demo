@@ -419,6 +419,12 @@ class QueryQuotaService {
             try {
                 DbLocks.setLockTimeout(conn, lockTimeoutMs);
                 long now = dbNow(conn);
+                // 已超限的快速拒绝：不跑 cleanup、不做 bump 写放大，也不触发事务回滚前的写日志；
+                // 并发下先读可能偏小，所以下面 bump 后仍保留一次最终判定保证语义不变。
+                if (countWindow(conn, client, now - WINDOW_MS) >= maxRate) {
+                    status.setRollbackOnly();
+                    return "rate-limit";
+                }
                 cleanup(conn, now);
                 long bucket = now / 1_000L * 1_000L;
                 bumpWindow(conn, client, bucket);

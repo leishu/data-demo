@@ -25,6 +25,11 @@ public class JobCompletionService implements JobOutcomeListener {
     private final PipelineCalendarService pipelineCalendarService;
 
     @Override
+    public void untrack(BatchRun run) {
+        liveRuns.remove(run.id());
+    }
+
+    @Override
     public void completed(
             BatchRun run,
             BatchRunStatus status,

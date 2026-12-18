@@ -57,6 +57,26 @@ class ReadinessServiceTest {
     }
 
     @Test
+    void checked_ms为空的GATE行按过期处理() {
+        QueryService queryService = new QueryService(null, null, null, null, null, null) {
+            @Override
+            public QueryResult executeQuiet(
+                    String sql,
+                    Integer maxRows,
+                    Object... params) {
+                return new QueryResult(List.of(), List.of(List.of("true", "READY", "", "orders")),
+                        1, false, 0, null);
+            }
+        };
+        ReadinessService service = new ReadinessService(queryService, PlatformConfig.load(), new LakeProperties());
+
+        ReadinessView view = service.check("ingest", LocalDate.parse("2026-12-01"));
+
+        assertFalse(view.ready(), "缺少 checked_ms 的信号不能永不过期");
+        assertTrue(view.reasons().getFirst().contains("STALE"), view.reasons().toString());
+    }
+
+    @Test
     void 闸门查询只看GATE行并兼容迁移前的NULL() {
         // §5.3：INVENTORY 行只数了文件、ready=true，比 GATE 行新；闸门若不加 check_kind 过滤，
         // 一次 readiness-scan 就会让闸门跳过 schema 校验直接放行。这条断言挡的就是删除该条件。

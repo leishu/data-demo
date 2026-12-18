@@ -63,7 +63,7 @@ async function loadGovernance() {
     const map = {}
     for (const asset of list || []) map[asset.table] = asset
     assets.value = map
-  } catch (e) {
+  } catch {
     // 目录读不到不该挡住表浏览：徽标消失，表和采样照常用
     assets.value = {}
   }

@@ -1097,6 +1097,21 @@ class PipelineCalendarServiceTest {
     }
 
     @Test
+    void nextActionSuggestsIngestWhenLandingReadyButOdsStillMissing() {
+        FakeQueries queryFake = emptyQueries();
+        queryFake.respond(0, result(List.of(Arrays.asList(DAY, "true", null, "24", "99462",
+                String.valueOf(arrivedMs(DATE)), "SUCCESS_MARKER", String.valueOf(NOW.toEpochMilli()), "scan",
+                String.valueOf(arrivedMs(DATE)), "1"))));
+        queryFake.respond(2, result(List.of())); // ODS 入湖账 0 行：还没 ingest
+        queryFake.respond(3, result(List.of())); // 对账也无业务日行
+        PipelineDayView view = service(queryFake, new LakeProperties(), NOW, 0, 0).day(DATE, "orders");
+
+        assertTrue(view.nextAction().contains("--job ingest --backfill"), view.nextAction());
+        assertFalse(view.nextAction().contains("--job transform"),
+                "落地 ready 但 ODS 未入湖时不能建议 transform（silver 没有源数据）");
+    }
+
+    @Test
     void nextActionProvidesCopyableBackfillCommandForDataGap() {
         FakeQueries queryFake = completeDayQueries();
         queryFake.respond(3, result(List.of(Arrays.asList(DAY, "1", "1", "1", "0", "0", "1"))));
@@ -1220,9 +1235,8 @@ class PipelineCalendarServiceTest {
         // 会按 JVM 默认时区把它转成字面量（+08:00 机器上 12-11T00:00Z → TIMESTAMP '12-11 08:00:00'），
         // 整个对账窗口平移 8 小时，抽屉每天的 bizRows/expected 集体偏小。这条断言就是防它回退。
         assertEquals(LocalDateTime.of(DATE, LocalTime.MIDNIGHT), reconcileParams[0]);
-        // 右端是排他上界，必须比展示窗口多整整一天（to+2）：to+1 只到 to 当天 24:00，没有缓冲，
-        // 次日被搬走的订单会被算成 staleMissing，窗口末日永远报红（§4.4）
-        assertEquals(LocalDateTime.of(DATE.plusDays(2), LocalTime.MIDNIGHT), reconcileParams[1]);
+        // 右端是排他上界，统一看穿 D+7+2（与单日抽屉同一个常量），避免矩阵与抽屉同一天口径不一致
+        assertEquals(LocalDateTime.of(DATE.plusDays(9), LocalTime.MIDNIGHT), reconcileParams[1]);
         assertFalse(reconcileParams[0] instanceof java.sql.Timestamp,
                 "Timestamp 会按 JVM 默认时区偏移，窗口必须用 LocalDateTime");
         assertEquals(java.sql.Date.valueOf(DATE), reconcileParams[2]);

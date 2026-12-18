@@ -22,6 +22,7 @@ import org.springframework.stereotype.Component;
 import org.springframework.web.server.ServerWebExchange;
 import org.springframework.web.server.WebFilter;
 import org.springframework.web.server.WebFilterChain;
+import org.springframework.web.util.UriUtils;
 import reactor.core.publisher.Mono;
 import reactor.core.scheduler.Scheduler;
 
@@ -86,7 +87,9 @@ public class ApiAuthWebFilter implements WebFilter {
             return chain.filter(exchange);
         }
 
-        String path = exchange.getRequest().getPath().value();
+        // 角色匹配必须用与 Spring 路由同一口径的解码后路径：原始 path 上的 %61 / ;matrix 参数
+        // 能绕过前缀匹配（/api/%61udit/sql/... 路由到审计原文，却匹配到兜底的无角色要求）。
+        String path = canonicalPath(exchange.getRequest().getPath().value());
         ClientIdentity.ClientAddress clientAddress =
                 ClientIdentity.resolve(exchange.getRequest(), trustedProxies);
         // 审计上下文先进 exchange attribute：公开端点与任何拒绝分支记的事件都带真实客户端地址
@@ -96,6 +99,13 @@ public class ApiAuthWebFilter implements WebFilter {
         if (exchange.getRequest().getHeaders().getFirst(HEADER_GATEWAY) != null) {
             exchange.getAttributes().put(AuditContext.ATTR_GATEWAY,
                     exchange.getRequest().getHeaders().getFirst(HEADER_GATEWAY));
+        }
+        if (path == null) {
+            // 编码非法、包含 . / .. 段或解码后带路径分隔符：直接拒绝，避免鉴权与路由口径不一致
+            return ApiErrorWriter.write(exchange,
+                    ErrorMapper.map(new ApiException(ErrorCode.CLIENT_BAD_REQUEST, "请求路径不合法",
+                            Map.of("reason", "invalid-path"))),
+                    RequestIdFilter.requestId(exchange));
         }
         if (isPublic(path)) {
             return chain.filter(exchange);
@@ -246,6 +256,56 @@ public class ApiAuthWebFilter implements WebFilter {
                 || path.equals("/swagger-ui.html") || path.startsWith("/swagger-ui/")
                 || path.startsWith("/webjars/")
                 || path.equals("/v3/api-docs") || path.startsWith("/v3/api-docs/");
+    }
+
+    /**
+     * 把原始请求路径归一成与 Spring 路由匹配同口径的字符串：按段做一次 UTF-8 百分号解码，
+     * 去掉 {@code ;} 之后的 matrix 参数（Spring 的 PathPattern 两者都这么比）。
+     *
+     * <p>解码后出现 {@code .} / {@code ..} 段、段内路径分隔符、控制字符，或路径里有<br>空段（双斜杠），
+     * 直接返回 {@code null} 让调用方 fail closed：这些都没有合法业务用法，却是绕过前缀匹配的常见载体。</p>
+     */
+    static String canonicalPath(String rawPath) {
+        if (rawPath == null || rawPath.isEmpty()) {
+            return "/";
+        }
+        if (!rawPath.startsWith("/")) {
+            return null;
+        }
+        String[] segments = rawPath.split("/", -1);
+        StringBuilder out = new StringBuilder(rawPath.length());
+        for (int i = 0; i < segments.length; i++) {
+            String segment = segments[i];
+            int semicolon = segment.indexOf(';');
+            if (semicolon >= 0) {
+                segment = segment.substring(0, semicolon);
+            }
+            String decoded;
+            try {
+                decoded = UriUtils.decode(segment, StandardCharsets.UTF_8);
+            } catch (IllegalArgumentException e) {
+                return null;
+            }
+            boolean leadingOrTrailing = i == 0 || i == segments.length - 1;
+            if (decoded.isEmpty() && !leadingOrTrailing) {
+                return null;
+            }
+            if (".".equals(decoded) || "..".equals(decoded)
+                    || decoded.indexOf('/') >= 0 || decoded.indexOf('\\') >= 0) {
+                return null;
+            }
+            for (int j = 0; j < decoded.length(); j++) {
+                char ch = decoded.charAt(j);
+                if (ch < 0x20 || ch == 0x7f) {
+                    return null;
+                }
+            }
+            if (i > 0) {
+                out.append('/');
+            }
+            out.append(decoded);
+        }
+        return out.toString();
     }
 
     /**

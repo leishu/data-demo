@@ -45,8 +45,10 @@ async function submit() {
     <div class="login-card">
       <div class="brand">
         <span class="brand-mark" aria-hidden="true">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"
-               stroke-linecap="round" stroke-linejoin="round">
+          <svg
+width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"
+               stroke-linecap="round" stroke-linejoin="round"
+>
             <path d="M12 3 3 7.5l9 4.5 9-4.5L12 3Z" />
             <path d="m3 12.5 9 4.5 9-4.5" />
             <path d="m3 17 9 4.5L21 17" />

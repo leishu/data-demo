@@ -14,6 +14,7 @@ import com.demo.lake.server.batch.model.RunsView;
 import com.demo.lake.server.batch.store.LogStore;
 import com.demo.lake.server.batch.store.RunStateStore;
 import com.demo.lake.server.config.LakeProperties;
+import com.demo.lake.server.observability.model.AuditContext;
 import com.demo.lake.server.observability.service.AuditService;
 import com.demo.lake.server.observability.store.AuditTextStore;
 import com.demo.lake.server.observability.service.LakeMetrics;
@@ -261,6 +262,15 @@ public class BatchJobService {
         return submit(job, idempotencyKey, null, null);
     }
 
+    /** 兼容后台/测试调用方：没有 HTTP 请求上下文时按系统主体记审计。 */
+    public BatchRun submit(
+            String job,
+            String idempotencyKey,
+            LocalDate logicalDateRaw,
+            String runKindHeader) {
+        return submit(job, idempotencyKey, logicalDateRaw, runKindHeader, "batch-service", AuditContext.system());
+    }
+
     /**
      * 提交作业：校验白名单后先落 QUEUED。
      *
@@ -280,7 +290,11 @@ public class BatchJobService {
             String job,
             String idempotencyKey,
             LocalDate logicalDateRaw,
-            String runKindHeader) {
+            String runKindHeader,
+            String actor,
+            AuditContext auditContext) {
+        String auditActor = actor == null || actor.isBlank() ? "batch-service" : actor;
+        AuditContext context = auditContext == null ? AuditContext.system() : auditContext;
         LakeProperties.Batch conf = properties.getBatch();
         if (!conf.isEnabled()) {
             throw new ApiException(ErrorCode.BATCH_DISABLED, "批作业编排已关闭");
@@ -329,9 +343,10 @@ public class BatchJobService {
                             Map.of("limit", maxQueued));
                 }
                 BatchRun requeued = state.find(existing.id()).orElse(existing);
-                auditService.record("batch.requeue", "batch-service", Map.of(
+                auditService.record("batch.requeue", auditActor, Map.of(
                         "run_id", requeued.id(), "job", job,
-                        "logical_date", logicalDate.toString(), "run_kind", runKind.name()));
+                        "logical_date", logicalDate.toString(), "run_kind", runKind.name(),
+                        "outcome", "success"), context);
                 log.info("失败重试已重新排队 {} -> {}（date={} kind={}）",
                         job, requeued.id(), logicalDate, runKind);
                 return requeued;
@@ -370,8 +385,8 @@ public class BatchJobService {
         }
         if (queued == null) {
             metrics.batchQueueRejected(job);
-            auditService.record("batch.queue.rejected", "batch-service",
-                    java.util.Map.of("job", job, "limit", maxQueued));
+            auditService.record("batch.queue.rejected", auditActor,
+                    java.util.Map.of("job", job, "limit", maxQueued, "outcome", "denied"), context);
             log.warn("排队作业已达上限 {}，拒绝提交 {}", maxQueued, job);
             throw new ApiException(ErrorCode.BATCH_QUEUE_FULL,
                     "排队中的作业已达上限 " + maxQueued + "，请等队列消化后再提交",
@@ -382,10 +397,10 @@ public class BatchJobService {
             return queued;
         }
         metrics.batchSubmitted(job);
-        auditService.record("batch.submit", "batch-service", java.util.Map.of(
+        auditService.record("batch.submit", auditActor, java.util.Map.of(
                 "run_id", id, "job", job, "idempotent", String.valueOf(key != null),
                 "logical_date", logicalDate.toString(), "run_kind", runKind.name(),
-                "run_seq", String.valueOf(queued.runSeq())));
+                "run_seq", String.valueOf(queued.runSeq()), "outcome", "success"), context);
         log.info("批作业已排队 {} -> {}（date={} kind={} seq={}）",
                 job, id, logicalDate, runKind, queued.runSeq());
         return queued;

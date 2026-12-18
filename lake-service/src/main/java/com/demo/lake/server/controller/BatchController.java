@@ -8,6 +8,8 @@ import com.demo.lake.server.batch.service.BatchJobService;
 import com.demo.lake.server.batch.service.BatchWatcher;
 import com.demo.lake.server.batch.service.JobDispatcher;
 import com.demo.lake.server.batch.service.ReadinessService;
+import com.demo.lake.server.observability.model.AuditContext;
+import com.demo.lake.server.support.ClientIdentity;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.media.Schema;
@@ -27,10 +29,12 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.server.ServerWebExchange;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 import reactor.core.scheduler.Scheduler;
 
+import java.security.Principal;
 import java.time.Duration;
 import java.time.LocalDate;
 import java.util.List;
@@ -102,10 +106,17 @@ public class BatchController {
             String job,
             @Parameter(description = "提交参数：幂等键、逻辑日与运行类型；可省略，省略等同各字段为 null")
             @RequestBody(required = false)
-            SubmitRequest request) {
+            SubmitRequest request,
+            @Parameter(hidden = true)
+            Principal principal,
+            @Parameter(hidden = true)
+            ServerWebExchange exchange) {
         SubmitRequest body = request == null ? new SubmitRequest(null, null, null) : request;
+        String actor = ClientIdentity.actor(principal);
+        AuditContext auditContext = AuditContext.of(exchange);
         // 建日志目录 + 写运行状态都是阻塞动作，扔到 blocking 调度器上
-        return Mono.fromCallable(() -> jobService.submit(job, body.idempotencyKey(), body.logicalDate(), body.runKind()))
+        return Mono.fromCallable(() -> jobService.submit(job, body.idempotencyKey(), body.logicalDate(),
+                        body.runKind(), actor, auditContext))
                 .subscribeOn(blocking)
                 .map(run -> ResponseEntity.status(HttpStatus.ACCEPTED).body(run));
     }
@@ -188,9 +199,15 @@ public class BatchController {
     public Mono<ResponseEntity<BatchRun>> cancel(
             @Parameter(description = "runId")
             @PathVariable
-            String id) {
+            String id,
+            @Parameter(hidden = true)
+            Principal principal,
+            @Parameter(hidden = true)
+            ServerWebExchange exchange) {
+        String actor = ClientIdentity.actor(principal);
+        AuditContext auditContext = AuditContext.of(exchange);
         // 查找状态库 + 调执行器都是阻塞动作
-        return Mono.fromCallable(() -> ResponseEntity.ok(dispatcher.cancel(id)))
+        return Mono.fromCallable(() -> ResponseEntity.ok(dispatcher.cancel(id, actor, auditContext)))
                 .subscribeOn(blocking);
     }
 

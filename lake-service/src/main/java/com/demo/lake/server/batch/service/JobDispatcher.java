@@ -11,6 +11,7 @@ import com.demo.lake.common.batch.BatchRunStatus;
 import com.demo.lake.server.batch.model.BatchRun;
 import com.demo.lake.server.batch.store.RunStateStore;
 import com.demo.lake.server.config.LakeProperties;
+import com.demo.lake.server.observability.model.AuditContext;
 import com.demo.lake.server.observability.service.AuditService;
 import com.demo.lake.server.observability.service.LakeMetrics;
 import jakarta.annotation.PostConstruct;
@@ -26,6 +27,7 @@ import reactor.core.scheduler.Scheduler;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -111,13 +113,39 @@ public class JobDispatcher {
             // started_ms 在认领时已改为执行开始时刻，排队耗时取 queued_ms（旧记录缺列时回退到开始时刻）
             Instant queuedAt = claimed.queuedAt() == null ? claimed.startedAt() : claimed.queuedAt();
             metrics.queueWait(claimed.job(), System.currentTimeMillis() - queuedAt.toEpochMilli());
+            String handle;
             try {
-                String handle = executor.start(claimed, completion);
-                state.setHandle(claimed.id(), handle);
-                log.info("调度作业 {} -> {} handle={}", claimed.id(), claimed.job(), handle);
+                handle = executor.start(claimed, completion);
             } catch (RuntimeException e) {
                 log.error("提交作业 {} 失败", claimed.id(), e);
                 completion.completed(claimed, BatchRunStatus.FAILED, 1, 0, "提交失败: " + e.getMessage());
+                continue;
+            }
+            try {
+                state.setHandle(claimed.id(), handle);
+                log.info("调度作业 {} -> {} handle={}", claimed.id(), claimed.job(), handle);
+            } catch (RuntimeException e) {
+                // 真实执行体已经启动，不能直接按 FAILED 释放租约/名额：先尝试中止；
+                // 中止不了就保留租约，等对账走「先杀后抢」，避免幽灵写者与下一作业双写。
+                log.error("记录作业 {} 句柄 {} 失败，尝试中止已启动作业", claimed.id(), handle, e);
+                boolean stopped = false;
+                try {
+                    stopped = executor.cancelQuick(claimed, handle, completion);
+                } catch (RuntimeException cancelError) {
+                    log.warn("中止句柄写入失败的作业 {} 时出错: {}", claimed.id(), cancelError.getMessage());
+                }
+                if (stopped) {
+                    BatchRun current = state.find(claimed.id()).orElse(claimed);
+                    if (current.status() == null || !current.status().isTerminal()) {
+                        completion.completed(claimed, BatchRunStatus.FAILED, 1, 0,
+                                "提交后记录句柄失败: " + e.getMessage());
+                    }
+                } else {
+                    // 必须摘出本实例心跳集合：否则 startMaintenance 每轮 heartbeat 会持续续命，
+                    // staleRunning / leases.stale / checkLeaseOwners 永远选不中，对账形同虚设
+                    liveRuns.remove(claimed.id());
+                    log.error("作业 {} 已启动但句柄未落库且无法确认停止，已停止心跳并保留租约等待对账", claimed.id());
+                }
             }
         }
     }
@@ -182,7 +210,7 @@ public class JobDispatcher {
         if (executor != null) {
             String handle = state.findHandle(run.id()).orElse(null);
             try {
-                stopped = executor.cancel(run, handle, completion);
+                stopped = executor.cancelQuick(run, handle, completion);
             } catch (RuntimeException e) {
                 log.warn("终止租约持有者 {} 失败: {}", run.id(), e.getMessage());
             }
@@ -202,29 +230,87 @@ public class JobDispatcher {
      * 不能让调用方看到「已取消」而进程还在跑。</p>
      */
     public BatchRun cancel(String id) {
-        BatchRun run = state.find(id).orElseThrow(() ->
-                new ApiException(ErrorCode.BATCH_RUN_NOT_FOUND,
-                        "没有这个运行记录: " + id, Map.of("runId", id)));
+        return cancel(id, "batch-service", AuditContext.system());
+    }
+
+    /** 带操作者上下文的取消：审计事件必须记真实用户（actor + roles / client_ip / request_id）。 */
+    public BatchRun cancel(
+            String id,
+            String actor,
+            AuditContext auditContext) {
+        String cancelActor = actor == null || actor.isBlank() ? "batch-service" : actor;
+        AuditContext context = auditContext == null ? AuditContext.system() : auditContext;
+        BatchRun run = state.find(id).orElse(null);
+        if (run == null) {
+            recordCancelMissing(cancelActor, context, id, "denied", "not-found");
+            throw new ApiException(ErrorCode.BATCH_RUN_NOT_FOUND,
+                    "没有这个运行记录: " + id, Map.of("runId", id));
+        }
         if (run.status() == null || run.status().isTerminal()) {
+            recordCancel(cancelActor, context, run, run.status() == null ? null : run.status().name(),
+                    "noop", "already-terminal");
             return run;
         }
         if (run.status() == BatchRunStatus.QUEUED) {
             // 还没被认领，没有真实进程要停；终态写入不占名额（见 RunStateStore#finish）
             completion.completed(run, BatchRunStatus.ABORTED, null, 0, "用户取消排队作业");
+            recordCancel(cancelActor, context, run, "QUEUED", "cancelled", null);
             return state.find(id).orElse(run.finished(BatchRunStatus.ABORTED, null, "用户取消排队作业", 0));
         }
         JobExecutor executor = executors.get(properties.getBatch().getExecutor());
         if (executor == null) {
+            recordCancel(cancelActor, context, run, "RUNNING", "denied", "executor-unavailable");
             throw new ApiException(ErrorCode.BATCH_CANCEL_CONFLICT,
                     "当前执行器配置不可用，无法取消", Map.of("reason", "executor-unavailable"));
         }
         String handle = state.findHandle(id).orElse(null);
         if (!executor.cancel(run, handle, completion)) {
+            recordCancel(cancelActor, context, run, "RUNNING", "denied", "executed-elsewhere");
             throw new ApiException(ErrorCode.BATCH_CANCEL_CONFLICT,
                     "作业由其他实例执行，当前实例无法停止本地进程；请等待失联对账或改用 K8s 执行器",
                     Map.of("reason", "executed-elsewhere"));
         }
+        recordCancel(cancelActor, context, run, "RUNNING", "cancelled", null);
         return state.find(id).orElse(run.finished(BatchRunStatus.ABORTED, null, "用户取消作业", 0));
+    }
+
+    private void recordCancel(
+            String actor,
+            AuditContext auditContext,
+            BatchRun run,
+            String previousStatus,
+            String outcome,
+            String reason) {
+        if (audit == null) {
+            return;
+        }
+        Map<String, Object> fields = new LinkedHashMap<>();
+        fields.put("run_id", run.id());
+        fields.put("job", run.job());
+        fields.put("previous_status", previousStatus);
+        fields.put("outcome", outcome);
+        if (reason != null) {
+            fields.put("reason", reason);
+        }
+        audit.record("batch.cancel", actor, fields, auditContext);
+    }
+
+    private void recordCancelMissing(
+            String actor,
+            AuditContext auditContext,
+            String runId,
+            String outcome,
+            String reason) {
+        if (audit == null) {
+            return;
+        }
+        Map<String, Object> fields = new LinkedHashMap<>();
+        fields.put("run_id", runId);
+        fields.put("outcome", outcome);
+        if (reason != null) {
+            fields.put("reason", reason);
+        }
+        audit.record("batch.cancel", actor, fields, auditContext);
     }
 
     @PreDestroy

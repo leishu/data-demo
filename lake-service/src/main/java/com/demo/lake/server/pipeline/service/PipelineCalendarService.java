@@ -86,6 +86,11 @@ public class PipelineCalendarService {
      */
     private static final int DRAWER_LOOKAHEAD_DAYS = 7;
     /**
+     * 对账事件窗口相对展示窗口末日的看穿天数（排他上界）：D+7 看穿 + 2 天缓冲。
+     * 矩阵与单日抽屉必须用同一个常量，否则同一天会出现矩阵 PARTIAL、抽屉 OK。
+     */
+    private static final int RECONCILE_LOOKAHEAD_DAYS = DRAWER_LOOKAHEAD_DAYS + 2;
+    /**
      * 展示时区（默认北京时间，UTC+8）：只用于「人看的今天」和「哪天到的」这类按日界切分的地方，
      * 即缺省窗口的 {@code to}、{@code kpi.today} 的日界、{@code kpi.arrivalDays} 的归集日。
      *
@@ -425,10 +430,9 @@ public class PipelineCalendarService {
         String source = source(sourceRaw);
         // §6.2 / §6.4：抽屉不进缓存，每次现查。这里直接 load 而不走 cached：既不读也不写缓存，
         // 也不与矩阵的 in-flight 合并，否则新鲜度仍被 120s TTL 绑住。
-        // 右端往后多看 {@link #DRAWER_LOOKAHEAD_DAYS} 天，否则单日窗口的对账 E(D) 会把搬走的订单
-        // 算成漏处理，与矩阵同一天一个 OK 一个 PARTIAL。
-        LocalDate windowTo = date.plusDays(DRAWER_LOOKAHEAD_DAYS);
-        CacheKey key = new CacheKey(source, date, windowTo, PipelineAxis.BIZ_DATE, PipelineView.MATRIX);
+        // 单日抽屉的展示窗口就是那一天；对账事件窗口的看穿由 load() 统一按
+        // {@link #RECONCILE_LOOKAHEAD_DAYS} 从窗口末日往后推，与矩阵同口径。
+        CacheKey key = new CacheKey(source, date, date, PipelineAxis.BIZ_DATE, PipelineView.MATRIX);
         LoadedCalendar loaded = load(key);
         PipelineCalendarView calendar = loaded.view();
         DayView day = calendar.days().stream()
@@ -591,11 +595,9 @@ public class PipelineCalendarService {
         // LANDING 格的 STALE 标记与 kpi.scan.stale 必须用同一条线，否则「库存过期」有两种说法
         long staleCutoffMs = now.toEpochMilli() - staleAfterMs * 2;
         List<WarningView> warnings = new ArrayList<>();
-        // 对账事件窗口右端：展示窗口「多一天」（§4.4）。这里是<b>排他</b>上界，所以要 to+2——
-        // 传 to+1 只能覆盖到 to 当天 24:00，等于没有缓冲：次日把订单搬走的那些单会被算成
-        // staleMissing（「该处理却没处理」），窗口最后一天必然报红（真实数据里 12-15 有 8 单在
-        // 12-16 被搬走，矩阵因此 PARTIAL，而抽屉看穿一周却是 OK）。
-        LocalDate queryTo = key.to().plusDays(2);
+        // 对账事件窗口右端：展示窗口末日统一往后看穿 {@link #RECONCILE_LOOKAHEAD_DAYS} 天（§4.4）。
+        // 这里是<b>排他</b>上界；矩阵与单日抽屉共用同一常量，避免同一天两个视图一个 PARTIAL 一个 OK。
+        LocalDate queryTo = key.to().plusDays(RECONCILE_LOOKAHEAD_DAYS);
 
         // 固定 9 条查询；单层失败不阻断其它层，四层全部失败才 503。
         // 第 9 条（首次完成记账）是纯口径查询：读不到只让「完成时间」退回最近写入，不改任何状态。
@@ -1882,7 +1884,11 @@ public class PipelineCalendarService {
         boolean downstreamGap = day.cells().stream().skip(1)
                 .anyMatch(cell -> cell.status() == PipelineStatus.MISSING
                         || cell.status() == PipelineStatus.PARTIAL);
-        boolean transformSide = downstreamGap && day.cells().getFirst().ready() == Boolean.TRUE;
+        // 落地已就绪但 ODS 还是 MISSING = 还没 ingest，应先跑 ingest；
+        // 否则会误导用户去跑没有源数据的 transform --backfill。
+        boolean ingestPending = day.cells().get(1).status() == PipelineStatus.MISSING;
+        boolean transformSide = downstreamGap && !ingestPending
+                && day.cells().getFirst().ready() == Boolean.TRUE;
         String backfillJob = transformSide ? "transform" : "ingest";
         // 回填命令必须带 --backfill-key：BatchApp 在 --backfill 时走 RunIds.resolveBackfill，
         // 缺这个参数会直接失败。key 用「作业名-日期」，与服务端自动生成的键同一约定。

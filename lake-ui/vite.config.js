@@ -54,6 +54,15 @@ function elementPlusOnDemand() {
 // 构建产物直接落进 lake-service 的静态资源目录，
 // 这样 mvn package 出来的 jar 里自带控制台，不需要额外的 Web 服务器。
 export default defineConfig({
+  test: {
+    environment: 'jsdom',
+    setupFiles: ['./test/setup.js'],
+    server: {
+      deps: {
+        inline: ['element-plus', '@element-plus/icons-vue']
+      }
+    }
+  },
   plugins: [
     vue(),
     Components({

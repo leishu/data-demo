@@ -1,8 +1,8 @@
 name: CI
 
 # PR / push 上做「能编译 + 单测 + 前端打包」的快速反馈；
-# E2E（Docker + Trino + 真实 Spark 批作业 + HTTP 冒烟）只在 master/main 和手动触发时跑，
-# 避免每个 PR 都拉一遍 Trino/HMS 镜像。
+# E2E（Docker + Trino + 真实 Spark 批作业 + HTTP 冒烟）在 build 通过后跑于所有 PR / push / 手动触发，
+# 作为合并前的端到端兜底。
 on:
   push:
     branches: [master, main]
@@ -66,9 +66,12 @@ jobs:
           python3 -m json.tool infra/trino/auth/rules.json >/dev/null
           python3 -m json.tool infra/storage/lifecycle.json >/dev/null
 
-      - name: Build console (lake-ui)
+      - name: Lint, typecheck, test & build console (lake-ui)
         run: |
           npm --prefix lake-ui ci
+          npm --prefix lake-ui run lint
+          npm --prefix lake-ui run typecheck
+          npm --prefix lake-ui run test
           npm --prefix lake-ui run build
 
       # verify = test + package：Spark 集成测试会真实建表/MERGE/加列/清理快照
@@ -94,10 +97,7 @@ jobs:
 
   e2e:
     name: E2E (Docker + Trino + smoke)
-    # 只在主分支和手动触发时跑；PR 只跑 build，保持反馈速度
-    if: >-
-      github.event_name == 'workflow_dispatch' ||
-      (github.event_name == 'push' && contains(fromJSON('["refs/heads/master","refs/heads/main"]'), github.ref))
+    needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:

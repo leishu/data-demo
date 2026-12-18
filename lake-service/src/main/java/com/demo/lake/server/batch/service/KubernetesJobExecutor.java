@@ -27,9 +27,14 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.LinkedHashMap;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -62,12 +67,34 @@ public class KubernetesJobExecutor implements JobExecutor {
     private static final int WATCH_TIMEOUT_SECONDS = 300;
     /** 只在建连失败 / 日志接口竞态时退避；正常流结束靠服务端 timeoutSeconds 自然收口 */
     private static final long RETRY_MILLIS = 300;
+    /** DELETE 返回 2xx 只代表请求被接受，必须轮询确认 Job 消失（Pod 已停） */
+    private static final long DELETE_CONFIRM_TIMEOUT_MS = 30_000L;
+    private static final long DELETE_CONFIRM_POLL_MS = 200L;
+    /** 调度器/对账路径只做短确认，避免单个卡住的 Job 长时间占住串行调度循环 */
+    private static final long QUICK_DELETE_CONFIRM_MS = 1_500L;
+    /** 删除失败/未确认后的重试冷却，避免每个调度 tick 重复打 API 和阻塞等待 */
+    private static final long DELETE_RETRY_COOLDOWN_MS = 30_000L;
+    /** 停机时所有活跃 Job 的删除确认共享总预算，避免 N 个 Job 串行等成 N × 30s */
+    private static final long SHUTDOWN_DELETE_BUDGET_MS = 30_000L;
 
     private final LakeProperties properties;
     private final LogStore logStore;
     private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build();
     /** Job 名 → 正在盯它的上下文；取消/停机先在这里落终态，再关 watch 和删除 Job */
     private final Map<String, ActiveK8sJob> active = new ConcurrentHashMap<>();
+    /** 删除确认放到后台虚拟线程执行：调度器只等短预算，不让卡死的 Job 拖住整条调度循环 */
+    private final ExecutorService deleteExecutor = Executors.newVirtualThreadPerTaskExecutor();
+    /** Job 名 → 正在进行的删除确认；失败后按 retryAtMs 退避 */
+    private final Map<String, DeleteState> deletes = new ConcurrentHashMap<>();
+
+    private static final class DeleteState {
+        final CompletableFuture<Boolean> outcome;
+        volatile long retryAtMs;
+
+        DeleteState(CompletableFuture<Boolean> outcome) {
+            this.outcome = outcome;
+        }
+    }
 
     /**
      * 一次 K8s 执行的上下文。completed 是一次性闸门：watch 线程、取消、停机可能同时看到终态，
@@ -87,6 +114,11 @@ public class KubernetesJobExecutor implements JobExecutor {
             if (completed.compareAndSet(false, true)) {
                 listener.completed(run, status, exitCode, System.currentTimeMillis() - startedMs, message);
             }
+        }
+
+        /** 删除 Job 未确认时：不落终态，只让调用方摘掉本实例心跳，交对账继续尝试删除。 */
+        void untrack() {
+            listener.untrack(run);
         }
     }
 
@@ -124,7 +156,7 @@ public class KubernetesJobExecutor implements JobExecutor {
         }
 
         String statusUrl = base + "/" + name;
-        long deadline = System.currentTimeMillis() + Math.max(30, conf.getTimeoutSeconds()) * 1000L;
+        long deadline = System.currentTimeMillis() + Math.max(1, conf.getTimeoutSeconds()) * 1000L;
         LogStream stream = new LogStream();
         ActiveK8sJob activeJob = new ActiveK8sJob(run, listener, start, stream, new AtomicBoolean());
         active.put(name, activeJob);
@@ -253,7 +285,13 @@ public class KubernetesJobExecutor implements JobExecutor {
         if (terminal || stream.stop.get()) {
             return; // 终态已回调（或回调本身抛错），或外部取消：不再重复报终态
         }
-        cancel(name);
+        // 先确认 Job 真的删掉了再落 TIMEOUT：DELETE 失败时旧 Pod 可能仍在写表，
+        // 提前落终态会经 finish 释放租约，调度器就会派发同管道下一个作业形成双写。
+        if (!deleteJob(name, DELETE_CONFIRM_TIMEOUT_MS, false)) {
+            log.warn("K8s Job {} 等待超时且删除失败，保留 RUNNING 并停止心跳交对账接管", name);
+            activeJob.untrack();
+            return;
+        }
         activeJob.complete(BatchRunStatus.TIMEOUT, null, "K8s Job 等待超时");
     }
 
@@ -526,56 +564,278 @@ public class KubernetesJobExecutor implements JobExecutor {
             BatchRun run,
             String handle,
             JobOutcomeListener listener) {
+        // 用户取消/显式重试：等完整确认预算，拿到确定结果再返回
+        return doCancel(run, handle, listener, DELETE_CONFIRM_TIMEOUT_MS, false);
+    }
+
+    @Override
+    public boolean cancelQuick(
+            BatchRun run,
+            String handle,
+            JobOutcomeListener listener) {
+        // 调度器/对账路径：最多短暂等待，未确认就返回 false 保留租约与 quarantine，
+        // 后台继续确认，下一轮 tick 再收结果，不能把串行调度循环卡住 30s
+        return doCancel(run, handle, listener, QUICK_DELETE_CONFIRM_MS, true);
+    }
+
+    private boolean doCancel(
+            BatchRun run,
+            String handle,
+            JobOutcomeListener listener,
+            long confirmBudgetMs,
+            boolean quick) {
         String name = handle == null || handle.equals("failed") ? jobName(run.id()) : handle;
+        // 先确认 Job 真的删掉了再落终态：DELETE 失败时旧 Pod 可能仍在写表，提前写 ABORTED
+        // 会通过 finish 释放租约，调度器就会派发同管道下一个作业形成双写。
+        if (!deleteJob(name, confirmBudgetMs, quick)) {
+            return false;
+        }
         ActiveK8sJob activeJob = active.get(name);
         if (activeJob != null) {
             // 先落 ABORTED：watch 线程随后看到 stop 标志不会再报自己的终态
             activeJob.complete(BatchRunStatus.ABORTED, null, "用户取消作业");
+            activeJob.stream().stopAndJoin();
         } else {
             // Job 名由 runId 确定性生成，跨实例/重启后也能删掉真实 Job
             listener.completed(run, BatchRunStatus.ABORTED, null,
                     System.currentTimeMillis() - run.startedAt().toEpochMilli(), "用户取消作业");
         }
-        cancel(name);
         return true;
     }
 
-    @Override
-    public void cancel(String handle) {
-        if (handle == null || handle.equals("failed")) {
-            return;
-        }
-        ActiveK8sJob activeJob = active.get(handle);
-        if (activeJob != null) {
-            activeJob.stream().stopAndJoin();
-        }
+    private String jobUrl(String name) {
         LakeProperties.Batch.Kubernetes conf = properties.getBatch().getKubernetes();
-        String url = trimSlash(conf.getApiUrl()) + "/apis/batch/v1/namespaces/" + conf.getNamespace() + "/jobs/" + handle;
+        return trimSlash(conf.getApiUrl()) + "/apis/batch/v1/namespaces/" + conf.getNamespace() + "/jobs/" + name;
+    }
+
+    /**
+     * 删除并确认 Job 消失；确认过程在后台虚拟线程执行，本方法只在给定预算内等待结果。
+     *
+     * @param quick true=调度器路径：已有后台确认在进行时立即返回 false；失败后按冷却时间退避，
+     *              冷却期内不再重复发起；false=用户取消/超时路径：显式重试时不受冷却限制
+     */
+    private boolean deleteJob(
+            String name,
+            long waitBudgetMs,
+            boolean quick) {
+        DeleteState state = deletes.get(name);
+        boolean reuse = false;
+        if (state != null) {
+            Boolean done = state.outcome.getNow(null);
+            if (Boolean.TRUE.equals(done)) {
+                deletes.remove(name, state);
+                return true;
+            }
+            if (done == null) {
+                if (quick) {
+                    return false;
+                }
+                reuse = true;
+            } else {
+                if (quick && System.currentTimeMillis() < state.retryAtMs) {
+                    return false;
+                }
+                deletes.remove(name, state);
+            }
+        }
+        if (!reuse) {
+            state = startDelete(name);
+            deletes.put(name, state);
+        }
+        if (waitBudgetMs <= 0) {
+            return false;
+        }
         try {
-            http.send(HttpRequest.newBuilder(URI.create(url))
-                    .header("Authorization", "Bearer " + token())
-                    .DELETE().timeout(Duration.ofSeconds(10)).build(),
-                    HttpResponse.BodyHandlers.discarding());
+            boolean deleted = state.outcome.get(waitBudgetMs, TimeUnit.MILLISECONDS);
+            if (deleted) {
+                deletes.remove(name, state);
+            }
+            return deleted;
+        } catch (TimeoutException e) {
+            return false;
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            log.warn("删除 K8s Job {} 被中断", handle);
+            log.warn("确认 K8s Job {} 删除状态被中断", name);
+            return false;
         } catch (Exception e) {
-            log.warn("删除 K8s Job {} 失败: {}", handle, e.getMessage());
+            log.warn("确认 K8s Job {} 删除状态失败: {}", name, e.getMessage());
+            return false;
         }
     }
 
-    /** 停机时给每个还在盯的 Job 落 ABORTED，再关 watch/删 Job，别让 RUNNING 拖到对账才收尸 */
+    private DeleteState startDelete(String name) {
+        String url = jobUrl(name);
+        CompletableFuture<Boolean> outcome = new CompletableFuture<>();
+        DeleteState state = new DeleteState(outcome);
+        deleteExecutor.execute(() -> {
+            boolean deleted = false;
+            try {
+                deleted = deleteAndConfirm(name, url, DELETE_CONFIRM_TIMEOUT_MS);
+            } catch (RuntimeException e) {
+                log.warn("删除 K8s Job {} 失败: {}", name, e.getMessage());
+            } finally {
+                if (!deleted) {
+                    state.retryAtMs = System.currentTimeMillis() + DELETE_RETRY_COOLDOWN_MS;
+                }
+                outcome.complete(deleted);
+            }
+        });
+        return state;
+    }
+
+    /** 显式发起一次删除确认（停机时并发启动所有 Job 的删除，不等退避） */
+    private DeleteState triggerDelete(String name) {
+        DeleteState existing = deletes.get(name);
+        if (existing != null) {
+            Boolean done = existing.outcome.getNow(null);
+            if (done == null) {
+                return existing;
+            }
+            deletes.remove(name, existing);
+            if (Boolean.TRUE.equals(done)) {
+                return existing;
+            }
+        }
+        DeleteState fresh = startDelete(name);
+        deletes.put(name, fresh);
+        return fresh;
+    }
+
+    /**
+     * 删除 K8s Job 并等待其真正消失：Foreground 传播策略先终止 Pod 再删 Job；
+     * DELETE 的 2xx 只代表请求被接受，必须轮询 GET 直到 404，否则旧 Pod 仍可能写表。
+     */
+    private boolean deleteAndConfirm(
+            String name,
+            String url,
+            long confirmTimeoutMs) {
+        try {
+            HttpResponse<String> response = http.send(HttpRequest.newBuilder(
+                            URI.create(url + "?propagationPolicy=Foreground"))
+                    .header("Authorization", "Bearer " + token())
+                    .DELETE().timeout(Duration.ofSeconds(10)).build(),
+                    HttpResponse.BodyHandlers.ofString());
+            int code = response.statusCode();
+            if (code == 404) {
+                return true;
+            }
+            if (code / 100 != 2) {
+                log.warn("删除 K8s Job {} 失败: HTTP {} {}", name, code, response.body());
+                return false;
+            }
+            return awaitJobGone(name, url, confirmTimeoutMs);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            log.warn("删除 K8s Job {} 被中断", name);
+            return false;
+        } catch (Exception e) {
+            log.warn("删除 K8s Job {} 失败: {}", name, e.getMessage());
+            return false;
+        }
+    }
+
+    /** 轮询确认 Job 已消失（GET 404）；仍在或查询失败都不算停掉。 */
+    private boolean awaitJobGone(
+            String name,
+            String jobUrl,
+            long confirmTimeoutMs) throws InterruptedException {
+        long deadline = System.currentTimeMillis() + confirmTimeoutMs;
+        while (System.currentTimeMillis() < deadline) {
+            try {
+                HttpResponse<String> response = http.send(HttpRequest.newBuilder(URI.create(jobUrl))
+                                .header("Authorization", "Bearer " + token())
+                                .GET().timeout(Duration.ofSeconds(5)).build(),
+                        HttpResponse.BodyHandlers.ofString());
+                if (response.statusCode() == 404) {
+                    return true;
+                }
+                if (response.statusCode() / 100 != 2) {
+                    log.warn("确认 K8s Job {} 删除状态失败: HTTP {} {}", name,
+                            response.statusCode(), response.body());
+                    return false;
+                }
+            } catch (InterruptedException e) {
+                throw e;
+            } catch (Exception e) {
+                log.debug("确认 K8s Job {} 删除状态异常，继续重试: {}", name, e.getMessage());
+            }
+            long remaining = deadline - System.currentTimeMillis();
+            if (remaining > 0) {
+                Thread.sleep(Math.min(DELETE_CONFIRM_POLL_MS, remaining));
+            }
+        }
+        log.warn("删除 K8s Job {} 超时未确认消失（Pod 可能仍在写）", name);
+        return false;
+    }
+
+    /**
+     * 停机时先确认每个还在盯的 Job 已删除，再落 ABORTED 并关 watch；
+     * 删除失败必须保留 RUNNING 与租约，交对账接管，避免旧 Pod 与新作业双写。
+     */
     @PreDestroy
     void shutdown() {
-        active.forEach((name, activeJob) -> {
-            log.warn("服务关闭，中止 K8s 作业 run={} job={}", activeJob.run().id(), name);
-            try {
-                activeJob.complete(BatchRunStatus.ABORTED, null, "服务停机，作业被强制中止");
-            } catch (RuntimeException e) {
-                log.error("记录 K8s 作业中止状态失败 run={}", activeJob.run().id(), e);
+        // 并发发起删除，再按共享总预算等待结果：多个卡住的 Job 不会把停机时间叠成 N × 30s
+        Map<String, DeleteState> pending = new LinkedHashMap<>();
+        active.keySet().forEach(name -> pending.put(name, triggerDelete(name)));
+        long deadline = System.currentTimeMillis() + SHUTDOWN_DELETE_BUDGET_MS;
+        try {
+            for (Map.Entry<String, ActiveK8sJob> entry : active.entrySet()) {
+                String name = entry.getKey();
+                ActiveK8sJob activeJob = entry.getValue();
+                log.warn("服务关闭，中止 K8s 作业 run={} job={}", activeJob.run().id(), name);
+                boolean deleted = awaitShutdownDelete(name, pending.get(name), deadline);
+                if (!deleted) {
+                    activeJob.stream().stopAndJoin();
+                    activeJob.untrack();
+                    log.error("服务关闭时删除 K8s Job {} 失败，保留 RUNNING 与租约等待对账", name);
+                    continue;
+                }
+                try {
+                    activeJob.complete(BatchRunStatus.ABORTED, null, "服务停机，作业被强制中止");
+                } catch (RuntimeException e) {
+                    log.error("记录 K8s 作业中止状态失败 run={}", activeJob.run().id(), e);
+                }
+                activeJob.stream().stopAndJoin();
             }
-            cancel(name);
-        });
+        } finally {
+            deleteExecutor.shutdownNow();
+        }
+    }
+
+    private boolean awaitShutdownDelete(
+            String name,
+            DeleteState state,
+            long deadline) {
+        if (state == null) {
+            return false;
+        }
+        Boolean now = state.outcome.getNow(null);
+        if (Boolean.TRUE.equals(now)) {
+            deletes.remove(name, state);
+            return true;
+        }
+        if (Boolean.FALSE.equals(now)) {
+            return false;
+        }
+        long remaining = deadline - System.currentTimeMillis();
+        if (remaining <= 0) {
+            return false;
+        }
+        try {
+            boolean deleted = state.outcome.get(remaining, TimeUnit.MILLISECONDS);
+            if (deleted) {
+                deletes.remove(name, state);
+            }
+            return deleted;
+        } catch (TimeoutException e) {
+            return false;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
+        } catch (Exception e) {
+            log.warn("确认 K8s Job {} 停机删除状态失败: {}", name, e.getMessage());
+            return false;
+        }
     }
 
     /** watch NDJSON 事件流里只关心这几列：事件类型、续接版本、Pod 名/相位、Job 终态 */

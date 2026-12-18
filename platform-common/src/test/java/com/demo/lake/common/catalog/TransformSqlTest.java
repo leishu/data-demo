@@ -30,7 +30,10 @@ class TransformSqlTest {
         // 最近 7 个 UTC 自然日（含今天）：[today-6, today]，与 TransformJob 的记账窗口逐日对齐
         assertTrue(sql.contains("WHERE event_time >= CURRENT_DATE() - INTERVAL 6 DAYS "
                 + "AND event_time < CURRENT_DATE() + INTERVAL 1 DAY"), sql);
-        assertTrue(sql.contains("WHEN MATCHED AND s.event_time > t.event_time"), sql);
+        assertTrue(sql.contains("WHEN MATCHED AND s.event_time > t.event_time OR "
+                + "(s.event_time = t.event_time AND NOT (t.user_id <=> s.user_id"), sql);
+        assertTrue(sql.contains("AND t.amount <=> s.amount AND t.currency <=> s.currency "
+                + "AND t.status <=> s.status)) THEN UPDATE SET"), sql);
         assertFalse(sql.contains("t.dt ="), "日常渲染不能带回填的 target 守卫");
         assertFalse(sql.contains("TIMESTAMP '"), "日常渲染不能带字面量时间戳");
         assertFalse(SqlTemplate.hasUnresolved(sql), sql);
@@ -45,7 +48,7 @@ class TransformSqlTest {
         assertTrue(sql.contains("event_time >= TIMESTAMP '2026-12-01 00:00:00'"), sql);
         assertTrue(sql.contains("event_time < TIMESTAMP '2026-12-02 00:00:00'"), sql);
         assertTrue(sql.contains("WHEN MATCHED AND t.dt = DATE '2026-12-01' "
-                + "AND s.event_time > t.event_time"), sql);
+                + "AND (s.event_time > t.event_time OR (s.event_time = t.event_time"), sql);
         assertFalse(sql.contains("CURRENT_DATE"), "回填渲染不能回退到滚动窗口");
         assertFalse(SqlTemplate.hasUnresolved(sql), sql);
         assertNotEquals(TransformSql.mergeBronzeIntoSilver(config(), 7), sql);

@@ -35,8 +35,24 @@ public final class TransformSql {
         Map<String, String> vars = vars(platformConfig);
         vars.put("event_time_filter", "event_time >= CURRENT_DATE() - INTERVAL " + (days - 1)
                 + " DAYS AND event_time < CURRENT_DATE() + INTERVAL 1 DAY");
-        vars.put("matched_condition", "s.event_time > t.event_time");
+        vars.put("matched_condition", newerEventOrContentCorrection());
         return one(SqlResources.TRANSFORM_MERGE, vars);
+    }
+
+    /**
+     * 允许更新 target 的条件：
+     * <ul>
+     *   <li>事件时间更新（{@code s.event_time > t.event_time}）；</li>
+     *   <li>同一 {@code event_time} 的内容纠正（重投改了 status/amount 等）：此时
+     *       {@code ROW_NUMBER} 已按 {@code ingest_time DESC} 选出新行，不能再被严格的
+     *       {@code >} 条件静默跳过；但内容完全相同的重复重投不更新，避免白刷 {@code updated_at}。</li>
+     * </ul>
+     */
+    private static String newerEventOrContentCorrection() {
+        return "s.event_time > t.event_time OR (s.event_time = t.event_time AND "
+                + "NOT (t.user_id <=> s.user_id AND t.merchant_id <=> s.merchant_id "
+                + "AND t.category <=> s.category AND t.amount <=> s.amount "
+                + "AND t.currency <=> s.currency AND t.status <=> s.status))";
     }
 
     /**
@@ -52,7 +68,7 @@ public final class TransformSql {
         Map<String, String> vars = vars(platformConfig);
         vars.put("event_time_filter", range.eventTimeFilter("event_time"));
         vars.put("matched_condition", "t.dt = " + range.startDateLiteral()
-                + " AND s.event_time > t.event_time");
+                + " AND (" + newerEventOrContentCorrection().trim() + ")");
         return one(SqlResources.TRANSFORM_MERGE, vars);
     }
 

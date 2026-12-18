@@ -19,6 +19,7 @@ import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * 把一次作业运行「盯」成一条 SSE 流：状态变了发 status，日志有新行发 log，跑完发 end 并关连接。
@@ -52,35 +53,55 @@ public class BatchWatcher {
     /** 同一 (runId, tail) 的 SSE 订阅共用一条轮询源，避免多标签页把状态库打爆 */
     private final ConcurrentMap<WatchKey, Flux<BatchEvent>> shared = new ConcurrentHashMap<>();
     /** 共享源最近一次 Status：share() 没有 replay，后开的订阅靠它补齐首帧 */
-    private final ConcurrentMap<WatchKey, BatchEvent.Status> latestStatusByKey = new ConcurrentHashMap<>();
+    private final ConcurrentMap<WatchKey, CachedStatus> latestStatusByKey = new ConcurrentHashMap<>();
 
     private record WatchKey(String id, int tail) {
+    }
+
+    /** owner 标识写入这份缓存的共享源，清理时只删自己写的那份，避免误删新源状态 */
+    private record CachedStatus(Object owner, BatchEvent.Status status) {
     }
 
     public Flux<BatchEvent> watch(String id, int tailLines) {
         int tail = Math.clamp(tailLines, 1, MAX_TAIL_LINES);
         WatchKey key = new WatchKey(id, tail);
-        // doFinally 挂在 share() 之前：最后一个订阅取消/源终态时只回调一次，正好清掉缓存；
-        // 若挂在 share() 之后，任意一个订阅离开就会误删还在用的共享流。
-        Flux<BatchEvent> source = shared.computeIfAbsent(key, ignored -> watchOnce(id, tail)
-                .doOnNext(event -> {
-                    if (event instanceof BatchEvent.Status status) {
-                        latestStatusByKey.put(key, status);
-                    }
-                })
-                .doFinally(signal -> {
-                    shared.remove(key);
-                    latestStatusByKey.remove(key);
-                })
-                .share());
         // share() 不重放历史：第二个标签页在作业 RUNNING 期间打开时，首帧 Status 早就发过了。
         // 这里给每个订阅者补一条缓存快照；第一个订阅者缓存为空，仍由共享源自己发首帧，不会重复。
-        return Flux.concat(
-                Flux.defer(() -> {
-                    BatchEvent.Status latest = latestStatusByKey.get(key);
-                    return latest == null ? Flux.<BatchEvent>empty() : Flux.<BatchEvent>just(latest);
-                }),
-                source);
+        // 共享源建在第二个 Flux.defer 里：订阅者在 replay 后立即取消（或只组装 watch() 不订阅）时
+        // 根本不会创建 shared 条目，否则 doFinally 永不触发，条目永久泄漏。
+        Flux<BatchEvent> replay = Flux.defer(() -> {
+            CachedStatus latest = latestStatusByKey.get(key);
+            return latest == null ? Flux.<BatchEvent>empty() : Flux.<BatchEvent>just(latest.status());
+        });
+        return Flux.concat(replay, Flux.defer(() -> sharedSource(key, id, tail)));
+    }
+
+    private Flux<BatchEvent> sharedSource(
+            WatchKey key,
+            String id,
+            int tail) {
+        return shared.computeIfAbsent(key, ignored -> {
+            Object owner = new Object();
+            AtomicReference<Flux<BatchEvent>> self = new AtomicReference<>();
+            // doFinally 挂在 share() 之前：最后一个订阅取消/源终态时只回调一次，正好清掉缓存；
+            // 只删自己那一份（按 owner 条件删除），避免旧源的清理回调误删新源写入的状态。
+            Flux<BatchEvent> source = watchOnce(id, tail)
+                    .doOnNext(event -> {
+                        if (event instanceof BatchEvent.Status status) {
+                            latestStatusByKey.put(key, new CachedStatus(owner, status));
+                        }
+                    })
+                    .doFinally(signal -> {
+                        Flux<BatchEvent> current = self.get();
+                        if (current != null && shared.remove(key, current)) {
+                            latestStatusByKey.computeIfPresent(key,
+                                    (ignoredKey, cached) -> cached.owner() == owner ? null : cached);
+                        }
+                    })
+                    .share();
+            self.set(source);
+            return source;
+        });
     }
 
     private Flux<BatchEvent> watchOnce(String id, int tail) {

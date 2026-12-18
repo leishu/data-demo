@@ -25,6 +25,7 @@ import org.apache.spark.sql.types.DataType;
 import org.apache.spark.sql.types.StructField;
 import org.apache.spark.sql.types.StructType;
 
+import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
@@ -32,8 +33,10 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 
@@ -131,14 +134,17 @@ public class IngestJob implements LakeJob {
                     + " 已覆盖今天(UTC) " + today + "，且没有重投落地日；按成功跳过（不是没数据）");
         } else {
             if (!redelivered.isEmpty()) {
-                System.out.println("[ingest] 检测到重投落地日（落地文件 mtime 晚于该日上次入湖）: "
+                System.out.println("[ingest] 检测到重投落地日（有新落地文件或文件时间晚于该日上次入湖）: "
                         + redelivered + "，随本次增量窗口一起重读");
             }
             System.out.println("[ingest] 读取窗口: " + window.get(0) + " ~ " + window.get(window.size() - 1)
                     + "（" + window.size() + " 天，bronze 水位线 source_dt=" + watermark
                     + " 之后 + 重投日）");
         }
+        TableRef bronze = TableRef.of(platformConfig, LakeTables.BRONZE_ORDERS);
         if (!backfill && window.isEmpty()) {
+            // 老表迁移与脏行清理不能等到有数据才跑：水位线已追平的“无新数据日”也要能补列/清旧行
+            prepareBronze(spark, platformConfig, bronze);
             return; // 已追平水位线：没有新落地日可读，重复调度不应报错（勾选「重跑全链路」时尤其重要）
         }
 
@@ -148,7 +154,6 @@ public class IngestJob implements LakeJob {
         IngestSchemaGuard.validate(raw.schema());
 
         System.out.println("[ingest] 窗口内文件 " + files.size() + " 个，写入 Iceberg bronze（按 event_time 重新分区）");
-        TableRef bronze = TableRef.of(platformConfig, LakeTables.BRONZE_ORDERS);
         // 先做非破坏性的加列，再清理旧行；任何 schema 不兼容都在写数据之前失败
         evolveBronzeSchema(spark, platformConfig, bronze, raw.schema());
         prepareBronze(spark, platformConfig, bronze);
@@ -477,31 +482,57 @@ public class IngestJob implements LakeJob {
     }
 
     /**
-     * 重投落地日 = 落地目录到达时刻仍晚于该日最近一次入湖时刻的日期。
+     * 重投落地日 = 落地目录出现尚未入过湖的 parquet 文件，或到达时刻仍晚于该日最近一次入湖时刻的日期。
      *
-     * <p>只返回不晚于水位线/今天的日期：水位线之后的新日期本来就在日常窗口里。
-     * 到达时刻沿用 readiness-scan 的口径（有 `_SUCCESS` 用它的 mtime，否则用最新 parquet 的 mtime），
-     * 保证与页面 LANDING 看到的「到达批次」是同一个事实，不另起一套判断。</p>
+     * <p>只返回不晚于水位线/今天的日期：水位线之后的新日期本来就在日常窗口里。</p>
+     *
+     * <p>不能只看 {@code _SUCCESS} 的 mtime：同日后续追加文件而不更新 marker 会漏检；
+     * 也不能只靠 mtime 比较：上游/Spark 时钟偏斜会每天误判为重投。所以先按文件名集合找出
+     * 「 bronze 里没记录过的文件」（纯内容差异，不受时钟影响），再把不晚于当前时刻的到达时间
+     * 作为同文件名覆盖重写的补充信号（超前 mtime 视为时钟不可信、丢弃该信号）。</p>
+     * <p>调用方只传入探针判定为可疑的落地日，未变化的旧日不展开明细。</p>
      */
     static List<LocalDate> redeliveredDays(
             Map<LocalDate, Long> landingArrivedMs,
             Map<LocalDate, Long> lastIngestMs,
+            Map<LocalDate, Set<String>> landingFiles,
+            Map<LocalDate, Set<String>> ingestedFiles,
             LocalDate watermark,
             LocalDate today) {
+        java.util.TreeSet<LocalDate> candidates = new java.util.TreeSet<>(landingArrivedMs.keySet());
+        candidates.addAll(landingFiles.keySet());
         List<LocalDate> result = new ArrayList<>();
-        for (Map.Entry<LocalDate, Long> entry : landingArrivedMs.entrySet()) {
-            LocalDate day = entry.getKey();
-            Long arrived = entry.getValue();
-            if (arrived == null || day.isAfter(today) || day.isAfter(watermark)) {
+        for (LocalDate day : candidates) {
+            if (day.isAfter(today) || day.isAfter(watermark)) {
                 continue;
             }
+            Long arrived = landingArrivedMs.get(day);
             Long lastIngest = lastIngestMs.get(day);
-            if (lastIngest == null || arrived > lastIngest) {
+            boolean hasNewFile = hasNewLandingFile(landingFiles.get(day), ingestedFiles.get(day));
+            boolean arrivedLater = arrived != null && (lastIngest == null || arrived > lastIngest);
+            if (hasNewFile || arrivedLater) {
                 result.add(day);
             }
         }
         Collections.sort(result);
         return result;
+    }
+
+    private static boolean hasNewLandingFile(
+            Set<String> landingFiles,
+            Set<String> ingestedFiles) {
+        if (landingFiles == null || landingFiles.isEmpty()) {
+            return false;
+        }
+        if (ingestedFiles == null || ingestedFiles.isEmpty()) {
+            return true;
+        }
+        for (String fileName : landingFiles) {
+            if (!ingestedFiles.contains(fileName)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** 读每个 source_dt 最近一次入湖时刻（epoch ms），用于识别重投的旧落地日。 */
@@ -530,19 +561,23 @@ public class IngestJob implements LakeJob {
     }
 
     /**
-     * 扫描落地区每个 {@code dt=} 目录的到达时刻（epoch ms）。
-     * 只关心不晚于水位线/今天的目录，避免为未来或无关目录白列文件。
+     * 轻量探针：只读根目录列表（目录 mtime）与各 dt 目录 {@code _SUCCESS} 的元数据，不递归列 parquet。
+     * 只有到达信号缺失/读失败/超前（时钟不可信）、从未入湖、或到达信号不早于上次入湖时刻的
+     * 「可疑日」才展开完整文件清单与 bronze 文件名集合比对，避免每天对全历史做递归枚举与全表扫描。
      */
-    private Map<LocalDate, Long> readLandingArrivalMs(
+    record LandingProbe(Long newestMs, boolean uncertain) {
+    }
+
+    private Map<LocalDate, LandingProbe> probeLandingDirs(
             SparkSession spark,
             String sourceUri,
             LocalDate watermark,
             LocalDate today) throws IOException {
         Path root = new Path(hadoopUri(sourceUri));
         FileSystem fileSystem = root.getFileSystem(spark.sparkContext().hadoopConfiguration());
-        Map<LocalDate, Long> arrivals = new LinkedHashMap<>();
+        Map<LocalDate, LandingProbe> probes = new LinkedHashMap<>();
         if (!fileSystem.exists(root) || !fileSystem.getFileStatus(root).isDirectory()) {
-            return arrivals;
+            return probes;
         }
         for (FileStatus status : fileSystem.listStatus(root)) {
             if (!status.isDirectory()) {
@@ -552,12 +587,51 @@ public class IngestJob implements LakeJob {
             if (day == null || day.isAfter(today) || day.isAfter(watermark)) {
                 continue;
             }
-            Long arrived = landingArrivalMs(fileSystem, status.getPath());
-            if (arrived != null) {
-                arrivals.put(day, arrived);
+            long newest = -1L;
+            boolean markerPresent = false;
+            boolean uncertain = false;
+            try {
+                FileStatus marker = fileSystem.getFileStatus(new Path(status.getPath(), "_SUCCESS"));
+                if (marker.isFile()) {
+                    markerPresent = true;
+                    newest = Math.max(newest, marker.getModificationTime());
+                }
+            } catch (FileNotFoundException ignored) {
+                // 上游未写 _SUCCESS：只能靠目录/文件 mtime
+            } catch (IOException e) {
+                // 读 marker 元数据失败：当作未知信号，进入明细比对
+                uncertain = true;
             }
+            long dirMtime = status.getModificationTime();
+            if (dirMtime > 0L) {
+                newest = Math.max(newest, dirMtime);
+            }
+            if ((!markerPresent && dirMtime <= 0L) || newest < 0L) {
+                uncertain = true;
+            }
+            probes.put(day, new LandingProbe(newest < 0L ? null : newest, uncertain));
         }
-        return arrivals;
+        return probes;
+    }
+
+    /**
+     * 该落地日是否需要展开完整文件清单：到达信号缺失/不可信、从未入湖、或到达信号不早于上次入湖
+     * （可能追加了文件、覆盖了同名文件或刷新了 marker）。
+     */
+    static boolean needsLandingDetail(
+            LandingProbe probe,
+            Long lastIngestMs,
+            long nowMs) {
+        if (probe.uncertain() || probe.newestMs() == null) {
+            return true;
+        }
+        if (probe.newestMs() > nowMs) {
+            return true; // 未来时间：到达信号会被丢弃，但仍需按文件名集合兜底
+        }
+        if (lastIngestMs == null) {
+            return true;
+        }
+        return probe.newestMs() >= lastIngestMs;
     }
 
     private List<LocalDate> redeliveredDays(
@@ -567,8 +641,76 @@ public class IngestJob implements LakeJob {
             LocalDate watermark,
             LocalDate today) throws IOException {
         Map<LocalDate, Long> lastIngest = readLastIngestMs(spark, platformConfig);
-        Map<LocalDate, Long> arrivals = readLandingArrivalMs(spark, sourceUri, watermark, today);
-        return redeliveredDays(arrivals, lastIngest, watermark, today);
+        Map<LocalDate, LandingProbe> probes = probeLandingDirs(spark, sourceUri, watermark, today);
+        long nowMs = System.currentTimeMillis();
+        List<LocalDate> suspicious = new ArrayList<>();
+        for (Map.Entry<LocalDate, LandingProbe> entry : probes.entrySet()) {
+            if (needsLandingDetail(entry.getValue(), lastIngest.get(entry.getKey()), nowMs)) {
+                suspicious.add(entry.getKey());
+            }
+        }
+        if (suspicious.isEmpty()) {
+            return List.of();
+        }
+        Collections.sort(suspicious);
+        Path root = new Path(hadoopUri(sourceUri));
+        FileSystem fileSystem = root.getFileSystem(spark.sparkContext().hadoopConfiguration());
+        Map<LocalDate, Long> arrivals = new LinkedHashMap<>();
+        Map<LocalDate, Set<String>> landingFiles = new LinkedHashMap<>();
+        for (LocalDate day : suspicious) {
+            LandingSnapshot snapshot = landingSnapshot(fileSystem, new Path(root, DT_PREFIX + day), nowMs);
+            if (snapshot.arrivedMs() != null) {
+                arrivals.put(day, snapshot.arrivedMs());
+            }
+            landingFiles.put(day, snapshot.fileNames());
+        }
+        Map<LocalDate, Set<String>> ingestedFiles =
+                readIngestedFileNames(spark, platformConfig, Set.copyOf(suspicious));
+        return redeliveredDays(arrivals, lastIngest, landingFiles, ingestedFiles, watermark, today);
+    }
+
+    /** bronze 里候选 source_dt 已入湖的源文件名（去掉目录，只比文件名）；按分区裁剪，避免全表拉回 driver。 */
+    private Map<LocalDate, Set<String>> readIngestedFileNames(
+            SparkSession spark,
+            PlatformConfig platformConfig,
+            Set<LocalDate> candidateDays) {
+        TableRef bronze = TableRef.of(platformConfig, LakeTables.BRONZE_ORDERS);
+        Map<LocalDate, Set<String>> ingestedFiles = new LinkedHashMap<>();
+        if (!spark.catalog().tableExists(bronze.fqn())) {
+            return ingestedFiles;
+        }
+        List<String> columns = Arrays.asList(spark.table(bronze.fqn()).columns());
+        if (!columns.contains("source_dt") || !columns.contains("source_file")) {
+            return ingestedFiles;
+        }
+        if (candidateDays == null || candidateDays.isEmpty()) {
+            return ingestedFiles;
+        }
+        String dayList = candidateDays.stream().sorted()
+                .map(day -> "DATE '" + day + "'")
+                .collect(java.util.stream.Collectors.joining(", "));
+        String sql = "SELECT DISTINCT source_dt, source_file FROM " + bronze.fqn()
+                + " WHERE source_dt IN (" + dayList + ") AND source_file IS NOT NULL";
+        for (Row row : spark.sql(sql).collectAsList()) {
+            if (row.isNullAt(0) || row.isNullAt(1)) {
+                continue;
+            }
+            String fileName = baseName(row.getString(1));
+            if (fileName.isEmpty()) {
+                continue;
+            }
+            ingestedFiles.computeIfAbsent(row.getDate(0).toLocalDate(), key -> new LinkedHashSet<>())
+                    .add(fileName);
+        }
+        return ingestedFiles;
+    }
+
+    private static String baseName(String path) {
+        if (path == null) {
+            return "";
+        }
+        int slash = path.lastIndexOf('/');
+        return slash < 0 ? path : path.substring(slash + 1);
     }
 
     private static LocalDate parseDtDirectory(String name) {
@@ -582,28 +724,52 @@ public class IngestJob implements LakeJob {
         }
     }
 
-    /** 到达时刻与 readiness-scan 同口径：`_SUCCESS` mtime 优先，否则最新 parquet 的 mtime。 */
-    private static Long landingArrivalMs(
+    /**
+     * 目录快照：parquet 文件名集合 + 到达时刻。
+     * 到达时刻取 {@code _SUCCESS} 与最新 parquet mtime 的较大值（避免 marker 未更新时漏检）；
+     * 超前当前时刻的 mtime 视为时钟不可信，丢弃到达时刻信号，避免把未来时间当成每天都重投。
+     */
+    private static LandingSnapshot landingSnapshot(
             FileSystem fileSystem,
-            Path directory) throws IOException {
+            Path directory,
+            long nowMs) throws IOException {
+        Set<String> fileNames = new LinkedHashSet<>();
+        long newest = -1L;
         Path marker = new Path(directory, "_SUCCESS");
         try {
             if (fileSystem.exists(marker)) {
-                return fileSystem.getFileStatus(marker).getModificationTime();
+                newest = Math.max(newest, fileSystem.getFileStatus(marker).getModificationTime());
             }
         } catch (IOException ignored) {
             // 读 _SUCCESS 元数据失败时退回 parquet mtime，与 readiness-scan 的降级一致
         }
-        long newest = -1L;
         RemoteIterator<LocatedFileStatus> iterator = fileSystem.listFiles(directory, true);
         while (iterator.hasNext()) {
             FileStatus status = iterator.next();
             String fileName = status.getPath().getName();
             if (status.isFile() && fileName.endsWith(PARQUET_SUFFIX) && !fileName.startsWith("_")) {
+                fileNames.add(fileName);
                 newest = Math.max(newest, status.getModificationTime());
             }
         }
-        return newest < 0L ? null : newest;
+        Long arrivedMs = trustedArrivalMs(newest < 0L ? null : newest, nowMs);
+        return new LandingSnapshot(arrivedMs, Set.copyOf(fileNames));
+    }
+
+    /**
+     * 时钟可信度校验：上游 mtime 晚于当前时刻时，说明时钟偏斜或未来时间不可信，
+     * 直接丢弃到达时间信号（返回 null），只保留文件名集合差异来判断重投；
+     * 不能把未来时间截成 now，也不能给几秒~几分钟的「容差」放行：否则在本地时钟追上之前
+     * 每次扫描都得到更新的“到达时刻”而反复重读同一批文件（每次补跑都会追加重复 bronze 行）。
+     */
+    static Long trustedArrivalMs(Long newestMs, long nowMs) {
+        if (newestMs == null || newestMs > nowMs) {
+            return null;
+        }
+        return newestMs;
+    }
+
+    private record LandingSnapshot(Long arrivedMs, Set<String> fileNames) {
     }
 
     /**

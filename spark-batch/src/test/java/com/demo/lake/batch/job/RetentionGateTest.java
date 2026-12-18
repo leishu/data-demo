@@ -45,6 +45,16 @@ class RetentionGateTest {
     }
 
     @Test
+    void 保留天数必须为正整数() {
+        for (String value : List.of("0", "-7")) {
+            IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+                    () -> new RetentionJob().run(null, config(null),
+                            Args.parse(new String[]{"--job", "retention", "--retention-days", value})));
+            assertTrue(error.getMessage().contains("--retention-days"), error.getMessage());
+        }
+    }
+
+    @Test
     void execute没有审批被拒() {
         BlockingJobException error = assertThrows(BlockingJobException.class,
                 () -> new RetentionJob().run(null, config(null),

@@ -1,13 +1,12 @@
 <script setup>
 import { computed, onMounted, onUnmounted } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
+import { useRoute } from 'vue-router'
 import { ElMessage } from 'element-plus/es/components/message/index.mjs'
 import { auth, logout } from '@/auth'
 import { refreshHealth, store } from '@/store'
 import { displayZone, fmtTime } from '@/utils'
 
 const route = useRoute()
-const router = useRouter()
 
 const NAV = [
   { key: '/query', label: '查询台', index: '1' },
@@ -82,8 +81,10 @@ onUnmounted(() => {
     <aside class="sidebar">
       <div class="brand">
         <span class="brand-mark" aria-hidden="true">
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"
-               stroke-linecap="round" stroke-linejoin="round">
+          <svg
+width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"
+               stroke-linecap="round" stroke-linejoin="round"
+>
             <path d="M12 3 3 7.5l9 4.5 9-4.5L12 3Z" />
             <path d="m3 12.5 9 4.5 9-4.5" />
             <path d="m3 17 9 4.5L21 17" />

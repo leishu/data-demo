@@ -159,7 +159,7 @@ mvn -pl lake-service -am package          # 必须 JDK 21
 | platform-common DDL/SQL | 重跑 `bin/dev-batch.sh --job fixture-source --conf conf/platform.fixture.properties` + `bin/dev-batch.sh --job all --conf conf/platform.fixture.properties`（集成测试也覆盖真实建表） |
 | spark-batch 作业逻辑 | `bin/test.sh -pl spark-batch` + `bin/dev-batch.sh --job <job>` |
 | lake-service 行为 | `bin/test.sh -pl lake-service`（JDK 21）+ `bin/smoke.sh`；要打产物用 `bin/build.sh -pl lake-service -am` |
-| lake-ui 页面 | `npm --prefix lake-ui run build`；本地联调用 `npm --prefix lake-ui run dev`（5173，/api 代理 8088）或 `npm --prefix lake-ui run mock`（无后端时 4173） |
+| lake-ui 页面 | `npm --prefix lake-ui run lint && npm --prefix lake-ui run typecheck && npm --prefix lake-ui run test && npm --prefix lake-ui run build`；本地联调用 `npm --prefix lake-ui run dev`（5173，/api 代理 8088）或 `npm --prefix lake-ui run mock`（无后端时 4173） |
 | 改时间/时区/日界相关代码 | `bin/test.sh -pl platform-common -Dtest=TimeSemanticsGuardTest` + `bin/test.sh -pl lake-service`；规则见 [docs/TIME_SEMANTICS.md](docs/TIME_SEMANTICS.md) |
 | 新增/改名类或变量 | `mvn -B -ntp validate`（Checkstyle 命名 + 格式门禁，含注解独占一行）+ `bin/test.sh -pl lake-service`（ArchUnit）；规则见 [docs/NAMING.md](docs/NAMING.md) / [docs/CODING_STANDARDS.md](docs/CODING_STANDARDS.md) |
 | 审计事件读写 / 审计库 / 链校验 | `bin/test.sh -pl lake-service -Dtest=AuditEventStoreTest,AuditEventWriterTest,AuditChainTest,AuditQueryServiceTest,AuditControllerTest,AuditAppendOnlyGuardTest`；真实服务：`bin/security-smoke.sh` + `bin/audit-verify.sh`（断链退出码 4）；DB 层 append-only 验收：`bin/infra.sh audit-roles && bin/audit-append-only-check.sh`（退出码 4 = 只追加被破坏；本地 `hive` 是超级用户，**不能**用它当验收） |

@@ -22,6 +22,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** 用 JDK 自带的 HttpServer 假扮 K8s API，验证提交、watch 终态与 Pod 日志搬运，不依赖真实集群 */
@@ -246,9 +247,24 @@ class KubernetesJobExecutorTest {
             exchange.getResponseBody().write(body);
             exchange.close();
         });
-        // 不给终态事件：模拟服务重启时 K8s Job 还在跑
-        server.createContext(prefix + "/lake-run-k8s4", exchange -> sendNdjson(exchange,
-                "{\"type\":\"ADDED\",\"object\":{\"metadata\":{\"name\":\"lake-run-k8s4\",\"resourceVersion\":\"1\"},\"status\":{}}}"));
+        // 不给终态事件：模拟服务重启时 K8s Job 还在跑；DELETE 后普通 GET 返回 404 表示已消失
+        server.createContext(prefix + "/lake-run-k8s4", exchange -> {
+            if ("DELETE".equals(exchange.getRequestMethod())) {
+                byte[] body = "{\"kind\":\"Job\"}".getBytes(StandardCharsets.UTF_8);
+                exchange.sendResponseHeaders(200, body.length);
+                exchange.getResponseBody().write(body);
+                exchange.close();
+                return;
+            }
+            String query = exchange.getRequestURI().getQuery();
+            if (query == null || !query.contains("watch=true")) {
+                exchange.sendResponseHeaders(404, -1);
+                exchange.close();
+                return;
+            }
+            sendNdjson(exchange,
+                    "{\"type\":\"ADDED\",\"object\":{\"metadata\":{\"name\":\"lake-run-k8s4\",\"resourceVersion\":\"1\"},\"status\":{}}}");
+        });
         server.createContext("/api/v1/namespaces/default/pods", exchange -> sendNdjson(exchange,
                 "{\"metadata\":{\"resourceVersion\":\"1\"},\"items\":[]}"));
         server.start();
@@ -275,6 +291,211 @@ class KubernetesJobExecutorTest {
             Thread.sleep(400);
             assertEquals(1, callbacks.get(), "watch 线程不能重复回调");
         } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void cancel删除Job失败必须返回false且不落终态() throws Exception {
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.setExecutor(Executors.newVirtualThreadPerTaskExecutor());
+        String prefix = "/apis/batch/v1/namespaces/default/jobs";
+        AtomicInteger deleteStatus = new AtomicInteger(500);
+        server.createContext(prefix, exchange -> {
+            int code = "DELETE".equals(exchange.getRequestMethod()) ? deleteStatus.get() : 201;
+            byte[] body = "{\"kind\":\"Job\"}".getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(code, body.length);
+            exchange.getResponseBody().write(body);
+            exchange.close();
+        });
+        // DELETE 成功后轮询确认 Job 已消失：GET 返回 404
+        server.createContext(prefix + "/lake-run-k8s6", exchange -> {
+            if ("DELETE".equals(exchange.getRequestMethod())) {
+                int code = deleteStatus.get();
+                byte[] body = "{\"kind\":\"Job\"}".getBytes(StandardCharsets.UTF_8);
+                exchange.sendResponseHeaders(code, body.length);
+                exchange.getResponseBody().write(body);
+                exchange.close();
+                return;
+            }
+            exchange.sendResponseHeaders(404, -1);
+            exchange.close();
+        });
+        server.start();
+        try {
+            LakeProperties properties = new LakeProperties();
+            properties.getBatch().getKubernetes().setApiUrl("http://127.0.0.1:" + server.getAddress().getPort());
+            properties.getBatch().getKubernetes().setTimeoutSeconds(30);
+            KubernetesJobExecutor executor = new KubernetesJobExecutor(properties, new RecordingLogStore());
+            BatchRun run = new BatchRun("run-k8s6", "show", "--job show", BatchRunStatus.RUNNING, null,
+                    Instant.now().minusSeconds(5), null, null, null, "执行中");
+            AtomicInteger callbacks = new AtomicInteger();
+            JobOutcomeListener listener = (ignoredRun, status, code, elapsed, message) -> callbacks.incrementAndGet();
+
+            assertFalse(executor.cancel(run, "lake-run-k8s6", listener), "DELETE 失败不能返回已停");
+            assertEquals(0, callbacks.get(), "删除失败不能落 ABORTED 假终态");
+
+            deleteStatus.set(200);
+            assertTrue(executor.cancel(run, "lake-run-k8s6", listener), "2xx 视为已删除");
+            assertEquals(1, callbacks.get());
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void 停机时删除Job失败不落ABORTED且保留RUNNING() throws Exception {
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.setExecutor(Executors.newVirtualThreadPerTaskExecutor());
+        String prefix = "/apis/batch/v1/namespaces/default/jobs";
+        server.createContext(prefix, exchange -> {
+            byte[] body = "{\"kind\":\"Job\"}".getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(201, body.length);
+            exchange.getResponseBody().write(body);
+            exchange.close();
+        });
+        server.createContext(prefix + "/lake-run-k8s7", exchange -> {
+            if ("DELETE".equals(exchange.getRequestMethod())) {
+                byte[] body = "{\"message\":\"boom\"}".getBytes(StandardCharsets.UTF_8);
+                exchange.sendResponseHeaders(500, body.length);
+                exchange.getResponseBody().write(body);
+                exchange.close();
+                return;
+            }
+            sendNdjson(exchange,
+                    "{\"type\":\"ADDED\",\"object\":{\"metadata\":{\"name\":\"lake-run-k8s7\",\"resourceVersion\":\"1\"},\"status\":{}}}");
+        });
+        server.createContext("/api/v1/namespaces/default/pods", exchange -> sendNdjson(exchange,
+                "{\"metadata\":{\"resourceVersion\":\"1\"},\"items\":[]}"));
+        server.start();
+        try {
+            LakeProperties properties = new LakeProperties();
+            properties.getBatch().getKubernetes().setApiUrl("http://127.0.0.1:" + server.getAddress().getPort());
+            properties.getBatch().getKubernetes().setTimeoutSeconds(30);
+            KubernetesJobExecutor executor = new KubernetesJobExecutor(properties, new RecordingLogStore());
+            BatchRun run = new BatchRun("run-k8s7", "show", "--job show", BatchRunStatus.RUNNING, null,
+                    Instant.now(), null, null, null, "执行中");
+            AtomicInteger callbacks = new AtomicInteger();
+            executor.start(run, (ignoredRun, resultStatus, exitCode, elapsed, message) -> callbacks.incrementAndGet());
+            Thread.sleep(300);
+
+            executor.shutdown();
+            Thread.sleep(400);
+            assertEquals(0, callbacks.get(), "删除 Job 失败不能落 ABORTED 假终态");
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void 等待超时且删除Job失败保留RUNNING并停止心跳() throws Exception {
+        AtomicInteger deletes = new AtomicInteger();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.setExecutor(Executors.newVirtualThreadPerTaskExecutor());
+        String prefix = "/apis/batch/v1/namespaces/default/jobs";
+        server.createContext(prefix, exchange -> {
+            String method = exchange.getRequestMethod();
+            if ("DELETE".equals(method)) {
+                deletes.incrementAndGet();
+                byte[] body = "{\"message\":\"boom\"}".getBytes(StandardCharsets.UTF_8);
+                exchange.sendResponseHeaders(500, body.length);
+                exchange.getResponseBody().write(body);
+                exchange.close();
+                return;
+            }
+            if ("POST".equals(method) && prefix.equals(exchange.getRequestURI().getPath())) {
+                byte[] body = "{\"kind\":\"Job\"}".getBytes(StandardCharsets.UTF_8);
+                exchange.sendResponseHeaders(201, body.length);
+                exchange.getResponseBody().write(body);
+                exchange.close();
+                return;
+            }
+            sendNdjson(exchange,
+                    "{\"type\":\"ADDED\",\"object\":{\"metadata\":{\"name\":\"lake-run-k8s8\",\"resourceVersion\":\"1\"},\"status\":{}}}");
+        });
+        server.createContext("/api/v1/namespaces/default/pods", exchange -> sendNdjson(exchange,
+                "{\"metadata\":{\"resourceVersion\":\"1\"},\"items\":[]}"));
+        server.start();
+        try {
+            LakeProperties properties = new LakeProperties();
+            properties.getBatch().getKubernetes().setApiUrl("http://127.0.0.1:" + server.getAddress().getPort());
+            properties.getBatch().getKubernetes().setTimeoutSeconds(1);
+            KubernetesJobExecutor executor = new KubernetesJobExecutor(properties, new RecordingLogStore());
+            BatchRun run = new BatchRun("run-k8s8", "show", "--job show", BatchRunStatus.RUNNING, null,
+                    Instant.now(), null, null, null, "执行中");
+            AtomicInteger callbacks = new AtomicInteger();
+            CountDownLatch untracked = new CountDownLatch(1);
+            executor.start(run, new JobOutcomeListener() {
+                @Override
+                public void completed(BatchRun ignoredRun, BatchRunStatus status, Integer exitCode,
+                                      long elapsedMs, String message) {
+                    callbacks.incrementAndGet();
+                }
+
+                @Override
+                public void untrack(BatchRun ignoredRun) {
+                    untracked.countDown();
+                }
+            });
+
+            assertTrue(untracked.await(5, TimeUnit.SECONDS),
+                    "超时且删除失败必须停止心跳交对账接管，而不是落 TIMEOUT 终态");
+            assertTrue(deletes.get() > 0, "超时后应先尝试删除 K8s Job");
+            assertEquals(0, callbacks.get(), "删除失败不能落 TIMEOUT 终态释放租约");
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void 快速取消遇到卡死删除时不阻塞调度器() throws Exception {
+        AtomicInteger deletes = new AtomicInteger();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.setExecutor(Executors.newVirtualThreadPerTaskExecutor());
+        String prefix = "/apis/batch/v1/namespaces/default/jobs";
+        server.createContext(prefix + "/lake-run-k8s9", exchange -> {
+            if ("DELETE".equals(exchange.getRequestMethod())) {
+                deletes.incrementAndGet();
+                byte[] body = "{\"kind\":\"Job\"}".getBytes(StandardCharsets.UTF_8);
+                exchange.sendResponseHeaders(200, body.length);
+                exchange.getResponseBody().write(body);
+                exchange.close();
+                return;
+            }
+            // DELETE 返回 2xx 但 GET 永远 200：模拟 finalizer 卡住、Job 一直不消失
+            byte[] body = "{\"kind\":\"Job\"}".getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(200, body.length);
+            exchange.getResponseBody().write(body);
+            exchange.close();
+        });
+        server.start();
+        KubernetesJobExecutor executor = null;
+        try {
+            LakeProperties properties = new LakeProperties();
+            properties.getBatch().getKubernetes().setApiUrl("http://127.0.0.1:" + server.getAddress().getPort());
+            properties.getBatch().getKubernetes().setTimeoutSeconds(30);
+            executor = new KubernetesJobExecutor(properties, new RecordingLogStore());
+            BatchRun run = new BatchRun("run-k8s9", "show", "--job show", BatchRunStatus.RUNNING, null,
+                    Instant.now().minusSeconds(5), null, null, null, "执行中");
+            AtomicInteger callbacks = new AtomicInteger();
+            JobOutcomeListener listener = (ignoredRun, status, code, elapsed, message) -> callbacks.incrementAndGet();
+
+            long firstStart = System.nanoTime();
+            assertFalse(executor.cancelQuick(run, "lake-run-k8s9", listener),
+                    "Job 未确认消失不能返回已停");
+            long firstMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - firstStart);
+            assertTrue(firstMs < 5_000, "调度路径快速取消不能同步等满 30s，实际 " + firstMs + "ms");
+
+            long secondStart = System.nanoTime();
+            assertFalse(executor.cancelQuick(run, "lake-run-k8s9", listener));
+            long secondMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - secondStart);
+            assertTrue(secondMs < 1_000, "后台确认未完成时再次快速取消应立即返回，实际 " + secondMs + "ms");
+            assertTrue(deletes.get() >= 1, "应已发起过删除");
+            assertEquals(0, callbacks.get(), "未确认消失不能落 ABORTED 终态");
+        } finally {
+            if (executor != null) {
+                executor.shutdown();
+            }
             server.stop(0);
         }
     }

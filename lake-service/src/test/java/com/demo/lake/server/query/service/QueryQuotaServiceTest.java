@@ -132,6 +132,23 @@ class QueryQuotaServiceTest {
     }
 
     @Test
+    void 已超限的快速拒绝不执行清理与写入() throws Exception {
+        QueryQuotaService quotas = service(1, 1, 30);
+        quotas.acquire("spam").block().close();
+        // 一条早已过期的窗口行：正常路径会 cleanup 删掉它，快速拒绝不应该顺手做写操作
+        try (
+                Connection conn = ds.getConnection();
+                Statement stmt = conn.createStatement()) {
+            stmt.executeUpdate("INSERT INTO lake_batch.query_windows (client, bucket_ms, used) "
+                    + "VALUES ('spam', 0, 5)");
+        }
+        assertEquals(2, windowRows("spam"));
+
+        assertThrows(QueryQuotaExceededException.class, () -> quotas.acquire("spam").block());
+        assertEquals(2, windowRows("spam"), "超限拒绝不应执行 cleanup/写放大");
+    }
+
+    @Test
     void 一次通知只唤醒一个等待者() {
         QueryQuotaService quotas = service(1, 10, 1000);
         List<Integer> woke = Collections.synchronizedList(new ArrayList<>());

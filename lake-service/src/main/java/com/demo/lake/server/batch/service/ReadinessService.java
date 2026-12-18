@@ -74,8 +74,13 @@ public class ReadinessService {
         String reason = text(row, 1);
         Long checkedMs = toLong(text(row, 2));
         Instant checkedAt = checkedMs == null ? null : Instant.ofEpochMilli(checkedMs);
-        // 信号过期检查
-        if (checkedAt != null && ttlMinutes > 0) {
+        // 信号过期检查：没有 checked_ms 就无法判断新鲜度，按 fail closed 视为过期，
+        // 不能让历史/手写的空时间戳 GATE 行永久放行
+        if (checkedAt == null) {
+            return new ReadinessView(false,
+                    List.of("STALE: 就绪信号缺少 checked_ms，无法判断是否过期"), null, source);
+        }
+        if (ttlMinutes > 0) {
             Instant expiry = Instant.now().minusSeconds(ttlMinutes * 60L);
             if (checkedAt.isBefore(expiry)) {
                 return new ReadinessView(false,

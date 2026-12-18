@@ -60,6 +60,13 @@ public class RetentionJob implements LakeJob {
             PlatformConfig platformConfig,
             Args args) {
         boolean dryRun = !args.flag("execute");
+        if (args.has("retention-days")) {
+            int overrideDays = args.getInt("retention-days", 0);
+            if (overrideDays <= 0) {
+                // 0/负数会让 cutoff 落到今天甚至未来，命中全部分区并真实删除；宁可让作业失败
+                throw new IllegalArgumentException("--retention-days 必须为正整数: " + overrideDays);
+            }
+        }
         String approval = null;
         if (!dryRun) {
             approval = BackupFreshnessGuard.requireApproval(args, LakeJobs.RETENTION);

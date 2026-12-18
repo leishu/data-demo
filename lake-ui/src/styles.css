@@ -217,6 +217,39 @@ a {
   color: var(--warn);
 }
 
+/* 监控日历（PipelineView / PipelineDayDrawer）父子共享的展示规则：
+   集中放全局，避免两份 scoped CSS 各写一遍后改一处漏一处。
+   其它页面的同名 scoped 规则带属性选择器、优先级更高，仍可各自覆盖。 */
+.note {
+  font-size: 11.5px;
+}
+
+.warn-line {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  line-height: 1.7;
+}
+
+.state-box {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 26px 8px;
+}
+
+.loading-icon {
+  font-size: 18px;
+  color: var(--accent);
+}
+
+/* 只限定监控日历本体与抽屉，避免改变其它页面的表格换行行为 */
+.pipeline .el-table th .cell,
+.el-drawer .el-table th .cell {
+  white-space: nowrap;
+}
+
 /* ---------------- 滚动条 ---------------- */
 
 ::-webkit-scrollbar {

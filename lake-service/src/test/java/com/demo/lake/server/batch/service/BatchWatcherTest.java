@@ -151,6 +151,23 @@ class BatchWatcherTest {
     }
 
     @Test
+    void 只组装不订阅不会泄漏共享源缓存条目() throws Exception {
+        LakeProperties properties = new LakeProperties();
+        BatchJobServiceTest.InMemoryRunStateStore store = new BatchJobServiceTest.InMemoryRunStateStore();
+        BatchJobServiceTest.InMemoryLogStore logStore = new BatchJobServiceTest.InMemoryLogStore();
+        BatchJobService jobs = new BatchJobService(properties, null, store, logStore, new BatchIdentity(),
+                new RunningRunRegistry(), null, null, null, null, Schedulers.boundedElastic());
+        BatchWatcher watcher = new BatchWatcher(jobs, logStore, Schedulers.boundedElastic());
+
+        watcher.watch("watch-lazy", 40);
+
+        java.lang.reflect.Field shared = BatchWatcher.class.getDeclaredField("shared");
+        shared.setAccessible(true);
+        assertTrue(((java.util.Map<?, ?>) shared.get(watcher)).isEmpty(),
+                "watch() 组装阶段不能预先创建 shared 条目，否则未订阅时 doFinally 永不触发");
+    }
+
+    @Test
     void 终态前循环读空超过两批的日志() {
         BatchJobServiceTest.InMemoryRunStateStore store = new BatchJobServiceTest.InMemoryRunStateStore();
         // 首帧只回放一行，剩下的 899 行要靠终态前循环抽干（每批 200）

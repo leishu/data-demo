@@ -199,7 +199,7 @@ async function loadRetention() {
     })
     retentionRows.value = page?.items || []
     retentionTotal.value = page?.total || 0
-  } catch (e) {
+  } catch {
     // 保留审计是补充信息：读不到就当空列表，不挡质量页
     retentionRows.value = []
     retentionTotal.value = 0
@@ -212,7 +212,7 @@ async function loadLineage() {
       limit: runsPageSize.value,
       offset: offsetOf(runsPageNumber.value, runsPageSize.value)
     })
-  } catch (e) {
+  } catch {
     lineage.value = null
   }
 }
@@ -331,7 +331,9 @@ onMounted(load)
                 v-model="showAll"
                 size="small"
                 @change="onShowAllChange"
-              >显示全部</el-checkbox>
+              >
+显示全部
+</el-checkbox>
               <el-button size="small" text :loading="loading" @click="load">刷新</el-button>
             </div>
           </div>
@@ -385,8 +387,10 @@ onMounted(load)
           </el-table-column>
           <el-table-column prop="runId" label="运行" min-width="170">
             <template #default="{ row }">
-              <a class="run-link mono" :href="runHref(row.runId)"
-                 :title="row.snapshotId ? `快照 ${row.snapshotId}` : ''">{{ row.runId }}</a>
+              <a
+class="run-link mono" :href="runHref(row.runId)"
+                 :title="row.snapshotId ? `快照 ${row.snapshotId}` : ''"
+>{{ row.runId }}</a>
             </template>
           </el-table-column>
           <el-table-column prop="checkedMs" label="时间" width="160">
@@ -440,15 +444,19 @@ onMounted(load)
               <line :x1="0" :x2="SPARK_W" :y1="thresholdY()" :y2="thresholdY()" class="spark-threshold" />
               <polyline :points="sparkPoints()" class="spark-line" />
               <a v-for="(p, i) in trend.data.points" :key="p.logicalDate" :href="runHref(p.runId)">
-                <circle :cx="sparkX(i, trend.data.points.length)" :cy="sparkY(p.observed)"
-                        :r="p.passed ? 2.5 : 3.5" :class="['spark-dot', p.passed ? 'ok' : 'bad']">
+                <circle
+:cx="sparkX(i, trend.data.points.length)" :cy="sparkY(p.observed)"
+                        :r="p.passed ? 2.5 : 3.5" :class="['spark-dot', p.passed ? 'ok' : 'bad']"
+>
                   <title>{{ fmtDay(p.logicalDate) }} · observed={{ num(p.observed) }} · {{ p.runId }}</title>
                 </circle>
               </a>
             </svg>
             <div class="trend-points">
-              <a v-for="p in trend.data.points" :key="p.logicalDate" class="trend-point mono"
-                 :href="runHref(p.runId)">
+              <a
+v-for="p in trend.data.points" :key="p.logicalDate" class="trend-point mono"
+                 :href="runHref(p.runId)"
+>
                 {{ fmtDay(p.logicalDate) }} · {{ num(p.observed) }}{{ p.passed ? '' : ' ✗' }}
               </a>
             </div>

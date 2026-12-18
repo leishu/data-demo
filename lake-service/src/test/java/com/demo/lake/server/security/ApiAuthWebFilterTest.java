@@ -81,6 +81,21 @@ class ApiAuthWebFilterTest {
     }
 
     @Test
+    void 编码路径与matrix参数按解码后口径匹配角色() {
+        assertEquals("/api/audit/sql/e1", ApiAuthWebFilter.canonicalPath("/api/%61udit/sql/e1"));
+        assertEquals("/api/audit/sql/e1", ApiAuthWebFilter.canonicalPath("/api/audit;v=1/sql/e1"));
+        assertEquals(List.of("AUDITOR"), ApiAuthWebFilter.requiredRoles(
+                ApiAuthWebFilter.canonicalPath("/api/%61udit/sql/e1"), HttpMethod.GET));
+        assertEquals(List.of("BATCH"), ApiAuthWebFilter.requiredRoles(
+                ApiAuthWebFilter.canonicalPath("/api/%62atch/runs/r1/cancel"), HttpMethod.POST));
+        assertNull(ApiAuthWebFilter.canonicalPath("/ui/../api/audit/sql/e1"));
+        assertNull(ApiAuthWebFilter.canonicalPath("/api/%2e%2e/audit/sql/e1"));
+        assertNull(ApiAuthWebFilter.canonicalPath("/api/audit/sql/a%2Fb"));
+        assertNull(ApiAuthWebFilter.canonicalPath("/api//audit/sql/e1"));
+        assertNull(ApiAuthWebFilter.canonicalPath("/api/%zz"));
+    }
+
+    @Test
     void 静态页面和探针公开其它接口私有() {
         assertTrue(ApiAuthWebFilter.isPublic("/"));
         assertTrue(ApiAuthWebFilter.isPublic("/ui/assets/index.js"));

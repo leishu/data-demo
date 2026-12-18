@@ -1,0 +1,359 @@
+import { reactive } from 'vue'
+import { flushPromises, mount } from '@vue/test-utils'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+const mocks = vi.hoisted(() => ({
+  pipelineCalendar: vi.fn(),
+  pipelineDay: vi.fn(),
+  replace: vi.fn(() => Promise.resolve()),
+  copyText: vi.fn(() => Promise.resolve()),
+  success: vi.fn(),
+  error: vi.fn(),
+  info: vi.fn(),
+  warning: vi.fn()
+}))
+
+const route = reactive({ path: '/pipeline', query: {} })
+
+vi.mock('vue-router', () => ({
+  useRoute: () => route,
+  useRouter: () => ({ replace: mocks.replace })
+}))
+
+vi.mock('@/api', () => ({
+  api: {
+    pipelineCalendar: (...args) => mocks.pipelineCalendar(...args),
+    pipelineDay: (...args) => mocks.pipelineDay(...args)
+  }
+}))
+
+vi.mock('@/utils', async (importOriginal) => {
+  const actual = await importOriginal()
+  return { ...actual, copyText: (...args) => mocks.copyText(...args) }
+})
+
+vi.mock('element-plus/es/components/message/index.mjs', () => ({
+  ElMessage: {
+    success: (...args) => mocks.success(...args),
+    error: (...args) => mocks.error(...args),
+    info: (...args) => mocks.info(...args),
+    warning: (...args) => mocks.warning(...args)
+  }
+}))
+
+import PipelineView from './PipelineView.vue'
+
+const T0 = Date.parse('2026-12-11T08:00:00Z')
+
+function calendarPayload() {
+  return {
+    source: 'orders',
+    from: '2026-12-10',
+    to: '2026-12-11',
+    generatedAt: T0,
+    view: 'MATRIX',
+    kpi: { today: {}, range: { bizDates: 2 }, scan: {} },
+    warnings: [],
+    scanReminders: [],
+    calendar: { weeks: [] },
+    days: [
+      {
+        date: '2026-12-11',
+        future: false,
+        overdue: false,
+        cells: [
+          {
+            layer: 'LANDING',
+            status: 'OK',
+            files: 2,
+            bytes: 2048,
+            ready: true,
+            arrivedMs: T0 - 7200000,
+            firstTimeMs: T0 - 7200000,
+            lastTimeMs: T0 - 7200000,
+            rounds: 1,
+            checkedAt: T0 - 3600000,
+            stale: false
+          },
+          {
+            layer: 'ODS',
+            status: 'OK',
+            ingestRows: 10,
+            batches: 1,
+            bizRows: 10,
+            distinctOrders: 10,
+            lastIngestMs: T0 - 3600000
+          },
+          { layer: 'DWD', status: 'OK', rows: 10, lastUpdatedMs: T0 - 1800000, lastWriteBasis: 'FIRST_DONE' },
+          { layer: 'ADS', status: 'OK', rows: 3, orderCnt: 10, gmv: 100, lastUpdatedMs: T0 - 900000, lastWriteBasis: 'FIRST_DONE' }
+        ],
+        run: { count: 1, failed: false, lastStatus: 'SUCCEEDED', lastFinishedMs: T0 - 800000 },
+        dq: { status: 'PASS', checks: 12, failed: 0 },
+        latency: { arriveToDwdMs: 3600000, arriveToAdsMs: 5400000 },
+        completion: { doneMs: T0 - 900000, layer: 'ADS', basis: 'FIRST_DONE' }
+      }
+    ]
+  }
+}
+
+function detailPayload(date = '2026-12-11', marker = '2026-12-11') {
+  return {
+    source: 'orders',
+    date,
+    future: false,
+    overdue: true,
+    cells: [
+      {
+        layer: 'LANDING',
+        status: 'OK',
+        files: 2,
+        bytes: 2048,
+        ready: true,
+        arrivedMs: T0 - 7200000,
+        firstTimeMs: T0 - 7200000,
+        lastTimeMs: T0 - 7200000,
+        rounds: 1,
+        checkedAt: T0 - 3600000,
+        stale: false,
+        lastWriteBasis: 'FIRST_DONE'
+      },
+      {
+        layer: 'ODS',
+        status: 'OK',
+        ingestRows: 10,
+        batches: 1,
+        bizRows: 10,
+        distinctOrders: 10,
+        lastIngestMs: T0 - 3600000,
+        rounds: 1,
+        lastWriteBasis: 'FIRST_DONE'
+      },
+      { layer: 'DWD', status: 'PARTIAL', rows: 10, lastUpdatedMs: T0 - 1800000, lastWriteBasis: 'FIRST_DONE', rounds: 1 },
+      { layer: 'ADS', status: 'OK', rows: 3, orderCnt: 10, gmv: 100, lastUpdatedMs: T0 - 900000, lastWriteBasis: 'FIRST_DONE', rounds: 1 }
+    ],
+    warnings: [
+      { layer: 'RECONCILE', code: 'QUERY_FAILED', message: '对账查询失败' },
+      { layer: 'RUN', code: 'QUERY_CANCELLED', message: '运行查询被取消' }
+    ],
+    scanReminder: {
+      message: '有新数据但缺少 readiness-scan 库存',
+      evidence: 'bronze 最新入湖晚于库存扫描',
+      checkedAt: T0 - 3600000
+    },
+    reconcile: {
+      expected: 10,
+      dupEvents: 1,
+      movedOut: 0,
+      cancelled: 0,
+      lateMissing: 0,
+      staleMissing: 1,
+      staleRows: 0,
+      goldOrderCntDelta: 0,
+      goldGmvDelta: 0.12
+    },
+    latency: { arriveToDwdMs: 3600000, arriveToAdsMs: 5400000 },
+    runs: [
+      {
+        runId: 'run-123',
+        job: 'transform',
+        status: 'SUCCEEDED',
+        exitCode: 0,
+        durationMs: 12345,
+        startedMs: T0 - 2000000,
+        finishedMs: T0 - 1980000,
+        message: 'ok'
+      },
+      {
+        runId: 'run-fail',
+        job: 'transform',
+        status: 'FAILED',
+        exitCode: 1,
+        durationMs: 5000,
+        startedMs: T0 - 1000000,
+        finishedMs: T0 - 995000,
+        failureClass: 'RETRYABLE',
+        message: 'boom'
+      }
+    ],
+    dq: [
+      { check: 'bronze_duplicate_rate', severity: 'WARN', observed: 1, threshold: 3, passed: true, detail: '' }
+    ],
+    landingScans: [
+      { arrivedMs: T0 - 7200000, files: 2, bytes: 2048, ready: true, checkedMs: T0 - 7200000 },
+      { arrivedMs: T0 - 7200000, files: 2, bytes: 2048, ready: true, checkedMs: T0 - 3600000 }
+    ],
+    bronzeBatches: [{ runId: 'ingest-1', rows: 10, firstIngest: T0 - 3600000 }],
+    layerWrites: [{ layer: 'DWD', basis: 'FIRST_DONE', atMs: T0 - 1800000, runId: 'run-123' }],
+    unattributedBronzeRows: 0,
+    nextAction: `建议回填 ${marker}\nbin/dev-batch.sh --job transform --logical-date ${date}`
+  }
+}
+
+function deferred() {
+  let resolve
+  let reject
+  const promise = new Promise((res, rej) => {
+    resolve = res
+    reject = rej
+  })
+  return { promise, resolve, reject }
+}
+
+const mountedWrappers = []
+
+function mountView() {
+  const wrapper = mount(PipelineView, {
+    attachTo: document.body,
+    global: {
+      // teleport 用桩避免抽屉挂到 body 外；transition 保持真实，关闭按钮要经过 leave 钩子才 emit close
+      stubs: { teleport: true, transition: false }
+    }
+  })
+  mountedWrappers.push(wrapper)
+  return wrapper
+}
+
+async function openFirstRow(wrapper) {
+  const cell = wrapper.find('.tl-cell')
+  expect(cell.exists()).toBe(true)
+  await cell.trigger('click')
+  await flushPromises()
+}
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  route.query = {}
+  document.body.innerHTML = ''
+  mocks.pipelineCalendar.mockResolvedValue(calendarPayload())
+  mocks.pipelineDay.mockResolvedValue(detailPayload())
+})
+
+afterEach(() => {
+  // 某个用例中途断言失败时也要卸载，避免 60s 轮询定时器残留到后续用例
+  while (mountedWrappers.length) {
+    const wrapper = mountedWrappers.pop()
+    if (wrapper?.vm) wrapper.unmount()
+  }
+})
+
+describe('PipelineView 单日抽屉关键交互', () => {
+  it('点击矩阵格打开抽屉并展示单日详情、告警与对账/批次/下一步', async () => {
+    const wrapper = mountView()
+    await flushPromises()
+
+    await openFirstRow(wrapper)
+
+    expect(mocks.pipelineDay).toHaveBeenCalledWith('2026-12-11', 'orders', expect.any(AbortSignal))
+    expect(document.body.textContent).toContain('2026年12月11日 明细')
+    expect(document.body.textContent).toContain('本次单日查询有降级')
+    expect(document.body.textContent).toContain('有失败运行')
+    expect(document.body.textContent).toContain('该处理却没处理')
+    expect(document.body.textContent).toContain('run-123')
+    expect(document.body.textContent).toContain('bronze_duplicate_rate')
+    expect(document.body.textContent).toContain('共 1 批到达')
+    expect(document.body.textContent).toContain('复制命令')
+  })
+
+  it('详情读取失败时展示错误，点重试后重新拉取并展示数据', async () => {
+    mocks.pipelineDay.mockRejectedValueOnce({
+      code: 'CLIENT_NETWORK',
+      status: 503,
+      message: '服务暂不可用',
+      hint: '稍后重试',
+      traceId: 'trace-1',
+      retryable: true
+    })
+    const wrapper = mountView()
+    await flushPromises()
+    await openFirstRow(wrapper)
+
+    expect(document.body.textContent).toContain('单日详情读取失败')
+    expect(document.body.textContent).toContain('服务暂不可用')
+    expect(mocks.pipelineDay).toHaveBeenCalledTimes(1)
+
+    const retry = [...document.body.querySelectorAll('button')].find((button) => button.textContent.includes('重试'))
+    expect(retry).toBeTruthy()
+    retry.click()
+    await flushPromises()
+
+    expect(mocks.pipelineDay).toHaveBeenCalledTimes(2)
+    expect(document.body.textContent).toContain('四层状态')
+  })
+
+  it('复制下一步命令会调用剪贴板并给出结果提示', async () => {
+    const wrapper = mountView()
+    await flushPromises()
+    await openFirstRow(wrapper)
+
+    const copy = [...document.body.querySelectorAll('button')].find((button) => button.textContent.includes('复制命令'))
+    expect(copy).toBeTruthy()
+    copy.click()
+    await flushPromises()
+
+    expect(mocks.copyText).toHaveBeenCalledWith('bin/dev-batch.sh --job transform --logical-date 2026-12-11')
+    expect(mocks.success).toHaveBeenCalledWith('已复制命令，可到终端执行')
+  })
+
+  it('打开抽屉会写 URL 的 date 参数，点关闭按钮后清空详情并移除 date', async () => {
+    const wrapper = mountView()
+    await flushPromises()
+    await openFirstRow(wrapper)
+    expect(route.path).toBe('/pipeline')
+    expect(mocks.replace).toHaveBeenCalledWith(expect.objectContaining({
+      path: '/pipeline',
+      query: expect.objectContaining({ date: '2026-12-11' })
+    }))
+
+    const drawer = wrapper.findComponent({ name: 'ElDrawer' })
+    expect(drawer.exists()).toBe(true)
+    const closeButton = document.body.querySelector('.el-drawer__close-btn')
+    expect(closeButton).toBeTruthy()
+    closeButton.click()
+    await flushPromises()
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    await flushPromises()
+
+    expect(document.body.textContent).not.toContain('四层状态')
+    const lastUrl = mocks.replace.mock.calls.at(-1)[0]
+    expect(lastUrl.path).toBe('/pipeline')
+    expect(lastUrl.query.date).toBeUndefined()
+  })
+
+  it('初始 URL 带 date 时自动打开对应单日抽屉', async () => {
+    route.query = { date: '2026-12-10' }
+    const wrapper = mountView()
+    await flushPromises()
+    await flushPromises()
+
+    expect(mocks.pipelineDay).toHaveBeenCalledWith('2026-12-10', 'orders', expect.any(AbortSignal))
+    expect(wrapper.findComponent({ name: 'ElDrawer' }).props('modelValue')).toBe(true)
+    expect(document.body.textContent).toContain('2026年12月10日 明细')
+    expect(document.body.textContent).toContain('四层状态')
+  })
+
+  it('快速切换日期时，先发出的旧请求晚到不会覆盖当前日期的详情', async () => {
+    const first = deferred()
+    const second = deferred()
+    mocks.pipelineDay.mockImplementationOnce(() => first.promise)
+    mocks.pipelineDay.mockImplementationOnce(() => second.promise)
+    const wrapper = mountView()
+    await flushPromises()
+    await openFirstRow(wrapper)
+    expect(mocks.pipelineDay).toHaveBeenCalledTimes(1)
+
+    // 模拟切换到另一天：路由 query 变化会触发 openDrawer
+    route.query = { date: '2026-12-10' }
+    await flushPromises()
+    expect(mocks.pipelineDay).toHaveBeenCalledTimes(2)
+    expect(mocks.pipelineDay).toHaveBeenLastCalledWith('2026-12-10', 'orders', expect.any(AbortSignal))
+
+    second.resolve(detailPayload('2026-12-10', 'NEW-10'))
+    await flushPromises()
+    expect(document.body.textContent).toContain('NEW-10')
+
+    first.resolve(detailPayload('2026-12-11', 'STALE-11'))
+    await flushPromises()
+    expect(document.body.textContent).toContain('NEW-10')
+    expect(document.body.textContent).not.toContain('STALE-11')
+  })
+})

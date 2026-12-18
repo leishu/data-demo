@@ -237,6 +237,22 @@ class ApiAuthWebFilterContractTest {
     }
 
     @Test
+    void 百分号编码路径不能绕过角色限制() {
+        // MockServerHttpRequest.get(String) 会把 % 再编码成 %25，这里用已编码的 URI 直接构造
+        ServerWebExchange encoded = exchange(MockServerHttpRequest.method(
+                        org.springframework.http.HttpMethod.GET,
+                        java.net.URI.create("/api/%61udit/sql/e1"))
+                .header("Authorization", basic("viewer", "viewer")));
+        assertEquals(HttpStatus.FORBIDDEN, status(encoded));
+
+        ServerWebExchange matrix = exchange(MockServerHttpRequest.method(
+                        org.springframework.http.HttpMethod.GET,
+                        java.net.URI.create("/api/audit;v=1/sql/e1"))
+                .header("Authorization", basic("viewer", "viewer")));
+        assertEquals(HttpStatus.FORBIDDEN, status(matrix));
+    }
+
+    @Test
     void 链校验端点只给AUDITOR() {
         assertEquals(List.of("AUDITOR"), ApiAuthWebFilter.requiredRoles("/api/audit/verify", null));
         assertEquals(List.of("QUERY", "AUDITOR"), ApiAuthWebFilter.requiredRoles("/api/audit", null));

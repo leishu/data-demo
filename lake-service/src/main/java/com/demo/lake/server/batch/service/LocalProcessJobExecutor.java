@@ -192,24 +192,6 @@ public class LocalProcessJobExecutor implements JobExecutor {
         return true;
     }
 
-    @Override
-    public void cancel(String handle) {
-        if (handle == null || !handle.startsWith("pid:")) {
-            return;
-        }
-        try {
-            long pid = Long.parseLong(handle.substring(4));
-            active.values().stream()
-                    .filter(job -> job.process().pid() == pid)
-                    .forEach(job -> {
-                        job.complete(BatchRunStatus.ABORTED, null, "用户取消作业");
-                        job.process().destroyForcibly();
-                    });
-        } catch (NumberFormatException e) {
-            log.warn("非法本地进程句柄: {}", handle);
-        }
-    }
-
     @PreDestroy
     void shutdown() {
         active.forEach((runId, job) -> {

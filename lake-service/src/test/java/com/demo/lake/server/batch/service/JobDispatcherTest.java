@@ -8,8 +8,11 @@ import com.demo.lake.server.batch.model.PipelineLease;
 import com.demo.lake.server.batch.store.PipelineLeaseStore;
 import com.demo.lake.server.batch.store.RunningRunRegistry;
 import com.demo.lake.server.config.LakeProperties;
+import com.demo.lake.server.observability.model.AuditContext;
+import com.demo.lake.server.observability.model.AuditEvent;
 import com.demo.lake.server.observability.service.AuditService;
 import com.demo.lake.server.observability.service.LakeMetrics;
+import com.demo.lake.server.observability.store.AuditBuffer;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import com.demo.lake.server.exception.ApiException;
 import com.demo.lake.server.exception.ErrorCode;
@@ -25,6 +28,7 @@ import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** 取消入口的状态语义：排队中可直接取消，本地跨实例取消必须明确拒绝 */
 class JobDispatcherTest {
@@ -147,6 +151,89 @@ class JobDispatcherTest {
         assertEquals(1, auditEvents.stream().filter("batch.lease_quarantined"::equals).count(),
                 "同一 (lockKey, owner) 只记一次: " + auditEvents);
         assertEquals(2, events.stream().filter("cancel"::equals).count(), "每轮仍要重试终止旧执行器");
+    }
+
+    @Test
+    void 句柄写入失败且停不掉执行体时不能释放租约() {
+        BatchJobServiceTest.InMemoryRunStateStore store = new BatchJobServiceTest.InMemoryRunStateStore() {
+            @Override
+            public void setHandle(String runId, String handle) {
+                throw new IllegalStateException("state db down");
+            }
+        };
+        RunningRunRegistry liveRuns = new RunningRunRegistry();
+        store.insert(new BatchRun("queued-h1", LakeJobs.TRANSFORM, "--job transform", BatchRunStatus.QUEUED, null,
+                Instant.now(), null, null, null, "已排队"), "svc-a");
+        List<String> events = new ArrayList<>();
+        JobExecutor executor = new JobExecutor() {
+            @Override
+            public String start(
+                    BatchRun run,
+                    JobOutcomeListener listener) {
+                return "pid:42";
+            }
+
+            @Override
+            public boolean cancel(
+                    BatchRun run,
+                    String handle,
+                    JobOutcomeListener listener) {
+                events.add("cancel:" + handle);
+                return false;
+            }
+        };
+        JobDispatcher dispatcher = newDispatcher(store, null, liveRuns, Map.of("local", executor));
+
+        dispatcher.dispatch();
+
+        assertEquals(List.of("cancel:pid:42"), events, "句柄落库失败必须尝试中止已启动作业");
+        assertEquals(BatchRunStatus.RUNNING, store.find("queued-h1").orElseThrow().status(),
+                "停不掉时不能写 FAILED 释放租约/名额");
+        assertTrue(liveRuns.snapshot().isEmpty(),
+                "停不掉时必须摘出心跳集合，否则每轮 heartbeat 会续命让对账永远选不中");
+    }
+
+    @Test
+    void 取消已终态记录也记noop审计() {
+        BatchJobServiceTest.InMemoryRunStateStore store = new BatchJobServiceTest.InMemoryRunStateStore();
+        RunningRunRegistry liveRuns = new RunningRunRegistry();
+        store.insert(new BatchRun("done-c1", LakeJobs.INIT, "--job init", BatchRunStatus.SUCCEEDED, null,
+                Instant.now(), null, null, null, "已完成"), "svc-a");
+        AuditBuffer buffer = new AuditBuffer();
+        JobDispatcher dispatcher = newDispatcher(store, null, liveRuns, Map.of(), new AuditService(buffer));
+
+        dispatcher.cancel("done-c1", "alice", AuditContext.system());
+
+        AuditEvent event = buffer.recent(5).stream()
+                .filter(item -> "batch.cancel".equals(item.event()))
+                .findFirst().orElseThrow();
+        assertEquals("noop", event.fields().get("outcome"));
+        assertEquals("already-terminal", event.fields().get("reason"));
+        assertEquals("SUCCEEDED", event.fields().get("previous_status"));
+    }
+
+    @Test
+    void 用户取消作业记下真实操作者与请求上下文() {
+        BatchJobServiceTest.InMemoryRunStateStore store = new BatchJobServiceTest.InMemoryRunStateStore();
+        RunningRunRegistry liveRuns = new RunningRunRegistry();
+        store.insert(new BatchRun("queued-c1", LakeJobs.INIT, "--job init", BatchRunStatus.QUEUED, null,
+                Instant.now(), null, null, null, "已排队"), "svc-a");
+        AuditBuffer buffer = new AuditBuffer();
+        AuditService audit = new AuditService(buffer);
+        JobDispatcher dispatcher = newDispatcher(store, null, liveRuns, Map.of(), audit);
+
+        dispatcher.cancel("queued-c1", "alice",
+                new AuditContext(List.of("BATCH"), "10.1.2.3", AuditContext.IP_SOURCE_SOCKET,
+                        "req-9", "inst-1", null));
+
+        AuditEvent event = buffer.recent(5).stream()
+                .filter(item -> "batch.cancel".equals(item.event()))
+                .findFirst().orElseThrow();
+        assertEquals("alice", event.actor(), "取消审计要记真实用户，不是 batch-service");
+        assertEquals("BATCH", event.fields().get("roles"));
+        assertEquals("10.1.2.3", event.fields().get("client_ip"));
+        assertEquals("req-9", event.fields().get("request_id"));
+        assertEquals("cancelled", event.fields().get("outcome"));
     }
 
     private static AuditService recordingAudit(

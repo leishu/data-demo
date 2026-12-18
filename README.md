@@ -335,6 +335,9 @@ open http://localhost:8088/swagger-ui.html # 接口文档（OpenAPI 3 / Swagger 
 bin/build-ui.sh                    # 首次会 npm install，然后 vite build
 npm --prefix lake-ui run dev       # 开发模式 5173，/api 与 /actuator 代理到 8088
 npm --prefix lake-ui run mock      # 没有 Trino / Docker 时：4173 起个假后端，纯验前端
+npm --prefix lake-ui run lint      # ESLint（Vue + JS）
+npm --prefix lake-ui run typecheck # vue-tsc 类型检查
+npm --prefix lake-ui run test      # Vitest 单测（如 PipelineView 纯函数口径）
 ```
 
 `bin/build.sh` 会先构建前端再打包；只编后端时用 `SKIP_UI=1 bin/build.sh`（认不到 node 也会自动跳过）。
@@ -452,7 +455,7 @@ bin/stack.sh down        # 停服务与 infra，保留数据卷
 
 - **CI（`.github/workflows/ci.yml`）**：PR / push 跑 JDK 21 + Node 22 的 `mvn verify`
   （含 Spark 真实建表/MERGE/加列/清理快照的集成测试），并归档 surefire 报告与 jar；
-  `master/main` 和手动触发额外跑 E2E：先起 Postgres/MinIO/HMS、生成本地契约夹具，再以外部源模式跑
+  `build` 通过后所有 PR / push / 手动触发都跑 E2E：先起 Postgres/MinIO/HMS、生成本地契约夹具，再以外部源模式跑
   `bin/dev-batch.sh --job all --ingest-source data/fixtures/orders`（init → ingest → transform → quality → maintain → show）、再起 Trino、
   启动服务、执行 `bin/smoke.sh`。
 - **CodeQL（`.github/workflows/codeql.yml`）**：PR / push（master/main）与每周一用 JDK 21
