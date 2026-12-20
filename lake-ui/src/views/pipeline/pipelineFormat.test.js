@@ -32,9 +32,48 @@ describe('pipelineFormat 展示与状态口径', () => {
     expect(overallStatus({ cells: [] })).toBe('UNKNOWN')
   })
 
+  it('statusLabel 在混合态下 UNKNOWN 优先于后面的 NO_DATA，不显示成无数据', () => {
+    expect(statusLabel({
+      cells: [
+        { layer: 'LANDING', status: 'UNKNOWN' },
+        { layer: 'ODS', status: 'NO_DATA' },
+        { layer: 'DWD', status: 'NO_DATA' },
+        { layer: 'ADS', status: 'NO_DATA' }
+      ]
+    })).toBe('未扫描')
+    expect(statusLabel({
+      cells: [
+        { layer: 'LANDING', status: 'UNKNOWN', reason: '读取落地区失败: Permission denied' },
+        { layer: 'ODS', status: 'NO_DATA' },
+        { layer: 'DWD', status: 'NO_DATA' },
+        { layer: 'ADS', status: 'NO_DATA' }
+      ]
+    })).toBe('读取失败')
+    expect(statusLabel({
+      cells: [
+        { layer: 'LANDING', status: 'OK' },
+        { layer: 'ODS', status: 'UNKNOWN' },
+        { layer: 'DWD', status: 'NO_DATA' },
+        { layer: 'ADS', status: 'NO_DATA' }
+      ]
+    })).toBe('ODS 读不到')
+    // 只有 OK/NO_DATA 混合、没有任何 UNKNOWN 层时仍按最后一个非 OK 层报「无数据」
+    expect(statusLabel({
+      cells: [
+        { layer: 'LANDING', status: 'OK' },
+        { layer: 'ODS', status: 'NO_DATA' }
+      ]
+    })).toBe('无数据')
+    // 空 cells 不应误报「完成」
+    expect(statusLabel({ cells: [] })).toBe('—')
+  })
+
   it('statusLabel 指出最后一个非 OK 的层与状态，未来日优先', () => {
     expect(statusLabel({ future: true, cells: [] })).toBe('未来')
     expect(statusLabel({ cells: [{ layer: 'LANDING', status: 'UNKNOWN' }] })).toBe('未扫描')
+    expect(statusLabel({
+      cells: [{ layer: 'LANDING', status: 'UNKNOWN', reason: '读取落地区失败: Permission denied' }]
+    })).toBe('读取失败')
     expect(statusLabel({
       cells: [
         { layer: 'LANDING', status: 'OK' },
@@ -91,6 +130,11 @@ describe('pipelineFormat 展示与状态口径', () => {
     expect(cellSummary({ layer: 'DWD', rows: 12 })).toBe('12 行')
     expect(cellSummary({ layer: 'ODS', ingestRows: 10, bizRows: null, batches: 1 }))
       .toContain('业务日口径未取到')
+    expect(cellSummary({
+      layer: 'LANDING',
+      status: 'UNKNOWN',
+      reason: '读取落地区失败: Permission denied'
+    })).toBe('读取失败 · 读取落地区失败: Permission denied')
     expect(cellSummary({ layer: 'LANDING', files: 2, bytes: 2048, ready: false }))
       .toBe('2 文件 · 2.0 KB · 未就绪')
   })

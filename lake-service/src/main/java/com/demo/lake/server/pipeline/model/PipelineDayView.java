@@ -19,7 +19,7 @@ public record PipelineDayView(
         @Schema(description = "逻辑源名，如 orders")
         String source,
         @Schema(description = "四层完整字段，顺序 LANDING→ODS→DWD→ADS；与日历同一天同一口径"
-                + "（对账事件窗口往后看穿 7 天，避免把搬日算成漏处理）")
+                + "（对账事件窗口往后看穿 9 天：7 天看穿 + 2 天缓冲、排他上界 D+9，避免把搬日算成漏处理）")
         List<CellView> cells,
         @Schema(description = "端到端耗时：首次到达 → 首次完成；口径见 completion.basis")
         LatencyView latency,
@@ -46,10 +46,10 @@ public record PipelineDayView(
         boolean future,
         @Schema(description = "应到未到：与日历同口径，按单日详情自己的库存新鲜度判定")
         boolean overdue,
-        @Schema(description = "跨层对账：按单日抽屉的 [D, D+7] 窗口计算，与 cells 同一份口径；"
-                + "查询失败或该日窗口内没有事件归属时为 null")
+        @Schema(description = "跨层对账：按单日抽屉的 7 天看穿 + 2 天缓冲窗口（右端排他上界 D+9）计算，"
+                + "与 cells 同一份口径；查询失败或该日窗口内没有事件归属时为 null")
         ReconciliationView reconcile,
-        @Schema(description = "本次单日查询的降级原因（复用的日历查询 + 5 条自有查询）；"
+        @Schema(description = "本次单日查询的降级原因（复用的 9 条日历查询 + 4 条自有查询）；"
                 + "页面据此区分「确实没有记录」与「查询失败没读到」")
         List<WarningView> warnings,
         @Schema(description = "有新数据但 readiness-scan 未覆盖该日时的提醒；没有则 null")

@@ -46,21 +46,43 @@ export function statusLabel(day) {
   const overall = overallStatus(day)
   if (overall === 'OK') return '完成'
   const cells = day.cells || []
-  const last = [...cells].reverse().find((cell) => cell.status !== 'OK')
-  if (!last) return '完成'
+  if (!cells.length) return '—'
   // 同一最差状态可能落在多层（典型：DWD 有残差时 ADS 被上游封顶为有残差）。
   // 只报最靠后的那一层会把上游根因藏掉，所以把处于同一最差状态的层一起列出。
-  const target = overall === 'MISSING' || overall === 'PARTIAL' ? overall : last.status
+  // overall=UNKNOWN 时优先找 UNKNOWN 层（含读取失败），不能被排在后面的 NO_DATA 层
+  // 覆盖成「无数据」；没有 UNKNOWN 层（如 OK + NO_DATA 混合）才退回最后一个非 OK 层。
+  let target
+  if (overall === 'MISSING' || overall === 'PARTIAL') {
+    target = overall
+  } else if (cells.some((cell) => cell.status === 'UNKNOWN')) {
+    target = 'UNKNOWN'
+  } else {
+    const last = [...cells].reverse().find((cell) => cell.status !== 'OK')
+    target = last?.status || 'UNKNOWN'
+  }
   const layers = cells
     .filter((cell) => cell.status === target)
     .map((cell) => LAYERS.find((item) => item.key === cell.layer)?.label || cell.layer)
+  if (!layers.length) return '未知'
   if (target === 'UNKNOWN') {
-    if (layers.length === 1 && layers[0] === 'LANDING') return '未扫描'
+    if (layers.length === 1 && layers[0] === 'LANDING') {
+      const landing = cells.find((cell) => cell.layer === 'LANDING')
+      return landingReadFailed(landing) ? '读取失败' : '未扫描'
+    }
     return `${layers.join('/')} 读不到`
   }
   if (target === 'MISSING') return `${layers.join('/')} 断链`
   if (target === 'PARTIAL') return `${layers.join('/')} 有残差`
   return STATUS_TEXT[target] || target || '—'
+}
+
+/**
+ * LANDING 的 UNKNOWN 带原因 = 单目录读取失败（§4.3），不是「未扫描」。
+ * 后端按库存行 ready=false && bytes IS NULL 分类并把 files/bytes/ready 置空，
+ * API 格只剩 reason 可区分；按写入契约读取失败时 reason 必以「读取落地区失败」开头。
+ */
+export function landingReadFailed(cell) {
+  return cell?.layer === 'LANDING' && cell?.status === 'UNKNOWN' && Boolean(cell?.reason)
 }
 
 export function statusText(status) {
@@ -268,6 +290,7 @@ export function cellSummary(cell) {
   if (!cell) return '—'
   switch (cell.layer) {
     case 'LANDING':
+      if (landingReadFailed(cell)) return `读取失败${cell.reason ? ` · ${cell.reason}` : ''}`
       if (cell.files === null || cell.files === undefined) return '没有库存行（未扫描）'
       return `${fmtNum(cell.files)} 文件 · ${fmtBytes(cell.bytes)}${cell.ready === false ? ' · 未就绪' : ''}${
         cell.reason ? ` · ${cell.reason}` : ''
@@ -307,7 +330,9 @@ export function fmtLag(ms) {
 export function cellTime(cell) {
   if (!cell) return '—'
   if (cell.layer === 'LANDING') {
-    if (cell.arrivedMs === null || cell.arrivedMs === undefined) return '未见文件'
+    if (cell.arrivedMs === null || cell.arrivedMs === undefined) {
+      return landingReadFailed(cell) ? '读取失败' : '未见文件'
+    }
     // 次数是这一列真正要回答的事：同一天被重投过几批，比"最后一次是什么时候"重要
     // 单位用「批」不用「次」：这里的数按 arrived_ms 去重，同一批被扫多次只算一批
     return cell.rounds > 1 ? `到达 ×${cell.rounds} 批` : '到达'
@@ -328,17 +353,18 @@ export function cellTimeTitle(cell) {
     return cell.layer === 'DWD'
       ? `DWD 有首次完成记账（ops.layer_writes）：完成时刻 ${fmtMinute(cell.lastUpdatedMs)}；`
         + '首末列取 silver 留存写入与账本事件的最早/最近时刻（MERGE 保留没被更新过的旧行，首可能早于完成）；'
-        + '×N 次是可观测到的写入时刻数（账本事件 + 留存的不同 updated_at，取并集去重），只是下限'
+        + '×N 次取 silver 留存的不同 updated_at 个数与账本事件时刻数的较大值（跨来源不按精确时刻取并集，'
+        + '避免毫秒误差重复计数），只是下限'
       : `ADS 有首次完成记账（ops.layer_writes）：首 = 首次完成，近 = 最近一次写入；`
-        + '×N 是可观测到的写入时刻数（账本事件 + 最近覆盖写，取并集去重），'
+        + '×N 以账本事件时刻数为准，gold 最近覆盖写不在同一秒窗内再 +1（跨来源不按精确时刻取并集），'
         + 'gold 是 INSERT OVERWRITE，中间次数只能靠账本补齐，N 仍是下限'
   }
   if (cell.lastWriteBasis === 'EARLIEST_WRITE') {
     return `${cell.layer} 无首次完成记账：首由 silver 留存旧行的 min(updated_at) 与账本里最早的写入事件推断，弱于首次完成记账；`
-      + `×N 次是可观测到的写入时刻数下限`
+      + `×N 次取留存 updated_at 个数与账本事件时刻数的较大值，只是下限`
   }
   if (cell.lastWriteBasis === 'LAST_WRITE') {
-    return `${cell.layer} 无首次完成记账：ADS 是 INSERT OVERWRITE 覆盖写，只剩 max(updated_at)（以及账本里若有的事件），按可见时刻数次`
+    return `${cell.layer} 无首次完成记账：ADS 是 INSERT OVERWRITE 覆盖写，只剩 max(updated_at)（以及账本里若有的事件），按同一秒匹配窗去重计次`
   }
   return ''
 }

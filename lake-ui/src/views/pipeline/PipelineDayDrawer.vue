@@ -90,7 +90,7 @@ const LATENCY_BASIS_META = {
 
 /**
  * 各层耗时：按数据链路拆成三段（到达 → ODS 入湖 → DWD 写入 → ADS 写入），
- * 三段首尾相接、相加即端到端延迟；主表「耗时」列仍用累计口径（到达 → ADS/DWD）。
+ * 三段首尾相接、相加即端到端延迟；主表「累计耗时」列仍用累计口径（首次到达 → ADS，缺失退回 DWD）。
  */
 const latencyItems = computed(() => {
   const current = detail.value
@@ -174,7 +174,7 @@ function cellTimeNote(cell) {
 }
 
 function reconciliationItems() {
-  // 抽屉一律读单日详情（每次现查、D+7 对账窗口）；`reconciliation` 只是早期响应名的兜底。
+  // 抽屉一律读单日详情（每次现查、D+9 对账窗口：D+7 看穿 + 2 天缓冲，排他上界）；`reconciliation` 只是早期响应名的兜底。
   // 服务端在这一天没有对账口径时给 null，所以「没有数字」与「残差为 0」在这里是两种不同的显示。
   const value = detail.value?.reconcile ?? detail.value?.reconciliation
   if (!value) return []
@@ -206,7 +206,7 @@ function reconciliationItems() {
       label: '迟到未处理',
       value: fmtNum(value.lateMissing),
       tone: 'muted',
-      hint: '到得比上次处理晚；宽限期内只做灰标记'
+      hint: '到得比上次处理晚；宽限期内（D+grace 当天及之前）只做灰标记'
     },
     {
       key: 'staleMissing',
@@ -437,8 +437,8 @@ async function copyCommand(text) {
       （不是所有差额都算残差）。<b>怎么出现：</b>① 本日投递批次已入湖但 transform 未跑（已入湖未处理）；
       ② 订单最新事件在上次处理前就到了、silver 却缺这一天（`staleMissing`）；③ gold 订单数 / GMV 与 silver
       非取消行对不平（恒等式 1/2 残差）；④ 上游断链或有残差时下游被封顶。灰=正常现象（重复事件、跨日搬出、
-      silver 落后、宽限期内的迟到未处理），不参与配色；红=要动手。对账窗口右边界多取一天（覆盖到 to+1 那天：
-      右端是排他上界 `to+2`）。
+      silver 落后、宽限期内的迟到未处理），不参与配色；红=要动手。对账事件窗口为 `[D, D+9)`：D+7 看穿 + 2 天缓冲，
+      右端是排他上界 D+9，与矩阵同口径。
     </div>
 
     <div class="section-title">各层耗时</div>
@@ -453,7 +453,7 @@ async function copyCommand(text) {
       </div>
     </div>
     <div class="faint note latency-note">
-      各层耗时按链路拆成三段：到达 → ODS 入湖 → DWD 写入 → ADS 写入，三段相加即端到端延迟（主表「耗时」列仍显示累计值）。
+      各层耗时按链路拆成三段：到达 → ODS 入湖 → DWD 写入 → ADS 写入，三段相加即端到端延迟（主表「累计耗时」列仍显示累计值：首次到达 → ADS，ADS 缺失时退回 DWD）。
       看的是数据落地后多久能被下游查到，不是作业运行耗时（作业耗时看下方「当日运行」）。
       只有标「真实延迟」才是按首次完成记录算的；「推断 / 含重算」是缺少首次完成记录时的估算，可能包含后续重算时间。
     </div>

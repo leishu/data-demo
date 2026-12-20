@@ -624,8 +624,8 @@ flowchart LR
   - `axis=BIZ_DATE|ARRIVAL_DATE` 只影响 KPI 的归集口径，`days[]` 始终按业务日返回；
   - 每业务日四层状态 `LANDING → ODS → DWD → ADS`（`OK / PARTIAL / MISSING / NO_DATA / UNKNOWN` 等，由 `PipelineStatus` 判定），另附 `latency`（到达→DWD/ADS）、`completion`（`ops.layer_writes` 的首次完成/最近写入，缺失时退回 `updated_at` 推断并如实标注）、`reconcile`（把跨层差额拆成重复事件/跨日搬出/迟到未处理/该处理却没处理/silver 落后）、`run`/`dq` 信号、`nextAction` 命令文本（只给命令不触发作业）；
   - 查询结果短 TTL 缓存（`lake.pipeline.cache-seconds` 默认 120s，上限 32 条，单飞刷新）+ 多条只读查询（LANDING 库存与到达聚合 / ODS 入湖账与对账 / silver、gold 层聚合 / 运行 / DQ / 写入账本 / 单日批次），失败在 `warnings[]` 如实列出，不让整页 500；
-  - 到期规则：业务日 D 的落地目录应在 D+1 的 `platform.pipeline.arrival-deadline-hour`（UTC 小时，默认 6，-1 关闭）前就绪才判 `overdue`；`lateMissing` 超过 D + `reconcile-grace-days`（默认 2）宽限才判 `PARTIAL`。
-- `GET /api/pipeline/days/{date}`：单日四层完整字段 + runs + DQ + bronze 批次 + `nextAction` 回填命令（带 `--backfill-key`），抽屉用；单日窗口右侧多看 `DRAWER_LOOKAHEAD_DAYS=7` 天避免「当天最新」误判成「全局最新」。〔FACT｜PipelineController.java〕〔FACT｜PipelineCalendarView.java〕〔FACT｜PipelineDayView.java〕
+  - 到期规则：业务日 D 的落地目录应在 D+1 的 `platform.pipeline.arrival-deadline-hour`（UTC 小时，默认 6，-1 关闭）前就绪才判 `overdue`；`lateMissing` 在 D + `reconcile-grace-days` 当天及之前只灰，下一天起（默认 grace=2：D+2 灰、D+3 起）才判 `PARTIAL`。
+- `GET /api/pipeline/days/{date}`：单日四层完整字段 + runs + DQ + bronze 批次 + `nextAction` 回填命令（带 `--backfill-key`），抽屉用；对账事件窗口与矩阵共用 `[D, D+9)`（`DRAWER_LOOKAHEAD_DAYS=7` 看穿 + 2 天缓冲，`RECONCILE_LOOKAHEAD_DAYS=9` 为排他上界），避免「当天最新」误判成「全局最新」。〔FACT｜PipelineController.java〕〔FACT｜PipelineCalendarView.java〕〔FACT｜PipelineDayView.java〕
 
 **到哪儿去**：`lake-ui` 的 `#/pipeline` 页（只读消费，不重算口径；KPI + 时间轴/月历 + 明细表 + 单日抽屉），按 60s 轮询并使用 `AbortController` 取消旧请求；页面不返回、不落库。〔FACT｜PipelineView.vue〕〔FACT｜PipelineLimits.java〕
 
@@ -642,7 +642,7 @@ flowchart TD
     SVC -.->|"全表扫描兜底：只对历史文件"| SI
 ```
 
-> 已知限制（见 `docs/PIPELINE_CALENDAR_DESIGN.md` §12）：bronze 对账窗口仍按 `event_time` 裁到天；`readiness-scan` 不跑时 LANDING 为 `UNKNOWN`；`arrived_ms` 依赖上游 `_SUCCESS`，`FILE_MTIME` 只作参考不参与 SLA；到期规则无工作日历；`data_readiness` 膨胀由 `retention` 控制。
+> 已知限制（见 `docs/PIPELINE_CALENDAR_DESIGN.md` §12）：bronze 对账窗口仍按 `event_time` 裁到天；`readiness-scan` 不跑时 LANDING 为 `UNKNOWN`；`arrived_ms` 依赖上游 `_SUCCESS`，`FILE_MTIME` 只作参考不参与 SLA，重投/时钟漂移/S3 同步延迟按 §5.3 验收边界处理；到期规则无工作日历；`data_readiness` 膨胀及 KPI 今日到达全表扫均由 `retention`（30 天）控制，`invalidate()` 只清当前实例缓存（多实例最坏多等一个 TTL）。
 
 ### 4.6d 备份、恢复与破坏性操作防门（G03）
 

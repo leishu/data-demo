@@ -74,6 +74,12 @@ public class PipelineCalendarService {
     private static final Pattern IDENTIFIER = Pattern.compile("[A-Za-z_][A-Za-z0-9_]*");
     private static final BigDecimal GMV_TOLERANCE = BigDecimal.valueOf(0.01);
     private static final String NOT_CHECKED = "NOT_CHECKED";
+    /**
+     * 跨来源写入时刻的匹配窗：同一次写入在 silver/gold 的 {@code updated_at}（Trino 毫秒换算）
+     * 与账本 {@code written_ms}（Spark 侧）之间可能差 1ms/跨秒；不设窗按精确值取并集会一次变两次。
+     * 同窗内的两个时刻按同一次写入对待——写入次数是下限，宁少不多。
+     */
+    private static final long WRITE_MOMENT_MATCH_WINDOW_MS = 1_000L;
     /** 缓存条目上限：区间/源都是用户可选的，不设上限就是一条只增不减的内存 */
     private static final int CACHE_MAX_ENTRIES = 32;
     /**
@@ -82,7 +88,8 @@ public class PipelineCalendarService {
      * <p>对账的 {@code E(D)} 是「订单的<b>最新事件</b>落在 D」（§4.4）。单日窗口里「当天最新」会被当成
      * 「全局最新」，把次日以后被新事件搬走的订单误算成 {@code lateMissing}：同一天就是抽屉报
      * {@code PARTIAL} + 一条回填命令、而矩阵报 {@code OK}（§6.2 的抽屉与 §6.1 的表关于同一天自相矛盾）。
-     * 一周的「右侧看穿」足够覆盖正常的搬日与退款（迟到宽限默认 D+3），成本与 14 天矩阵同量级。</p>
+     * 一周的「右侧看穿」足够覆盖正常的搬日与退款（迟到宽限默认 D+2 当天仍灰、D+3 起转黄），
+     * 成本与 14 天矩阵同量级。</p>
      */
     private static final int DRAWER_LOOKAHEAD_DAYS = 7;
     /**
@@ -143,6 +150,11 @@ public class PipelineCalendarService {
             ORDER BY r.logical_date
             """;
 
+    /**
+     * KPI 今日/昨日到达：按 {@code arrived_ms} 归集，<b>不按 {@code logical_date} 收窄</b>——
+     * 今天到的可能是历史业务日，所以这条查询会扫整张库存表（按业务日取最新扫描行后再过滤到达时刻）。
+     * 表规模靠 {@code retention} 按 {@code checked_ms} 保留最近 30 天控制（§5.6 / §6.4）。
+     */
     private static final String TODAY_ARRIVED_SQL = """
             WITH latest AS (
               SELECT logical_date, bytes, file_count, arrived_ms,
@@ -193,8 +205,17 @@ public class PipelineCalendarService {
      * 而 {@code min} 会稳定取到 {@code D-1}，让页面每一天都标黄——正好是这条旁注要避免的噪声。
      * 众数在「整批数据来自另一天的投递目录」（真正对不齐）时仍会翻到那一天，信号不丢。</p>
      *
-     * <p>{@code source_dt IS NOT NULL}：迁移前的历史行没有投递日，而 Trino 的 {@code max_by}
-     * 遇到最大计数对应的 value 为 NULL 时整列返回 NULL，会把正常一天也标成「无投递日」。</p>
+     * <p>并列时取<b>最早的投递日</b>（{@code row_number() OVER (PARTITION BY dt ORDER BY n DESC, source_dt ASC)}
+     * 取 {@code rn = 1}）：原来的 {@code max_by(source_dt, n)} 在计数并列时结果不确定，
+     * 同一天两次请求可能给不同的 {@code sourceDt}，旁注会随机标黄。</p>
+     *
+     * <p>{@code source_dt IS NOT NULL}：迁移前的历史行没有投递日，不参与众数统计，
+     * 避免无投递日的历史行混进分组里。</p>
+     *
+     * <p><b>先按 {@code dt} 聚合再 LEFT JOIN</b>：如果直接拿 {@code biz LEFT JOIN joined} 再
+     * {@code sum(CASE ...)}，某业务日的订单最新事件全部落在别的日期时 {@code joined} 没有匹配行，
+     * LEFT JOIN 补出的全 NULL 扩展行会被 CASE 当成「未进 silver」计成 {@code late_missing=1}。
+     * 聚合子查询 + {@code coalesce} 让「当天没有最新事件可对」明确落到 0。</p>
      */
     private static final String RECONCILE_SQL = """
             WITH ev AS (
@@ -220,8 +241,13 @@ public class PipelineCalendarService {
               WHERE source_dt IS NOT NULL
               GROUP BY dt, source_dt
             ),
+            dominant_ranked AS (
+              SELECT dt, source_dt,
+                     row_number() OVER (PARTITION BY dt ORDER BY n DESC, source_dt ASC) AS rn
+              FROM delivered
+            ),
             dominant AS (
-              SELECT dt, max_by(source_dt, n) AS source_dt FROM delivered GROUP BY dt
+              SELECT dt, source_dt FROM dominant_ranked WHERE rn = 1
             ),
             joined AS (
               SELECT l.dt, l.order_id, l.ingest_time, t.last_processed, s.order_id AS silver_order
@@ -231,21 +257,29 @@ public class PipelineCalendarService {
                 SELECT dt, max(updated_at) AS last_processed FROM %s
                 WHERE dt BETWEEN ? AND ? GROUP BY dt
               ) t ON t.dt = l.dt
+            ),
+            joined_agg AS (
+              SELECT dt,
+                     count(order_id) AS expected,
+                     count(silver_order) AS in_silver_same_day,
+                     sum(CASE WHEN silver_order IS NULL
+                               AND (last_processed IS NULL OR ingest_time > last_processed)
+                              THEN 1 ELSE 0 END) AS late_missing,
+                     sum(CASE WHEN silver_order IS NULL
+                               AND last_processed IS NOT NULL AND ingest_time <= last_processed
+                              THEN 1 ELSE 0 END) AS stale_missing
+              FROM joined
+              GROUP BY dt
             )
             SELECT b.dt, b.biz_rows, b.distinct_orders,
-                   count(j.order_id) AS expected,
-                   count(j.silver_order) AS in_silver_same_day,
-                   sum(CASE WHEN j.silver_order IS NULL
-                             AND (j.last_processed IS NULL OR j.ingest_time > j.last_processed)
-                            THEN 1 ELSE 0 END) AS late_missing,
-                   sum(CASE WHEN j.silver_order IS NULL
-                             AND j.last_processed IS NOT NULL AND j.ingest_time <= j.last_processed
-                            THEN 1 ELSE 0 END) AS stale_missing,
+                   coalesce(j.expected, 0) AS expected,
+                   coalesce(j.in_silver_same_day, 0) AS in_silver_same_day,
+                   coalesce(j.late_missing, 0) AS late_missing,
+                   coalesce(j.stale_missing, 0) AS stale_missing,
                    d.source_dt
             FROM biz b
-            LEFT JOIN joined j ON j.dt = b.dt
+            LEFT JOIN joined_agg j ON j.dt = b.dt
             LEFT JOIN dominant d ON d.dt = b.dt
-            GROUP BY b.dt, b.biz_rows, b.distinct_orders, d.source_dt
             ORDER BY 1
             """;
 
@@ -454,8 +488,9 @@ public class PipelineCalendarService {
                 .toList();
         List<PipelineLandingScanView> landingScans =
                 toLandingScans(queryLandingScans(date, source, warnings).rows());
-        List<PipelineLayerWriteView> layerWrites =
-                toLayerWrites(day, queryProgress(date, warnings).rows());
+        // 复用 load() 里已经查过的 PROGRESS 行（key 就是单日），不再重复查一次 PROGRESS_SQL
+        List<PipelineLayerWriteView> layerWrites = toLayerWrites(
+                day, loaded.progressByDate().getOrDefault(date, List.of()));
         ScanReminderView scanReminder = calendar.scanReminders().stream()
                 .filter(candidate -> candidate.date().equals(date))
                 .findFirst()
@@ -520,6 +555,9 @@ public class PipelineCalendarService {
      * <p>缓存 TTL 默认 120s，而页面 60s 轮询一次；如果作业完成时只等 TTL 自然过期，
      * 「刚跑完库存扫描」的页面会继续命中旧结果，提醒文案还会指着已经补齐的日期催用户再扫一遍。
      * 同时清掉 in-flight 并推进代数：旧的在途查询仍会返回给等待它的调用方，但结果不能再写回缓存。</p>
+     *
+     * <p>清的是<b>本实例</b>的内存缓存；多实例部署下其他实例不会被通知，最坏仍会读到 TTL 内
+     * （默认 120s）的旧结果，要立刻全局可见需等 TTL 或引入跨实例失效广播（本设计未做）。</p>
      */
     public void invalidate() {
         cacheGeneration.incrementAndGet();
@@ -714,9 +752,13 @@ public class PipelineCalendarService {
                     landingCell, odsCell, dwdCell, adsCell, dwdWrites, adsWrites);
             boolean inventoryFresh = landingCell.checkedAt() != null
                     && !landingCell.stale();
-            boolean landingNeedsAttention = cells.getFirst().status() == PipelineStatus.NO_DATA
-                    || cells.getFirst().status() == PipelineStatus.MISSING
-                    || landingCell.ready() != Boolean.TRUE;
+            // UNKNOWN（未扫描 / 读取失败 / 查询失败）不是「上游没到」：读不到不能催上游，
+            // 更不能把单目录读取失败标成 overdue（§4.5）。只有已知结论才参与判定。
+            PipelineStatus landingStatus = cells.getFirst().status();
+            boolean landingNeedsAttention = landingStatus != PipelineStatus.UNKNOWN
+                    && (landingStatus == PipelineStatus.NO_DATA
+                        || landingStatus == PipelineStatus.MISSING
+                        || landingCell.ready() != Boolean.TRUE);
             boolean expected = expected(date, now, arrivalDeadlineHour);
             boolean overdue = expected && inventoryFresh && landingNeedsAttention;
             ScanReminderView scanReminder = scanReminderFor(
@@ -760,7 +802,7 @@ public class PipelineCalendarService {
                 List.copyOf(days),
                 calendarView(days, key.from(), key.to()),
                 List.copyOf(scanReminders));
-        return new LoadedCalendar(view, unattributedBronzeRows);
+        return new LoadedCalendar(view, unattributedBronzeRows, Map.copyOf(progressByDate));
     }
 
     /** 入湖账里 {@code source_dt IS NULL} 的历史行数；入湖账读不到时返回 null（不伪造成 0）。 */
@@ -894,10 +936,28 @@ public class PipelineCalendarService {
             // files/bytes/ready 一律留 null，不伪造零（否则前端分不清「没扫过」和「上游真没投」）
             return CellView.unknown(PipelineLayer.LANDING);
         }
-        long files = longValue(row, 3);
         boolean ready = booleanValue(row);
-        PipelineStatus status = PipelineStatus.landing(true, files, ready);
+        Long bytes = nullableLong(row, 4);
         Long checkedMs = nullableLong(row, 7);
+        // 读取落地区失败（§5.6）：readiness-scan 写 ready=false、bytes=NULL、file_count=0 占位。
+        // bytes=NULL 是关键区分——目录确实不存在/为空时 bytes=0，不能把读取失败冒充成「上游无数据」。
+        // 分类只看这两个值，不解析 reason；下面返回的格把 files/bytes/ready 置空（§4.3），
+        // 前端只能靠 reason 非空区分「读取失败 / 未扫描」，所以写入契约必须同时保留 reason 前缀。
+        boolean readFailed = !ready && bytes == null;
+        if (readFailed) {
+            boolean stale = checkedMs != null && checkedMs < staleCutoffMs;
+            return new CellView(
+                    PipelineLayer.LANDING,
+                    PipelineStatus.landing(true, false, 0, false),
+                    text(row, 2),
+                    null, null, null, null, null,
+                    checkedMs == null ? null : Instant.ofEpochMilli(checkedMs).toString(),
+                    stale,
+                    null, null, null, null, null, null, null, null, null, null, null,
+                    null, null, null);
+        }
+        long files = longValue(row, 3);
+        PipelineStatus status = PipelineStatus.landing(true, true, files, ready);
         Long arrivedMs = nullableLong(row, 5);
         Long firstArrivedMs = nullableLong(row, 9);
         Long arrivalCount = nullableLong(row, 10);
@@ -1001,31 +1061,18 @@ public class PipelineCalendarService {
             LayerWriteSummary writes,
             PipelineStatus odsStatus,
             Long ownIngestMs) {
-        if (!reconcileAvailable || !silverAvailable) {
-            return CellView.unknown(PipelineLayer.DWD);
-        }
-        long rows = silverRow == null ? 0 : longValue(silverRow, 1);
-        long bizRows = reconcileRow == null ? 0 : longValue(reconcileRow, 1);
-        long staleMissing = reconcileRow == null ? 0 : longValue(reconcileRow, 6);
-        long lateMissing = reconcileRow == null ? 0 : longValue(reconcileRow, 5);
-        boolean lateMissingEscalated = lateMissing > 0
-                && lateMissingEscalated(date, today, reconcileGraceDays);
-        Long rawLastWriteMs = silverRow == null ? null : nullableLong(silverRow, 4);
-        Long rawEarliestWriteMs = silverRow == null ? null : nullableLong(silverRow, 5);
-        Long rawRounds = silverRow == null ? null : nullableLong(silverRow, 6);
+        // 本层事实（silver + 独立账本）与依赖口径（对账）分开判：silver 读不到 → 行数未知，
+        // 但账本事件仍是已读到的写入事实；只有对账读不到 → 行数/写入时刻/次数照常保留，
+        // 状态降 UNKNOWN（与 ODS 的「口径缺了不能乐观，已有事实不消失」同一策略）。
+        Long rows = silverAvailable
+                ? (silverRow == null ? 0L : longValue(silverRow, 1))
+                : null;
+        Long rawLastWriteMs = silverAvailable && silverRow != null ? nullableLong(silverRow, 4) : null;
+        Long rawEarliestWriteMs = silverAvailable && silverRow != null ? nullableLong(silverRow, 5) : null;
+        Long rawRounds = silverAvailable && silverRow != null ? nullableLong(silverRow, 6) : null;
         Long firstDoneMs = writes.firstDoneMs();
         Long ledgerEarliestMs = writes.earliestMs();
         Long ledgerLatestMs = writes.latestMs();
-        Long lastProcessedMs = maxNullable(rawLastWriteMs, ledgerLatestMs);
-        boolean ingestedAfterProcess = ownIngestMs != null
-                && bizRows > 0
-                && lateMissing > 0
-                && (lastProcessedMs == null || ownIngestMs > lastProcessedMs);
-        PipelineStatus status = capByUpstream(
-                PipelineStatus.downstream(rows, bizRows > 0,
-                        staleMissing > 0 || lateMissingEscalated || (ingestedAfterProcess && rows > 0)),
-                odsStatus,
-                rows);
         // silver 走 MERGE，只更新有变化的行：没被迟到数据碰过的旧行保留首次写入时的
         // updated_at，所以 min(updated_at) 就是这一天现存最早的一次写入。
         // 只有一种 updated_at 时 min == max，也照实标最早留存写入（可能只写过一次），
@@ -1052,8 +1099,29 @@ public class PipelineCalendarService {
             basis = shownMs == null ? null : CompletionView.LAST_WRITE;
             firstTimeMs = ledgerEarliestMs;
         }
-        Integer rounds = writeRounds(rawEarliestWriteMs, rawLastWriteMs, rawRounds,
-                firstDoneMs, firstTimeMs, lastTimeMs, writes);
+        Integer rounds = writeRounds(PipelineLayer.DWD, rawEarliestWriteMs, rawLastWriteMs,
+                rawRounds, writes);
+        PipelineStatus status;
+        if (!reconcileAvailable || !silverAvailable) {
+            status = PipelineStatus.UNKNOWN;
+        } else {
+            long rowCount = rows == null ? 0 : rows;
+            long bizRows = reconcileRow == null ? 0 : longValue(reconcileRow, 1);
+            long staleMissing = reconcileRow == null ? 0 : longValue(reconcileRow, 6);
+            long lateMissing = reconcileRow == null ? 0 : longValue(reconcileRow, 5);
+            boolean lateMissingEscalated = lateMissing > 0
+                    && lateMissingEscalated(date, today, reconcileGraceDays);
+            Long lastProcessedMs = maxNullable(rawLastWriteMs, ledgerLatestMs);
+            boolean ingestedAfterProcess = ownIngestMs != null
+                    && bizRows > 0
+                    && lateMissing > 0
+                    && (lastProcessedMs == null || ownIngestMs > lastProcessedMs);
+            status = capByUpstream(
+                    PipelineStatus.downstream(rowCount, bizRows > 0,
+                            staleMissing > 0 || lateMissingEscalated || (ingestedAfterProcess && rowCount > 0)),
+                    odsStatus,
+                    rowCount);
+        }
         return new CellView(
                 PipelineLayer.DWD,
                 status,
@@ -1079,20 +1147,14 @@ public class PipelineCalendarService {
             LayerWriteSummary writes,
             PipelineStatus odsStatus,
             PipelineStatus dwdStatus) {
-        if (!reconcileAvailable || !silverAvailable || !goldAvailable) {
-            return CellView.unknown(PipelineLayer.ADS);
-        }
-        ReconciliationView reconciliation = reconciliation(reconcileRow, silverRow, goldRow);
-        long rows = goldRow == null ? 0 : longValue(goldRow, 1);
-        long silverRows = silverRow == null ? 0 : longValue(silverRow, 1);
-        boolean identity1Residual = reconciliation.goldOrderCntDelta() != 0;
-        boolean identity2Residual = reconciliation.goldGmvDelta().abs().compareTo(GMV_TOLERANCE) > 0;
-        boolean upstreamBroken = isUpstreamDefect(odsStatus) || isUpstreamDefect(dwdStatus);
-        PipelineStatus status = PipelineStatus.downstream(rows, silverRows > 0, identity1Residual || identity2Residual);
-        if (upstreamBroken) {
-            status = rows > 0 ? PipelineStatus.PARTIAL : PipelineStatus.MISSING;
-        }
-        Long rawLastWriteMs = goldRow == null ? null : nullableLong(goldRow, 4);
+        // 同 DWD：gold 查询成功就给本层行数/金额/写入时刻（再加上独立账本），
+        // 状态仍要求对账 + silver + gold 都可用才能下结论；缺任一项只降状态，不丢已读到的事实。
+        Long rows = goldAvailable ? (goldRow == null ? 0L : longValue(goldRow, 1)) : null;
+        Long orderCnt = goldAvailable ? (goldRow == null ? 0L : longValue(goldRow, 2)) : null;
+        BigDecimal gmv = goldAvailable
+                ? (goldRow == null ? BigDecimal.ZERO : decimalValue(goldRow))
+                : null;
+        Long rawLastWriteMs = goldAvailable && goldRow != null ? nullableLong(goldRow, 4) : null;
         Long firstDoneMs = writes.firstDoneMs();
         Long ledgerEarliestMs = writes.earliestMs();
         Long ledgerLatestMs = writes.latestMs();
@@ -1106,10 +1168,22 @@ public class PipelineCalendarService {
         // ADS 是 INSERT OVERWRITE 覆盖写，表里只剩最近一次的 updated_at；账本补回了历次写入事件。
         // 首 = 首次完成（有账本行时）或最早一条账本写入；没有账本时仍只有 max(updated_at)，给不出首。
         Long firstTimeMs = firstDoneMs != null ? firstDoneMs : ledgerEarliestMs;
-        BigDecimal gmv = goldRow == null ? BigDecimal.ZERO : decimalValue(goldRow);
-        long orderCnt = goldRow == null ? 0 : longValue(goldRow, 2);
-        Integer rounds = writeRounds(null, rawLastWriteMs, null,
-                firstDoneMs, firstTimeMs, lastTimeMs, writes);
+        Integer rounds = writeRounds(PipelineLayer.ADS, null, rawLastWriteMs, null, writes);
+        PipelineStatus status;
+        if (!reconcileAvailable || !silverAvailable || !goldAvailable) {
+            status = PipelineStatus.UNKNOWN;
+        } else {
+            ReconciliationView reconciliation = reconciliation(reconcileRow, silverRow, goldRow);
+            long goldRows = rows == null ? 0 : rows;
+            long silverRows = silverRow == null ? 0 : longValue(silverRow, 1);
+            boolean identity1Residual = reconciliation.goldOrderCntDelta() != 0;
+            boolean identity2Residual = reconciliation.goldGmvDelta().abs().compareTo(GMV_TOLERANCE) > 0;
+            boolean upstreamBroken = isUpstreamDefect(odsStatus) || isUpstreamDefect(dwdStatus);
+            status = PipelineStatus.downstream(goldRows, silverRows > 0, identity1Residual || identity2Residual);
+            if (upstreamBroken) {
+                status = goldRows > 0 ? PipelineStatus.PARTIAL : PipelineStatus.MISSING;
+            }
+        }
         return new CellView(
                 PipelineLayer.ADS,
                 status,
@@ -1126,42 +1200,81 @@ public class PipelineCalendarService {
                 rounds);
     }
 
-    /** 可见写入时刻数（下限）：账本事件 + updated_at 留存痕迹 + 首末口径，按时刻去重。 */
+    /**
+     * 可观测写入次数（下限）。
+     *
+     * <p>不同来源的时刻<b>不取并集</b>：silver/gold 的 {@code updated_at} 经 Trino 毫秒换算与
+     * Spark 写进账本的 {@code written_ms} 对同一次写入可能差 1ms/跨秒；按精确值把两路时刻拼起来
+     * 会把同一次写成两次。统一按层取各自可观测到的次数：</p>
+     * <ul>
+     *   <li>DWD：silver 留存的不同 {@code updated_at} 数（{@code count(DISTINCT updated_at)}，
+     *       缺该列时退回 min/max 两个时刻）与账本事件去重时刻数取较大值；</li>
+     *   <li>ADS：账本事件去重时刻数；gold 的 {@code max(updated_at)} 若不与任何账本事件落在
+     *       同一个 1 秒匹配窗内，说明还有一笔账本没覆盖的覆盖写，再 +1；没有账本事件时
+     *       只有最近写入就记 1。</li>
+     * </ul>
+     * <p>同一来源内也按匹配窗去重（同一次写入的毫秒误差不重复计数）；n 只是下限。</p>
+     */
     private static Integer writeRounds(
+            PipelineLayer layer,
             Long rawEarliestMs,
             Long rawLastMs,
             Long rawDistinctRounds,
-            Long firstDoneMs,
-            Long firstTimeMs,
-            Long lastTimeMs,
             LayerWriteSummary writes) {
-        java.util.Set<Long> moments = new java.util.LinkedHashSet<>();
-        if (firstDoneMs != null) {
-            moments.add(firstDoneMs);
-        }
-        if (rawEarliestMs != null) {
-            moments.add(rawEarliestMs);
-        }
-        if (rawLastMs != null) {
-            moments.add(rawLastMs);
-        }
-        if (firstTimeMs != null) {
-            moments.add(firstTimeMs);
-        }
-        if (lastTimeMs != null) {
-            moments.add(lastTimeMs);
-        }
+        List<Long> ledgerMoments = new ArrayList<>();
         for (LayerWriteEvent event : writes.events()) {
-            moments.add(event.writtenMs());
+            addMoment(ledgerMoments, event.writtenMs());
         }
-        if (moments.isEmpty() && rawDistinctRounds == null) {
-            return null;
+        if (layer == PipelineLayer.DWD) {
+            List<Long> rawMoments = new ArrayList<>();
+            addMoment(rawMoments, rawEarliestMs);
+            addMoment(rawMoments, rawLastMs);
+            int rawCount = rawMoments.size();
+            if (rawDistinctRounds != null) {
+                rawCount = Math.max(rawCount, rawDistinctRounds.intValue());
+            }
+            if (rawDistinctRounds == null && rawMoments.isEmpty() && ledgerMoments.isEmpty()) {
+                return null;
+            }
+            return Math.max(rawCount, ledgerMoments.size());
         }
-        int rounds = moments.size();
-        if (rawDistinctRounds != null) {
-            rounds = Math.max(rounds, rawDistinctRounds.intValue());
+        if (ledgerMoments.isEmpty()) {
+            return rawLastMs == null ? null : 1;
+        }
+        int rounds = ledgerMoments.size();
+        if (rawLastMs != null && !matchesMoment(ledgerMoments, rawLastMs)) {
+            rounds++;
         }
         return rounds;
+    }
+
+    private static void addMoment(
+            List<Long> moments,
+            Long candidate) {
+        if (candidate == null) {
+            return;
+        }
+        if (!matchesMoment(moments, candidate)) {
+            moments.add(candidate);
+        }
+    }
+
+    private static boolean matchesMoment(
+            List<Long> moments,
+            long candidate) {
+        for (Long moment : moments) {
+            if (sameMoment(moment, candidate)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean sameMoment(
+            Long left,
+            Long right) {
+        return left != null && right != null
+                && Math.abs(left - right) < WRITE_MOMENT_MATCH_WINDOW_MS;
     }
 
     private static Long minNullable(Long... values) {
@@ -1232,7 +1345,13 @@ public class PipelineCalendarService {
                 goldGmv.subtract(silverGmv));
     }
 
-    /** 纯函数：D + reconcile-grace-days 之内灰标，超过后 lateMissing 才转黄。 */
+    /**
+     * 纯函数：宽限期边界按「D + reconcile-grace-days 当天仍灰，下一天起才转黄」。
+     *
+     * <p>默认 {@code reconcile-grace-days=2}：D+2 当天仍算宽限期内（灰），D+3 起
+     * {@code lateMissing} 才升级为黄（{@code PARTIAL}）；配置 0 时 D 当天灰、D+1 起黄；
+     * 负值按 0 处理。</p>
+     */
     public static boolean lateMissingEscalated(
             LocalDate date,
             LocalDate today,
@@ -1741,16 +1860,6 @@ public class PipelineCalendarService {
                 warnings);
     }
 
-    private QueryOutcome queryProgress(
-            LocalDate date,
-            List<WarningView> warnings) {
-        return query(
-                PipelineQueryKind.PROGRESS,
-                String.format(PROGRESS_SQL, opsTable(LakeTables.LAYER_WRITES)),
-                List.of(Date.valueOf(date), Date.valueOf(date)),
-                warnings);
-    }
-
     /**
      * 库存扫描行 → 视图。{@code repeat=true} 表示这一行与前面某行是同一批文件（{@code arrived_ms} 相同），
      * 只是又扫了一遍——前端据此把「复扫」与「真重投」区分开，否则一天扫十次会被读成到了十批。
@@ -1797,22 +1906,25 @@ public class PipelineCalendarService {
             Long basisMs = cell.lastUpdatedMs();
             Long first = cell.firstTimeMs();
             Long last = cell.lastTimeMs();
-            java.util.Set<Long> seen = new java.util.HashSet<>();
+            List<Long> seen = new ArrayList<>();
             for (LayerWriteEvent event : summary.events()) {
-                if (!seen.add(event.writtenMs())) {
+                if (matchesMoment(seen, event.writtenMs())) {
                     continue;
                 }
+                seen.add(event.writtenMs());
                 writes.add(new PipelineLayerWriteView(
                         layer,
                         event.firstDone() ? CompletionView.FIRST_DONE : PipelineLayerWriteView.REWRITE,
                         event.writtenMs(),
                         event.runId()));
             }
-            if (first != null && !first.equals(basisMs) && seen.add(first)) {
+            if (first != null && !sameMoment(first, basisMs) && !matchesMoment(seen, first)) {
                 // 比首次完成更早的旧行痕迹：DWD 的 MERGE 会保留没被更新过的行，只可能是「最早留存写入」
+                seen.add(first);
                 writes.add(new PipelineLayerWriteView(layer, CompletionView.EARLIEST_WRITE, first, null));
             }
-            if (basisMs != null && seen.add(basisMs)) {
+            if (basisMs != null && !matchesMoment(seen, basisMs)) {
+                seen.add(basisMs);
                 String rowBasis = basis == null ? CompletionView.FIRST_DONE : basis;
                 writes.add(new PipelineLayerWriteView(
                         layer,
@@ -1820,7 +1932,8 @@ public class PipelineCalendarService {
                         basisMs,
                         CompletionView.FIRST_DONE.equals(rowBasis) ? summary.firstDoneRunId() : null));
             }
-            if (last != null && seen.add(last)) {
+            if (last != null && !matchesMoment(seen, last)) {
+                seen.add(last);
                 writes.add(new PipelineLayerWriteView(layer, CompletionView.LAST_WRITE, last, null));
             }
         }
@@ -2220,8 +2333,11 @@ public class PipelineCalendarService {
     private record QueryOutcome(boolean available, List<List<String>> rows) {
     }
 
-    /** 一次 load 的产物：对外的矩阵视图 + 只给单日抽屉用的旁注事实。 */
-    private record LoadedCalendar(PipelineCalendarView view, Long unattributedBronzeRows) {
+    /** 一次 load 的产物：对外的矩阵视图 + 只给单日抽屉用的旁注事实（含已查出的进度账本行）。 */
+    private record LoadedCalendar(
+            PipelineCalendarView view,
+            Long unattributedBronzeRows,
+            Map<LocalDate, List<List<String>>> progressByDate) {
     }
 
     private record RunningCounts(int queued, int running) {

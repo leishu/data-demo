@@ -32,6 +32,7 @@ import {
   fmtBytes,
   fmtMoney,
   fmtNum,
+  landingReadFailed,
   layerName,
   monthBounds,
   overallStatus,
@@ -236,13 +237,15 @@ function doneTitle(row) {
 }
 
 function durationTitle(row) {
+  const endpoint = row.doneLayer || 'ADS'
+  const endpointNote = endpoint === 'DWD' ? '（ADS 缺失时累计终点退回 DWD）' : ''
   if (row.doneBasis === 'FIRST_DONE') {
-    return '到达 → 首次完成。这是真实的端到端延迟；作业耗时在「运行记录」里按 run 给'
+    return `首次到达 → ${endpoint} 首次完成${endpointNote}：真实端到端延迟；作业耗时在「运行记录」里按 run 给`
   }
   if (row.doneBasis === 'EARLIEST_WRITE') {
-    return '到达 → 最早留存写入（由 silver 旧行 min(updated_at) 推断，弱于首次完成记账）；作业耗时在「运行记录」里按 run 给'
+    return `首次到达 → ${endpoint} 最早留存写入${endpointNote}（由 silver 旧行 min(updated_at) 推断，弱于首次完成记账）；作业耗时在「运行记录」里按 run 给`
   }
-  return '到达 → 最近写入。含后来重算的时间，不是这一次作业的耗时；作业耗时在「运行记录」里按 run 给'
+  return `首次到达 → ${endpoint} 最近写入${endpointNote}：含后来重算的时间，不是这一次作业的耗时；作业耗时在「运行记录」里按 run 给`
 }
 
 
@@ -898,7 +901,9 @@ class="faint"
             <span v-if="statusRow.doneLayer" class="faint">{{ statusRow.doneLayer }}</span>
             <span v-if="statusRow.doneBasis === 'LAST_WRITE'" class="faint" title="没有首次完成记账，退回最近写入">最近写入</span>
             <span v-if="statusRow.doneBasis === 'EARLIEST_WRITE'" class="faint" title="没有首次完成记账，由 silver 旧行的 min(updated_at) 推断最早写入">最早留存写入</span>
-            <span v-if="statusRow.durationMs !== null">{{ fmtDuration(statusRow.durationMs) }}</span>
+            <span v-if="statusRow.durationMs !== null" :title="durationTitle(statusRow)">{{
+              fmtDuration(statusRow.durationMs)
+            }}</span>
           </div>
           <div class="status-right">
             <el-tag v-if="scanKpi.stale" size="small" type="warning" effect="light">库存过期</el-tag>
@@ -1018,7 +1023,7 @@ class="faint"
           </ol>
           <p class="faint">
             重复事件、跨日搬出、silver 落后、宽限期内的迟到未处理是灰色正常现象，不会单独把一天标成残差；
-            迟到超过宽限期（默认 D+3）才升级为残差。鼠标悬停时间轴格子也会显示该层残差原因。
+            默认宽限期 2 天：D+2 当天仍为灰色，D+3 起超过宽限期才升级为残差。鼠标悬停时间轴格子也会显示该层残差原因。
           </p>
         </div>
       </details>
@@ -1370,7 +1375,7 @@ class="faint"
                   共 {{ fmtNum(row.landing.rounds) }} 批 · 近 {{ fmtMinute(arrivalLastMs(row)) }}
                 </div>
               </template>
-              <span v-else-if="row.landing?.status === 'UNKNOWN'" class="faint">未扫描</span>
+              <span v-else-if="row.landing?.status === 'UNKNOWN'" class="faint">{{ landingReadFailed(row.landing) ? '读取失败' : '未扫描' }}</span>
               <span v-else class="faint">—</span>
             </template>
           </el-table-column>
@@ -1430,7 +1435,7 @@ class="faint"
             </template>
           </el-table-column>
 
-          <el-table-column label="耗时" width="80" align="right">
+          <el-table-column label="累计耗时" width="96" align="right" title="首次到达 → ADS 完成（ADS 缺失退回 DWD）">
             <template #default="{ row }">
               <span class="mono" :title="durationTitle(row)">{{
                 row.durationMs !== null ? fmtDuration(row.durationMs) : '—'

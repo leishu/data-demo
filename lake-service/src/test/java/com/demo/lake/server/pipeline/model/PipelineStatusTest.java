@@ -12,11 +12,14 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class PipelineStatusTest {
 
     @Test
-    void landingDistinguishesUnscannedEmptyReadyAndPartial() {
-        assertEquals(PipelineStatus.UNKNOWN, PipelineStatus.landing(false, 0, false));
-        assertEquals(PipelineStatus.NO_DATA, PipelineStatus.landing(true, 0, false));
-        assertEquals(PipelineStatus.OK, PipelineStatus.landing(true, 3, true));
-        assertEquals(PipelineStatus.PARTIAL, PipelineStatus.landing(true, 3, false));
+    void landingDistinguishesUnscannedReadFailedEmptyReadyAndPartial() {
+        assertEquals(PipelineStatus.UNKNOWN, PipelineStatus.landing(false, true, 0, false));
+        assertEquals(PipelineStatus.UNKNOWN, PipelineStatus.landing(true, false, 0, false),
+                "读取落地目录失败是未知，不是上游无数据");
+        assertEquals(PipelineStatus.UNKNOWN, PipelineStatus.landing(true, false, 3, true));
+        assertEquals(PipelineStatus.NO_DATA, PipelineStatus.landing(true, true, 0, false));
+        assertEquals(PipelineStatus.OK, PipelineStatus.landing(true, true, 3, true));
+        assertEquals(PipelineStatus.PARTIAL, PipelineStatus.landing(true, true, 3, false));
     }
 
     @Test
@@ -47,7 +50,10 @@ class PipelineStatusTest {
                         PipelineStatus.NO_DATA, PipelineStatus.NO_DATA)));
         assertEquals(PipelineStatus.UNKNOWN,
                 PipelineStatus.overall(List.of(PipelineStatus.OK, PipelineStatus.NO_DATA,
-                        PipelineStatus.NO_DATA, PipelineStatus.NO_DATA)));
+                        PipelineStatus.NO_DATA, PipelineStatus.NO_DATA)),
+                "混合已知态（OK + NO_DATA）不能算完成或全无数据");
+        assertEquals(PipelineStatus.UNKNOWN, PipelineStatus.overall(List.of()),
+                "空 cells 列表按未知处理，不能当作四层全 OK");
     }
 
     @Test
@@ -56,5 +62,6 @@ class PipelineStatusTest {
                 PipelineStatus.OK, PipelineStatus.OK)));
         assertFalse(PipelineStatus.allOk(List.of(PipelineStatus.OK, PipelineStatus.NO_DATA,
                 PipelineStatus.OK, PipelineStatus.OK)));
+        assertFalse(PipelineStatus.allOk(List.of()), "空列表不能当作四层全 OK");
     }
 }

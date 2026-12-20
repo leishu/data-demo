@@ -266,6 +266,91 @@ describe('PipelineView 单日抽屉关键交互', () => {
     expect(document.body.textContent).toContain('复制命令')
   })
 
+  it('库存过期时只提示库存过期，不再把该日标成应到未到', async () => {
+    const stale = detailPayload()
+    stale.overdue = true
+    stale.cells[0] = { ...stale.cells[0], stale: true }
+    mocks.pipelineDay.mockResolvedValue(stale)
+
+    const wrapper = mountView()
+    await flushPromises()
+    await openFirstRow(wrapper)
+
+    expect(document.body.textContent).toContain('库存已过期：这是上一次扫描的结果，不能据此判断上游「没到」')
+    expect(document.body.textContent).not.toContain('到了到达期限仍不满足')
+  })
+
+  it('未扫描时抽屉头部不被其他层的无数据盖成无数据', async () => {
+    const unscanned = detailPayload()
+    unscanned.overdue = false
+    unscanned.reconcile = null
+    unscanned.cells = [
+      { layer: 'LANDING', status: 'UNKNOWN', files: null, bytes: null, ready: null, arrivedMs: null },
+      { layer: 'ODS', status: 'NO_DATA' },
+      { layer: 'DWD', status: 'NO_DATA' },
+      { layer: 'ADS', status: 'NO_DATA' }
+    ]
+    mocks.pipelineDay.mockResolvedValue(unscanned)
+
+    const wrapper = mountView()
+    await flushPromises()
+    await openFirstRow(wrapper)
+
+    const drawerTop = document.body.querySelector('.drawer-top')
+    expect(drawerTop.textContent).toContain('未扫描')
+    expect(drawerTop.textContent).not.toContain('无数据')
+    expect(document.body.textContent).toContain('没有库存行（未扫描）')
+  })
+
+  it('读取落地区失败时抽屉头部显示读取失败并保留原因', async () => {
+    const readFailed = detailPayload()
+    readFailed.overdue = false
+    readFailed.reconcile = null
+    readFailed.cells = [
+      {
+        layer: 'LANDING',
+        status: 'UNKNOWN',
+        files: null,
+        bytes: null,
+        ready: null,
+        arrivedMs: null,
+        reason: '读取落地区失败: Permission denied'
+      },
+      { layer: 'ODS', status: 'NO_DATA' },
+      { layer: 'DWD', status: 'NO_DATA' },
+      { layer: 'ADS', status: 'NO_DATA' }
+    ]
+    mocks.pipelineDay.mockResolvedValue(readFailed)
+
+    const wrapper = mountView()
+    await flushPromises()
+    await openFirstRow(wrapper)
+
+    const failedTop = document.body.querySelector('.drawer-top')
+    expect(failedTop.textContent).toContain('读取失败')
+    expect(failedTop.textContent).not.toContain('未扫描')
+    expect(document.body.textContent).toContain('读取落地区失败: Permission denied')
+  })
+
+  it('宽限期内的迟到只做灰标记，库存新鲜时仍提示应到未到', async () => {
+    const late = detailPayload()
+    late.overdue = true
+    late.reconcile = { ...late.reconcile, lateMissing: 3, staleMissing: 0 }
+    mocks.pipelineDay.mockResolvedValue(late)
+
+    const wrapper = mountView()
+    await flushPromises()
+    await openFirstRow(wrapper)
+
+    expect(document.body.textContent).toContain('到了到达期限仍不满足')
+    const lateItem = [...document.body.querySelectorAll('.recon-item')]
+      .find((item) => item.textContent.includes('迟到未处理'))
+    expect(lateItem).toBeTruthy()
+    expect(lateItem.textContent).toContain('3')
+    expect(lateItem.getAttribute('title')).toContain('宽限期内（D+grace 当天及之前）只做灰标记')
+    expect(lateItem.querySelector('b').className).toContain('tone-muted')
+  })
+
   it('详情读取失败时展示错误，点重试后重新拉取并展示数据', async () => {
     mocks.pipelineDay.mockRejectedValueOnce({
       code: 'CLIENT_NETWORK',

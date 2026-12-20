@@ -39,7 +39,7 @@ platform.readiness.require-success-marker=false
 # ---- 管道日历看板（/api/pipeline/calendar 的期限与口径；服务侧也可用 SPRING_APPLICATION_JSON） ----
 # 业务日 D 的落地目录应在 D+1 天的这个时刻（UTC 小时）之前就绪；-1 表示不判到期
 platform.pipeline.arrival-deadline-hour=6
-# lateMissing 超过 D + 这个天数宽限才判 PARTIAL；0=D 当天不再额外宽限
+# lateMissing 在 D + 这个天数当天及之前仍灰，下一天起才判 PARTIAL；0=D 当天灰、D+1 起判
 platform.pipeline.reconcile-grace-days=2
 # 库存表 ops.data_readiness 的保留天数：按 checked_ms 只留最近 N 天的 INVENTORY 行（GATE 行不动）
 platform.pipeline.readiness-retention-days=30

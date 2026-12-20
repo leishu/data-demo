@@ -26,7 +26,7 @@
 | **epoch 毫秒** | 时间的权威表示；`spark.sql.session.timeZone=UTC` 钉死，不依赖会话时区 |
 | **隐藏分区（days(event_time)）** | ODS/DWD 分区按事件时间路由，上游 `dt=` 目录只影响读取范围 |
 | **身份分区（source_dt / dt）** | 挂在 `days(event_time)` 之外的第二个分区字段：`bronze_orders.source_dt`（投递日，查"某天投进来的量"、KPI 按到达聚合）、`silver_orders.dt`（业务日，月历按月汇总、gold 重建按日过滤）。与 `days(event_time)` 一对一，分区数不增长；`ADD PARTITION FIELD` 只改元数据、不动历史文件（历史 spec 由 `maintain` 的 `rewrite_data_files` 逐步收敛） |
-| **视图（MATRIX / CALENDAR）** | `GET /api/pipeline/calendar` 的渲染方式：矩阵（近 14 天逐日逐层）与月历（整月网格）。月历是同一份 `days[]` 的重排、不额外查库；省略时服务端按角色取默认（`BATCH`/`OPS` → 矩阵，`QUERY`/`ANALYST`/`AUDITOR` → 月历） |
+| **视图（MATRIX / CALENDAR）** | `POST /api/pipeline/calendar` 的渲染方式：矩阵（近 14 天逐日逐层）与月历（整月网格）。月历是同一份 `days[]` 的重排、不额外查库；省略时服务端按角色取默认（`BATCH`/`OPS` → 矩阵，`QUERY`/`ANALYST`/`AUDITOR` → 月历） |
 | **语义层** | 指标口径单一源 `platform-common` 的 `SemanticCatalog`；调用方选指标 + 白名单维度，服务端生成 SQL（双方言） |
 | **SSE / 流式推送** | 查询结果、作业跟踪长连接推送（`meta` → `rows` → `done`），不轮询 |
 | **状态库** | Postgres（默认）承担运行状态、配额、审计原文保险箱；`BatchHistoryService` 兜底湖表归档 |

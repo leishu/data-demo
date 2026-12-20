@@ -12,12 +12,17 @@ import com.demo.lake.server.pipeline.model.PipelineView;
 import com.demo.lake.server.pipeline.service.PipelineCalendarService;
 import com.demo.lake.server.security.ApiPrincipal;
 import org.junit.jupiter.api.Test;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PostMapping;
 import reactor.core.scheduler.Schedulers;
 
+import java.lang.reflect.Method;
+import java.security.Principal;
 import java.time.LocalDate;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 
@@ -75,6 +80,22 @@ class PipelineControllerTest {
         assertSame(view, returned);
         assertEquals(LocalDate.parse("2026-12-01"), service.date);
         assertEquals("orders", service.source);
+    }
+
+    @Test
+    void calendarIsPostAndDayDetailIsGet() throws Exception {
+        Method calendarMethod = PipelineController.class.getMethod(
+                "calendar", PipelineController.CalendarRequest.class, Principal.class);
+        PostMapping postMapping = calendarMethod.getAnnotation(PostMapping.class);
+        assertNotNull(postMapping, "日历查询必须是 POST /api/pipeline/calendar");
+        assertEquals("/calendar", postMapping.value()[0]);
+        assertNull(calendarMethod.getAnnotation(GetMapping.class), "日历查询不能退回 GET");
+
+        Method dayMethod = PipelineController.class.getMethod("day", LocalDate.class, String.class);
+        GetMapping getMapping = dayMethod.getAnnotation(GetMapping.class);
+        assertNotNull(getMapping, "单日详情必须是 GET /api/pipeline/days/{date}");
+        assertEquals("/days/{date}", getMapping.value()[0]);
+        assertNull(dayMethod.getAnnotation(PostMapping.class), "单日详情保持 GET");
     }
 
     private static PipelineCalendarView calendarView() {

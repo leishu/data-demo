@@ -16,21 +16,28 @@ public enum PipelineStatus {
     UNKNOWN, NO_DATA, MISSING, PARTIAL, OK;
 
     /**
-     * LANDING 格：库存行存在性 + 文件数 + 就绪位。
+     * LANDING 格：库存行存在性 + 是否读到落地目录 + 文件数 + 就绪位。
      *
-     * <p>语义要点（§4.3）：「窗口内没有任何 INVENTORY 行 → UNKNOWN（未扫描）」与
-     * 「有行、files=0 → NO_DATA（上游无数据）」是两种零，必须分开——overdue 判定里
-     * NO_DATA 参与、UNKNOWN 不参与。</p>
+     * <p>语义要点（§4.3）：三种「不知道/没有」必须分开——</p>
+     * <ul>
+     *   <li>窗口内没有任何 INVENTORY 行 → UNKNOWN（未扫描）；</li>
+     *   <li>有 INVENTORY 行但读取落地目录失败（{@code ready=false && bytes IS NULL}，见 §5.6）
+     *       → UNKNOWN（读取失败，不是「上游无数据」）；</li>
+     *   <li>有行、files=0 且读取成功 → NO_DATA（上游无数据）。</li>
+     * </ul>
+     * <p>overdue 判定只认已知结论：NO_DATA/未就绪参与，UNKNOWN（未扫描/读取失败/查询失败）不参与。</p>
      *
      * @param inventoryRow 该日是否有 INVENTORY 行（false 也覆盖"该层查询失败"）
-     * @param files        该日库存行里的文件数（无行时忽略）
+     * @param readable     该日落地目录是否读取成功（读取失败时文件数只是占位 0，不可信）
+     * @param files        该日库存行里的文件数（无行或读取失败时忽略）
      * @param ready        该日库存行里的就绪位
      */
     public static PipelineStatus landing(
             boolean inventoryRow,
+            boolean readable,
             long files,
             boolean ready) {
-        if (!inventoryRow) {
+        if (!inventoryRow || !readable) {
             return UNKNOWN;
         }
         if (files == 0) {
@@ -66,9 +73,13 @@ public enum PipelineStatus {
      * 一天的整体状态（kpi.range 的五个计数口径，§6.1）。
      *
      * <p>归约规则按优先级：任一层 MISSING → missing；无 MISSING 但任一 PARTIAL → partial；
-     * 四层全 OK → done；四层全 NO_DATA → noData；其余（含 UNKNOWN 或混合已知态）→ unknown。</p>
+     * 四层全 OK → done；四层全 NO_DATA → noData；其余（含 UNKNOWN、混合已知态如 OK+NO_DATA、
+     * 或空列表）→ unknown。前端 {@code overallStatus()} 与此逐条同口径。</p>
      */
     public static PipelineStatus overall(List<PipelineStatus> cells) {
+        if (cells.isEmpty()) {
+            return UNKNOWN;
+        }
         boolean hasMissing = false;
         boolean hasPartial = false;
         for (PipelineStatus status : cells) {
@@ -97,6 +108,6 @@ public enum PipelineStatus {
 
     /** 四层全 OK（供 kpi / 页面快速判断，避免反写整体状态枚举） */
     public static boolean allOk(List<PipelineStatus> cells) {
-        return cells.stream().allMatch(status -> status == OK);
+        return !cells.isEmpty() && cells.stream().allMatch(status -> status == OK);
     }
 }

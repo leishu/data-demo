@@ -288,7 +288,7 @@ public class LakeProperties {
         private int cacheSeconds = 120;
         /** 业务日 D 的落地目录应在 D+1 的这个 UTC 小时之前就绪；-1 = 不判到期。 */
         private int arrivalDeadlineHour = 6;
-        /** lateMissing 超过 D + 这个天数宽限才判 PARTIAL；0 = 不再额外宽限。 */
+        /** lateMissing 在 D + 这个天数当天及之前仍为灰，下一天起才判 PARTIAL；0 = D 当天灰、D+1 起判。 */
         private int reconcileGraceDays = 2;
     }
 

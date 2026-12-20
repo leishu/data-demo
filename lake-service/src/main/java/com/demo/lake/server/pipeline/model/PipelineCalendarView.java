@@ -6,7 +6,7 @@ import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.List;
 
-/** GET /api/pipeline/calendar 的只读响应；每格状态见 PipelineStatus。 */
+/** POST /api/pipeline/calendar 的只读响应；每格状态见 PipelineStatus。 */
 @Schema(name = "PipelineCalendarView",
         description = "到达与处理监控：业务日 × 四层的矩阵、KPI、对账与月历排版（只读，9 条查询派生，不落表）")
 public record PipelineCalendarView(
@@ -68,9 +68,9 @@ public record PipelineCalendarView(
             boolean future,
             @Schema(description = "应到未到：到了期限 LANDING 仍不满足，且库存未过期")
             boolean overdue,
-            @Schema(description = "该日落地目录的字节数（到达量，重投不变）；无库存行时为 null")
+            @Schema(description = "该日落地目录的字节数（到达量，重投不变）；无库存行或读取失败时为 null")
             Long arrivedBytes,
-            @Schema(description = "该日落地目录的 parquet 文件数（递归统计）；无库存行时为 null")
+            @Schema(description = "该日落地目录的 parquet 文件数（递归统计）；无库存行或读取失败时为 null")
             Long arrivedFiles,
             @Schema(description = "按 source_dt 的入湖行数；入湖账读不到时为 null")
             Long ingestRows,
@@ -223,7 +223,7 @@ public record PipelineCalendarView(
             @Schema(description = "这一天 bronze 事件占比最高的投递日 source_dt：正常等于 date，对不齐时页面标黄；"
                     + "该日无事件或对账查询不可用时为 null")
             LocalDate sourceDt,
-            @Schema(description = "未来日期（按 UTC 今天判）；返回 NO_DATA 且由前端灰掉")
+            @Schema(description = "未来日期（按 UTC 今天判）；各层查询成功且无行时返回 NO_DATA 计入 kpi.range，并由前端灰掉")
             boolean future,
             @Schema(description = "期限已过（D+1 arrival-deadline-hour UTC）；-1 时恒为 false")
             boolean expected,
@@ -287,13 +287,17 @@ public record PipelineCalendarView(
             PipelineLayer layer,
             @Schema(description = "本层状态 UNKNOWN / NO_DATA / MISSING / PARTIAL / OK（判定优先级见 §4.3）")
             PipelineStatus status,
-            @Schema(description = "LANDING 未就绪的原因（仅 ready=false 时有值，如「落地分区不存在」）")
+            @Schema(description = "LANDING 未就绪或读取失败的原因（如「落地分区不存在」「读取落地区失败: …」）；"
+                    + "读取失败由原库存行 ready=false 且 bytes IS NULL 判定，按写入契约此时本字段以「读取落地区失败」开头；"
+                    + "UNKNOWN 且非空表示读取失败（前端据此区分），null 表示未扫描/查询失败")
             String reason,
-            @Schema(description = "LANDING：落地区该目录下 parquet 文件数（递归；与 ingest 读取口径一致）")
+            @Schema(description = "LANDING：落地区该目录下 parquet 文件数（递归；与 ingest 读取口径一致）；"
+                    + "无库存行或读取失败时为 null，不伪造 0")
             Long files,
-            @Schema(description = "LANDING：这些文件的字节数之和（到达量，重投不变）")
+            @Schema(description = "LANDING：这些文件的字节数之和（到达量，重投不变）；无库存行或读取失败时为 null")
             Long bytes,
-            @Schema(description = "LANDING：目录存在且文件数达到 platform.readiness.min-files")
+            @Schema(description = "LANDING：目录存在且文件数达到 platform.readiness.min-files；"
+                    + "无库存行或读取失败时为 null")
             Boolean ready,
             @Schema(description = "LANDING：最近一次库存扫描看到的到达时刻（_SUCCESS 的 mtime，缺失时取最新 parquet 的 mtime）")
             Long arrivedMs,
@@ -315,13 +319,15 @@ public record PipelineCalendarView(
             String lastRunId,
             @Schema(description = "ODS：最后一次入湖时刻（epoch 毫秒）")
             Long lastIngestMs,
-            @Schema(description = "DWD/ADS：本层当日行数")
+            @Schema(description = "DWD/ADS：本层当日行数；本层查询（silver/gold）读不到时为 null，"
+                    + "仅对账失败时照常保留")
             Long rows,
-            @Schema(description = "ADS：sum(order_cnt)，等于 DWD 行数减 CANCELLED")
+            @Schema(description = "ADS：sum(order_cnt)，等于 DWD 行数减 CANCELLED；gold 查询读不到时为 null")
             Long orderCnt,
-            @Schema(description = "ADS：sum(gmv)，与 silver 非取消金额之和留 0.01 容差")
+            @Schema(description = "ADS：sum(gmv)，与 silver 非取消金额之和留 0.01 容差；gold 查询读不到时为 null")
             BigDecimal gmv,
-            @Schema(description = "DWD/ADS：口径对应的时刻——有记账是首次完成，DWD 无记账是最早留存写入，ADS 无记账是最近写入")
+            @Schema(description = "DWD/ADS：口径对应的时刻——有记账是首次完成，DWD 无记账是最早留存写入，"
+                    + "ADS 无记账是最近写入；silver/gold 对账任一缺失时仍保留已读到的写入事实")
             Long lastUpdatedMs,
             @Schema(description = "DWD/ADS：lastUpdatedMs 的口径 FIRST_DONE / EARLIEST_WRITE / LAST_WRITE")
             String lastWriteBasis,
@@ -331,7 +337,8 @@ public record PipelineCalendarView(
             @Schema(description = "本层「最近一次」的时刻：到达 / 入湖 / 写入，含重投与重算")
             Long lastTimeMs,
             @Schema(description = "可数的次数（下限）：LANDING 看到过几批不同文件（按 arrived_ms 去重）、ODS 入了几批、"
-                    + "DWD 留存的不同 updated_at 个数、ADS 可见的写入时刻个数（1 或 2）")
+                    + "DWD 取留存不同 updated_at 数与账本事件数的较大值、ADS 取账本事件数加不在同一秒窗内的"
+                    + "最近覆盖写；不同来源不按精确时刻取并集")
             Integer rounds) {
 
         /** 未知格不把“没读到”渲染成“确实没有”。 */
