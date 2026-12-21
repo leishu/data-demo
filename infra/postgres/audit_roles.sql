@@ -43,9 +43,16 @@ GRANT INSERT, SELECT ON lake_audit.events TO lake_audit_app;
 REVOKE UPDATE, DELETE, TRUNCATE ON lake_audit.events FROM lake_audit_app;
 REVOKE CREATE ON SCHEMA lake_audit FROM lake_audit_app;
 
--- 原文保险箱保持现状（hold 要 UPDATE，清理要 DELETE）
-GRANT USAGE ON SCHEMA lake_audit TO lake_audit_app;
-GRANT INSERT, SELECT, UPDATE ON lake_audit.query_text TO lake_audit_app;
+-- 原文保险箱保持现状（hold 要 UPDATE，清理要 DELETE）。
+-- query_text 只在 lake.audit.sql-capture-enabled=true 时才建（默认关闭），表不存在时跳过，
+-- 否则全新库上跑本脚本会因 relation "lake_audit.query_text" does not exist 中断。
+DO $$
+BEGIN
+  IF to_regclass('lake_audit.query_text') IS NOT NULL THEN
+    GRANT INSERT, SELECT, UPDATE ON lake_audit.query_text TO lake_audit_app;
+  END IF;
+END
+$$;
 
 -- 维护账号：清理过期事件（AuditRetentionJob）要 DELETE，写 audit.purged 证据行要 INSERT，读链要 SELECT；
 -- 它同样不能改历史（没有 UPDATE、没有 TRUNCATE）

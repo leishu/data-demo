@@ -106,10 +106,14 @@ denied "TRUNCATE lake_audit.events" \
   "truncate table lake_audit.events"
 
 echo "==> 原文保险箱保持现状（hold 接口要 UPDATE）"
-if as_app "update lake_audit.query_text set legal_hold = legal_hold where false" >/dev/null 2>&1; then
-  ok "lake_audit.query_text 仍允许 UPDATE（hold 接口兼容）"
+if [[ "$(as_app "select to_regclass('lake_audit.query_text') is not null" 2>/dev/null || true)" == "t" ]]; then
+  if as_app "update lake_audit.query_text set legal_hold = legal_hold where false" >/dev/null 2>&1; then
+    ok "lake_audit.query_text 仍允许 UPDATE（hold 接口兼容）"
+  else
+    bad "lake_audit.query_text 不允许 UPDATE：$(head -1 "${TMP_ERR}")"
+  fi
 else
-  bad "lake_audit.query_text 不允许 UPDATE：$(head -1 "${TMP_ERR}")"
+  echo "  SKIP lake_audit.query_text 未建（lake.audit.sql-capture-enabled=false 时默认不建），跳过"
 fi
 
 echo
