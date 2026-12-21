@@ -1053,7 +1053,7 @@ class PipelineCalendarServiceTest {
                 String.valueOf(firstIngestMs), String.valueOf(firstIngestMs + 1000), "1000", "failed once"))));
         queryFake.respond(10, result(List.of(Arrays.asList(DAY, "run-1", "silver_unique", "ERROR", "1", "0",
                 "duplicate", String.valueOf(firstIngestMs + 1000)))));
-        queryFake.respond(11, result(List.of(Arrays.asList("run-1", "1200",
+        queryFake.respond(11, result(List.of(Arrays.asList("run-1", DAY, "1200",
                 String.valueOf(firstIngestMs), String.valueOf(firstIngestMs + 500)))));
         // 第 12 条：库存扫描全部行（同一批被扫两次 → 第二条 repeat）
         queryFake.respond(12, result(List.of(
@@ -1104,6 +1104,7 @@ class PipelineCalendarServiceTest {
         assertEquals(1, view.bronzeBatches().size());
         PipelineDayView.PipelineBronzeBatchView batch = view.bronzeBatches().getFirst();
         assertEquals("run-1", batch.runId());
+        assertEquals(DATE, batch.sourceDt());
         assertEquals(1200L, batch.rows());
         assertEquals(Instant.ofEpochMilli(firstIngestMs).toString(), batch.firstIngest());
         assertEquals(Instant.ofEpochMilli(firstIngestMs + 500).toString(), batch.lastIngest());
@@ -1130,6 +1131,35 @@ class PipelineCalendarServiceTest {
         assertEquals(arrivedMs(DATE) + 4 * 60 * 60 * 1000L + 15 * 60 * 1000L, adsInferred.atMs());
         assertNotNull(view.nextAction());
         assertFalse(view.nextAction().contains("POST /api/batch"), view.nextAction());
+    }
+
+    @Test
+    void singleDayBronzeBatchesAttributeByBusinessDayAndKeepSourceDt() {
+        // 12-18 现场：同一业务日除了当天主批，还接收了前一天早到 3 行和 12-19 投递带进来的 226 行
+        // 迟到事件；入湖记录要能看见后两者，不能只查 source_dt = D 只剩「1 批」。
+        FakeQueries queryFake = completeDayQueries();
+        long firstIngestMs = arrivedMs(DATE);
+        long lateIngestMs = firstIngestMs + 3L * 24 * 60 * 60 * 1000;
+        queryFake.respond(11, result(List.of(
+                Arrays.asList("run-early", DATE.minusDays(1).toString(), "3",
+                        String.valueOf(firstIngestMs), String.valueOf(firstIngestMs)),
+                Arrays.asList("run-main", DAY, "1829",
+                        String.valueOf(firstIngestMs + 1000), String.valueOf(firstIngestMs + 1000)),
+                Arrays.asList("run-late", DATE.plusDays(1).toString(), "226",
+                        String.valueOf(lateIngestMs), String.valueOf(lateIngestMs)))));
+
+        PipelineDayView view = service(queryFake, new LakeProperties(), NOW, 0, 0).day(DATE, "orders");
+
+        assertEquals(3, view.bronzeBatches().size());
+        PipelineDayView.PipelineBronzeBatchView late = view.bronzeBatches().get(2);
+        assertEquals("run-late", late.runId());
+        assertEquals(DATE.plusDays(1), late.sourceDt(),
+                "投递日保留落地区日期，页面据此标注早到/迟到");
+        assertEquals(226L, late.rows());
+        assertEquals(Instant.ofEpochMilli(lateIngestMs).toString(), late.firstIngest());
+        // 查询参数是业务日 UTC 半开区间 [D, D+1)，不是投递日
+        assertEquals(LocalDateTime.of(DATE, LocalTime.MIDNIGHT), queryFake.params.get(11)[0]);
+        assertEquals(LocalDateTime.of(DATE.plusDays(1), LocalTime.MIDNIGHT), queryFake.params.get(11)[1]);
     }
 
     @Test

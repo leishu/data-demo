@@ -4,6 +4,7 @@ import { ElMessage } from 'element-plus/es/components/message/index.mjs'
 import { Loading } from '@element-plus/icons-vue'
 import {
   copyText,
+  fmtDay,
   fmtDuration,
   fmtFailureClass,
   fmtJobStatus,
@@ -13,9 +14,10 @@ import {
 } from '@/utils'
 import ErrorNotice from '@/components/ErrorNotice.vue'
 import {
-  cellSummary,
+  cellSummaryLines,
+  cellSummaryTitle,
   cellTime,
-  cellTimeRange,
+  cellTimeRangeLines,
   cellTimeTitle,
   extractCommand,
   fmtBytes,
@@ -178,10 +180,18 @@ function reconciliationItems() {
   // 服务端在这一天没有对账口径时给 null，所以「没有数字」与「残差为 0」在这里是两种不同的显示。
   const value = detail.value?.reconcile ?? detail.value?.reconciliation
   if (!value) return []
+  const odsCell = detailCells.value.find((cell) => cell.layer === 'ODS') || {}
   const dwdCell = detailCells.value.find((cell) => cell.layer === 'DWD') || {}
   const adsCell = detailCells.value.find((cell) => cell.layer === 'ADS') || {}
   const dwdRows = Number(dwdCell.rows ?? 0)
   const adsRows = Number(adsCell.rows ?? 0)
+  const dwdPartial = dwdCell.status === 'PARTIAL'
+  const odsDefect = odsCell.status === 'MISSING' || odsCell.status === 'PARTIAL'
+  const lateMissing = Number(value.lateMissing || 0)
+  const staleMissing = Number(value.staleMissing || 0)
+  // 迟到未处理只有在超过宽限期并导致 DWD 有残差时才「要动手」；宽限期内仍是灰标记
+  const lateMissingCausesResidual =
+    lateMissing > 0 && dwdPartial && !odsDefect && staleMissing === 0
   // 缺层时两个恒等式无从计算：gold 没有行是「还没跑到 ADS」，不是 -2001 的残差
   const comparable = dwdRows > 0 && adsRows > 0
   return [
@@ -203,16 +213,18 @@ function reconciliationItems() {
     { key: 'cancelled', label: '取消', value: fmtNum(value.cancelled), tone: 'muted', hint: 'silver 中 CANCELLED 行数' },
     {
       key: 'lateMissing',
-      label: '迟到未处理',
+      label: '迟到未处理（单）',
       value: fmtNum(value.lateMissing),
-      tone: 'muted',
-      hint: '到得比上次处理晚；宽限期内（D+grace 当天及之前）只做灰标记'
+      tone: lateMissingCausesResidual ? 'err' : 'muted',
+      hint: lateMissingCausesResidual
+        ? `已导致 DWD 有残差：${fmtNum(lateMissing)} 个订单在 silver 最近写入之后才入湖，重跑本日 transform 即可补齐；按订单去重，不是入湖事件行数`
+        : '按订单去重：同一订单当天多条事件只算 1 单，不是入湖事件行数。到得比上次处理晚；宽限期内（D+grace 当天及之前）只做灰标记'
     },
     {
       key: 'staleMissing',
       label: '该处理却没处理',
       value: fmtNum(value.staleMissing),
-      tone: Number(value.staleMissing) > 0 ? 'err' : '',
+      tone: staleMissing > 0 ? 'err' : '',
       hint: '唯一要动手的数字：事件在上次处理之前就到了，但 silver 没有这一天'
     },
     {
@@ -286,6 +298,36 @@ const landingBatchSummary = computed(() => {
   const last = batches[batches.length - 1].arrivedMs
   const span = batches.length === 1 ? fmtMinute(first) : `${fmtMinute(first)} → ${fmtMinute(last)}`
   return `共 ${fmtNum(batches.length)} 批到达 · ${span} · 由 ${fmtNum(scanCount)} 次扫描观测到`
+})
+
+/** 入湖记录的投递日相对业务日的关系：前一天投是早到，后续投递是迟到（迟到事件常是残差来源） */
+function bronzeBatchKind(batch) {
+  const date = detail.value?.date
+  if (!batch?.sourceDt || !date) return ''
+  if (batch.sourceDt < date) return '早到'
+  if (batch.sourceDt > date) return '迟到'
+  return ''
+}
+
+const bronzeBatchSummary = computed(() => {
+  const batches = detail.value?.bronzeBatches || []
+  if (!batches.length) return ''
+  let main = 0
+  let early = 0
+  let late = 0
+  let total = 0
+  for (const batch of batches) {
+    const rows = Number(batch.rows || 0)
+    total += rows
+    const kind = bronzeBatchKind(batch)
+    if (kind === '早到') early += rows
+    else if (kind === '迟到') late += rows
+    else main += rows
+  }
+  const parts = [`主批 ${fmtNum(main)} 行`]
+  if (early > 0) parts.push(`早到 ${fmtNum(early)} 行`)
+  if (late > 0) parts.push(`迟到 ${fmtNum(late)} 行`)
+  return `共 ${fmtNum(batches.length)} 批影响本业务日 · 合计 ${fmtNum(total)} 行（${parts.join(' · ')}）`
 })
 
 async function copyCommand(text) {
@@ -370,6 +412,22 @@ async function copyCommand(text) {
       title="库存已过期：这是上一次扫描的结果，不能据此判断上游「没到」"
     />
 
+    <el-alert
+      v-if="residuals.length"
+      class="residual-box"
+      type="warning"
+      :closable="false"
+      show-icon
+      title="为什么这一天被标为「有残差」"
+    >
+      <div v-for="(reason, index) in residuals" :key="index" class="warn-line">
+        <span class="mono">{{ reason.layer }}</span> · {{ reason.text }}
+      </div>
+      <div class="faint note residual-next">
+        消除方法：按上面的根因重跑对应作业（命令见页面底部「下一步」）；处理完后刷新或等下一次轮询，状态会自动更新。
+      </div>
+    </el-alert>
+
     <div class="section-title">四层状态</div>
     <el-table :data="detail.cells" size="small" style="width: 100%">
       <el-table-column label="层" width="92">
@@ -381,16 +439,35 @@ async function copyCommand(text) {
         </template>
       </el-table-column>
       <el-table-column label="关键数字" min-width="250">
-        <template #default="{ row }"><span class="mono">{{ cellSummary(row) }}</span></template>
+        <template #default="{ row }">
+          <div class="summary-lines mono" :title="cellSummaryTitle(row)">
+            <div v-for="(line, index) in cellSummaryLines(row)" :key="index" class="summary-line">
+              {{ line }}
+            </div>
+          </div>
+        </template>
       </el-table-column>
-      <el-table-column label="时间（次数 · 首末 · 相对到达）" width="330">
+      <el-table-column label="时间（次数 · 首末 · 相对到达）" width="300">
         <template #default="{ row }">
           <div class="mono" :title="cellTimeTitle(row)">{{ cellTime(row) }}</div>
-          <div class="faint note mono">{{ cellTimeRange(row) }}</div>
+          <div
+            v-for="(line, index) in cellTimeRangeLines(row)"
+            :key="`range-${index}`"
+            class="faint note mono"
+          >
+            {{ line }}
+          </div>
           <div class="faint note">{{ cellTimeNote(row) }}</div>
         </template>
       </el-table-column>
     </el-table>
+
+    <div class="faint note summary-note">
+      关键数字口径：ODS 的「投递日入湖」按投递日 <code>source_dt = 当天</code> 统计（只含当天目录的批次），
+      「业务日事件」按事件时间 <code>event_time</code> 落在当天统计（含其他投递日带来的早到/迟到批次），
+      两者口径不同，所以数字可以不相等（例如 12-18 是 2,056 vs 2,058）。
+      ADS 的 gold 行数是聚合结果行数，不等于订单数（订单数看单独的「单」）。
+    </div>
 
     <div class="faint note time-legend">
       同一天的数据可能被投递多次、也被处理多次，所以这一列先给「几次」再给「首末」：
@@ -406,19 +483,6 @@ async function copyCommand(text) {
       「早于首次到达」说明这层的这一天来自更早一轮处理，不是本次投递的结果；同一天重投过时
       基准仍是第一次到达，不会因为最近一次重投把等待时间抹掉。
     </div>
-
-    <el-alert
-      v-if="residuals.length"
-      class="residual-box"
-      type="warning"
-      :closable="false"
-      show-icon
-      title="为什么这一天被标为「有残差」"
-    >
-      <div v-for="(reason, index) in residuals" :key="index" class="warn-line">
-        <span class="mono">{{ reason.layer }}</span> · {{ reason.text }}
-      </div>
-    </el-alert>
 
     <div class="section-title">跨层对账</div>
     <div v-if="reconciliationItems().length" class="recon-grid">
@@ -551,7 +615,8 @@ async function copyCommand(text) {
       <el-table-column label="被扫到" min-width="330">
         <template #default="{ row }">
           <div class="mono">{{ fmtNum(row.scans) }} 次扫描</div>
-          <div class="faint note mono">首 {{ fmtMinute(row.firstCheckedMs) }} · 近 {{ fmtMinute(row.lastCheckedMs) }}</div>
+          <div class="faint note mono">首 {{ fmtMinute(row.firstCheckedMs) }}</div>
+          <div class="faint note mono">近 {{ fmtMinute(row.lastCheckedMs) }}</div>
         </template>
       </el-table-column>
     </el-table>
@@ -566,17 +631,31 @@ async function copyCommand(text) {
       因此这张表给的是「至少几批」。扫描启用之前的投递追不到，只能从下面的入湖记录看。
     </div>
 
-    <div class="section-title">入湖记录（ODS · 每次 ingest 一批）</div>
+    <div class="section-title">入湖记录（ODS · 按业务日归集：贡献本日的每次 ingest）</div>
+    <div v-if="detail.bronzeBatches?.length" class="faint note">{{ bronzeBatchSummary }}</div>
     <el-table v-if="detail.bronzeBatches?.length" :data="detail.bronzeBatches" size="small" style="width: 100%">
-      <el-table-column label="运行" min-width="200">
+      <el-table-column label="运行" min-width="160">
         <template #default="{ row }">
           <a class="run-link mono" :href="runHref(row.runId)">{{ row.runId }}</a>
         </template>
       </el-table-column>
-      <el-table-column label="行数" width="100" align="right">
+      <el-table-column label="投递日 source_dt" width="160">
+        <template #default="{ row }">
+          <span class="mono">{{ row.sourceDt ? fmtDay(row.sourceDt) : '—' }}</span>
+          <el-tag
+            v-if="bronzeBatchKind(row)"
+            size="small"
+            effect="plain"
+            :type="bronzeBatchKind(row) === '迟到' ? 'warning' : 'info'"
+          >
+            {{ bronzeBatchKind(row) }}
+          </el-tag>
+        </template>
+      </el-table-column>
+      <el-table-column label="本业务日行数" width="104" align="right">
         <template #default="{ row }"><span class="mono">{{ fmtNum(row.rows) }}</span></template>
       </el-table-column>
-      <el-table-column label="入湖时刻" width="170">
+      <el-table-column label="入湖时刻" width="160">
         <template #default="{ row }"><span class="faint mono">{{ fmtMinute(row.firstIngest) }}</span></template>
       </el-table-column>
     </el-table>
@@ -595,6 +674,12 @@ async function copyCommand(text) {
       />
     </div>
     <div v-if="detail.bronzeBatches?.length" class="faint note">
+      本表按<b>业务日</b>归集：列出所有把行写进这一天的 ingest 批次（按 run + 投递日分组），
+      行数加上单独列出的「未归属」行等于上方 ODS 的「业务日事件数」。投递日早于业务日的是早到事件，
+      晚于业务日的是迟到事件（迟到批次入湖晚于 transform 时就会出现在「迟到未处理」里）。
+      这里的行数是<b>事件行数</b>；跨层对账的「迟到未处理（单）」按<b>订单去重</b>且只看每个订单的最新事件，
+      所以同一订单当天多条事件会合并（例如 226 行 → 220 单）。ODS 摘要里的「入湖行数 / 批次数」仍按
+      <b>投递日 source_dt = 当天</b>统计，只含当天目录的那一批，两者口径不同。
       一次 ingest 是单条 INSERT，`ingest_time` 用 `CURRENT_TIMESTAMP()`，整条 SQL 写出的所有行都是同一个时刻，
       所以同一 run 的「首次入湖」与「最后入湖」必然相等，页面只显示一个。重投看上面的「运行」列：
       每多一个 run_id 就是又入湖一批。

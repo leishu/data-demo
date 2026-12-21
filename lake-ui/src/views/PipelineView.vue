@@ -418,12 +418,12 @@ function cellTooltip(row, cell) {
       if (cell.reason) lines.push(`原因：${cell.reason}`)
       break
     case 'ODS':
-      lines.push(`入湖 ${fmtNum(cell.ingestRows)} 行 / ${fmtNum(cell.batches)} 批`)
+      lines.push(`投递日入湖 ${fmtNum(cell.ingestRows)} 行 · ${fmtNum(cell.batches)} 批`)
       // 批次属于入湖账；业务日口径来自对账，两者可以只有一个有值（§4.7）
       if (cell.bizRows === null || cell.bizRows === undefined) {
         lines.push('业务日口径这次没读到（对账查询失败或请求被取消），不是 0 行')
       } else {
-        lines.push(`业务日事件 ${fmtNum(cell.bizRows)} 行 · ${fmtNum(cell.distinctOrders)} 个订单`)
+        lines.push(`业务日事件 ${fmtNum(cell.bizRows)} 行 · ${fmtNum(cell.distinctOrders)} 单`)
       }
       lines.push(`最近入湖 ${fmtMinute(cell.lastIngestMs)}`)
       break
@@ -434,7 +434,9 @@ function cellTooltip(row, cell) {
       )
       break
     case 'ADS':
-      lines.push(`gold 行数 ${fmtNum(cell.rows)} · 订单 ${fmtNum(cell.orderCnt)} · GMV ${fmtMoney(cell.gmv)}`)
+      lines.push(`gold 行数 ${fmtNum(cell.rows)}`)
+      lines.push(`订单 ${fmtNum(cell.orderCnt)} 单`)
+      lines.push(`GMV ${fmtMoney(cell.gmv)}`)
       lines.push(
         `${writeBasisLabel(cell.lastWriteBasis)} ${fmtMinute(cell.lastUpdatedMs)}`
       )

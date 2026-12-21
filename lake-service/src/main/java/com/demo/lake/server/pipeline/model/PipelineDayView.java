@@ -27,7 +27,8 @@ public record PipelineDayView(
         List<PipelineRunView> runs,
         @Schema(description = "该日的质量检查明细：每个检查项只留最近一次观测，所以条数等于日历的 dq.checks")
         List<PipelineDqCheckView> dq,
-        @Schema(description = "按 run_id 分组的入湖明细（一个 run 一批）；行数之和等于 ODS 入湖行数")
+        @Schema(description = "按业务日 dt=D 归集、按 run_id+source_dt 分组的入湖明细（一个 run 对本业务日的写入一行）；"
+                + "包含来自前一天/后续投递的早到与迟到批次，行数加上未归属行（source_dt 为空）等于 ODS 业务日事件数 bizRows")
         List<PipelineBronzeBatchView> bronzeBatches,
         @Schema(description = "bronze 中 source_dt IS NULL 的迁移前历史行数：不并进任何一天，也不计入上面的入湖量；"
                 + "入湖账读不到时为 null（不是 0）")
@@ -97,12 +98,15 @@ public record PipelineDayView(
             String runId) {
     }
 
-    /** bronze 按 run_id 分组的入湖明细；不提供文件级清单。 */
-    @Schema(description = "一次 ingest 的入湖量：bronze 是纯追加，重投不覆盖，所以这是完整记录")
+    /** bronze 按业务日归集、按 run_id+source_dt 分组的入湖明细；不提供文件级清单。 */
+    @Schema(description = "一次 ingest 对本业务日的入湖量（按 event_time 所属业务日归集）："
+            + "bronze 是纯追加，重投不覆盖，所以这是完整记录")
     public record PipelineBronzeBatchView(
             @Schema(description = "写入这批的 ingest run_id")
             String runId,
-            @Schema(description = "这批写入的行数")
+            @Schema(description = "这批的投递日 source_dt（落地区目录日期）；早于业务日 = 早到，晚于业务日 = 迟到")
+            LocalDate sourceDt,
+            @Schema(description = "这批写进本业务日的行数")
             long rows,
             @Schema(description = "这批最早的行时刻（ISO-8601）")
             String firstIngest,

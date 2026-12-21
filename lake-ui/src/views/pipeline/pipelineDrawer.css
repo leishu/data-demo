@@ -27,10 +27,25 @@
 
 .residual-box {
   margin-top: 10px;
+  margin-bottom: 10px;
 }
 
 .residual-box .warn-line {
   line-height: 1.6;
+}
+
+.residual-next {
+  margin-top: 6px;
+  line-height: 1.55;
+}
+
+.summary-lines {
+  line-height: 1.55;
+}
+
+.summary-note {
+  margin-top: 8px;
+  line-height: 1.55;
 }
 
 .recon-grid {

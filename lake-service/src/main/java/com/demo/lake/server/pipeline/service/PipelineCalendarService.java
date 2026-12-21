@@ -357,7 +357,13 @@ public class PipelineCalendarService {
             """;
 
     /**
-     * 按 {@code run_id} 分组的入湖明细：一个 run 就是一批，行数直接用 {@code count(*)}。
+     * 按 {@code run_id, source_dt} 分组的**本业务日**入湖明细：一个 run 对本业务日的写入就是一行。
+     *
+     * <p>过滤按业务日 {@code event_time ∈ [D, D+1)}，不是按投递日 {@code source_dt = D}：
+     * 本业务日的 bronze 事件可能来自多个投递目录（前一天早到、当天主批、后续投递的迟到事件）。
+     * 只查 {@code source_dt = D} 会把后续批次带进来的迟到事件藏掉，页面只剩「1 批」，
+     * 对不上跨层对账里的 {@code lateMissing}。{@code source_dt IS NULL} 的迁移前历史行不归属
+     * 任何一天，仍单独由 {@code unattributedBronzeRows} 给出，不并进本表。</p>
      *
      * <p>{@code min/max(ingest_time)} 在同一个 run 内<b>必然相等</b>：{@code IngestJob} 一次运行
      * 只发一条 {@code INSERT INTO bronze ... SELECT ..., CURRENT_TIMESTAMP()}，Spark 的
@@ -366,13 +372,15 @@ public class PipelineCalendarService {
      */
     private static final String BRONZE_BATCHES_SQL = """
             SELECT run_id,
+                   source_dt,
                    count(*) AS row_cnt,
                    CAST(floor(to_unixtime(min(ingest_time)) * 1000) AS BIGINT) AS first_ingest_ms,
                    CAST(floor(to_unixtime(max(ingest_time)) * 1000) AS BIGINT) AS last_ingest_ms
             FROM %s
-            WHERE source_dt = ?
-            GROUP BY run_id
-            ORDER BY min(ingest_time)
+            WHERE event_time >= CAST(? AS TIMESTAMP) AND event_time < CAST(? AS TIMESTAMP)
+              AND source_dt IS NOT NULL
+            GROUP BY run_id, source_dt
+            ORDER BY min(ingest_time), run_id
             """;
 
     private final QueryService queryService;
@@ -1845,7 +1853,7 @@ public class PipelineCalendarService {
         return query(
                 PipelineQueryKind.ODS,
                 String.format(BRONZE_BATCHES_SQL, databaseTable(LakeTables.BRONZE_ORDERS)),
-                List.of(Date.valueOf(date)),
+                List.of(date.atStartOfDay(), date.plusDays(1).atStartOfDay()),
                 warnings);
     }
 
@@ -1957,11 +1965,12 @@ public class PipelineCalendarService {
     }
 
     private static PipelineBronzeBatchView toBronzeBatchView(List<String> row) {
-        Long firstIngestMs = nullableLong(row, 2);
-        Long lastIngestMs = nullableLong(row, 3);
+        Long firstIngestMs = nullableLong(row, 3);
+        Long lastIngestMs = nullableLong(row, 4);
         return new PipelineBronzeBatchView(
                 text(row, 0),
-                longValue(row, 1),
+                parseOutputDate(text(row, 1)),
+                longValue(row, 2),
                 firstIngestMs == null ? null : Instant.ofEpochMilli(firstIngestMs).toString(),
                 lastIngestMs == null ? null : Instant.ofEpochMilli(lastIngestMs).toString());
     }

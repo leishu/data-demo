@@ -188,7 +188,7 @@ function detailPayload(date = '2026-12-11', marker = '2026-12-11') {
       { arrivedMs: T0 - 7200000, files: 2, bytes: 2048, ready: true, checkedMs: T0 - 7200000 },
       { arrivedMs: T0 - 7200000, files: 2, bytes: 2048, ready: true, checkedMs: T0 - 3600000 }
     ],
-    bronzeBatches: [{ runId: 'ingest-1', rows: 10, firstIngest: T0 - 3600000 }],
+    bronzeBatches: [{ runId: 'ingest-1', sourceDt: date, rows: 10, firstIngest: T0 - 3600000 }],
     layerWrites: [{ layer: 'DWD', basis: 'FIRST_DONE', atMs: T0 - 1800000, runId: 'run-123' }],
     unattributedBronzeRows: 0,
     nextAction: `建议回填 ${marker}\nbin/dev-batch.sh --job transform --logical-date ${date}`
@@ -335,6 +335,7 @@ describe('PipelineView 单日抽屉关键交互', () => {
   it('宽限期内的迟到只做灰标记，库存新鲜时仍提示应到未到', async () => {
     const late = detailPayload()
     late.overdue = true
+    late.cells = late.cells.map((cell) => (cell.layer === 'DWD' ? { ...cell, status: 'OK' } : cell))
     late.reconcile = { ...late.reconcile, lateMissing: 3, staleMissing: 0 }
     mocks.pipelineDay.mockResolvedValue(late)
 
@@ -349,6 +350,120 @@ describe('PipelineView 单日抽屉关键交互', () => {
     expect(lateItem.textContent).toContain('3')
     expect(lateItem.getAttribute('title')).toContain('宽限期内（D+grace 当天及之前）只做灰标记')
     expect(lateItem.querySelector('b').className).toContain('tone-muted')
+  })
+
+  it('迟到未处理导致 DWD 有残差时在顶部解释根因并标红', async () => {
+    const late = detailPayload('2026-12-18')
+    late.overdue = false
+    late.reconcile = {
+      ...late.reconcile,
+      expected: 1999,
+      lateMissing: 220,
+      staleMissing: 0,
+      staleRows: 1,
+      goldOrderCntDelta: 0,
+      goldGmvDelta: 0
+    }
+    late.cells = late.cells.map((cell) => {
+      if (cell.layer === 'ODS') {
+        return { ...cell, ingestRows: 2056, batches: 1, bizRows: 2058, distinctOrders: 2000 }
+      }
+      if (cell.layer === 'DWD') {
+        return {
+          ...cell,
+          status: 'PARTIAL',
+          rows: 1780,
+          firstTimeMs: Date.parse('2026-12-17T02:03:00Z'),
+          lastTimeMs: Date.parse('2026-12-18T07:45:00Z')
+        }
+      }
+      if (cell.layer === 'ADS') {
+        return { ...cell, status: 'PARTIAL', rows: 100, orderCnt: 1694, gmv: 857480.72 }
+      }
+      return cell
+    })
+    late.bronzeBatches = [
+      {
+        runId: 'run-2026-12-17-09-25',
+        sourceDt: '2026-12-17',
+        rows: 3,
+        firstIngest: Date.parse('2026-12-17T01:25:00Z')
+      },
+      {
+        runId: 'run-2026-12-18-15-13',
+        sourceDt: '2026-12-18',
+        rows: 1829,
+        firstIngest: Date.parse('2026-12-18T07:14:00Z')
+      },
+      {
+        runId: 'run-2026-12-21-10-14',
+        sourceDt: '2026-12-19',
+        rows: 226,
+        firstIngest: Date.parse('2026-12-21T02:14:00Z')
+      }
+    ]
+    mocks.pipelineDay.mockResolvedValue(late)
+
+    const wrapper = mountView()
+    await flushPromises()
+    await openFirstRow(wrapper)
+
+    const alert = document.body.querySelector('.residual-box')
+    expect(alert).toBeTruthy()
+    expect(alert.textContent).toContain('为什么这一天被标为「有残差」')
+    expect(alert.textContent).toContain('DWD')
+    expect(alert.textContent).toContain('220')
+    expect(alert.textContent).toContain('lateMissing')
+    expect(alert.textContent).toContain('重跑本日 transform')
+    expect(alert.textContent).toContain('消除方法')
+    // 残差解释提到四层状态之前，且迟到未处理数字标红
+    const html = document.body.innerHTML
+    expect(html.indexOf('为什么这一天被标为「有残差」')).toBeLessThan(html.indexOf('四层状态'))
+    const lateItem = [...document.body.querySelectorAll('.recon-item')]
+      .find((item) => item.textContent.includes('迟到未处理'))
+    expect(lateItem.textContent).toContain('（单）')
+    expect(lateItem.querySelector('b').className).toContain('tone-err')
+    expect(lateItem.getAttribute('title')).toContain('已导致 DWD 有残差')
+    expect(lateItem.getAttribute('title')).toContain('按订单去重')
+    // 入湖记录按业务日归集：两批迟到/早到都可见，并标注 source_dt 关系
+    expect(document.body.textContent).toContain('共 3 批影响本业务日')
+    expect(document.body.textContent).toContain('早到 3 行')
+    expect(document.body.textContent).toContain('迟到 226 行')
+    expect(document.body.textContent).toContain('按订单去重')
+    expect(document.body.textContent).toContain('226 行 → 220 单')
+    // 关键数字拆成多行并写清口径：ODS 投递日入湖 vs 业务日事件；ADS 的行/订单/GMV 分行
+    const summaryLines = [...document.body.querySelectorAll('.summary-line')]
+      .map((el) => el.textContent.trim())
+    expect(summaryLines).toContain('投递日入湖 2,056 行 · 1 批')
+    expect(summaryLines).toContain('业务日事件 2,058 行 · 2,000 单')
+    expect(summaryLines).toContain('gold 100 行')
+    expect(summaryLines).toContain('订单 1,694 单')
+    expect(summaryLines).toContain('GMV 857,480.72')
+    expect(document.body.textContent).toContain('关键数字口径')
+  })
+
+  it('四层状态的首末时间拆成两行，不把「首 · 近」塞进同一行', async () => {
+    const detail = detailPayload()
+    detail.cells = detail.cells.map((cell) => {
+      if (cell.layer === 'DWD') {
+        return {
+          ...cell,
+          firstTimeMs: Date.parse('2026-12-17T02:03:00Z'),
+          lastTimeMs: Date.parse('2026-12-18T07:45:00Z')
+        }
+      }
+      return cell
+    })
+    mocks.pipelineDay.mockResolvedValue(detail)
+
+    const wrapper = mountView()
+    await flushPromises()
+    await openFirstRow(wrapper)
+
+    const timeLines = [...document.body.querySelectorAll('.faint.note.mono')].map((el) => el.textContent.trim())
+    expect(timeLines.some((text) => text.startsWith('首 '))).toBe(true)
+    expect(timeLines.some((text) => text.startsWith('近 '))).toBe(true)
+    expect(timeLines.some((text) => text.includes('首 ') && text.includes(' · 近 '))).toBe(false)
   })
 
   it('详情读取失败时展示错误，点重试后重新拉取并展示数据', async () => {

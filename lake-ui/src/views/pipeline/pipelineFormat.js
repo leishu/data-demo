@@ -228,7 +228,7 @@ export function residualReasons(day) {
     if (staleMissing > 0) {
       add(
         'DWD',
-        `${fmtNum(staleMissing)} 个订单的最新事件在上次处理前就已到达，但 silver 没有这一天的行（staleMissing：该处理却没处理）`
+        `${fmtNum(staleMissing)} 个订单的最新事件在上次处理前就已到达，但 silver 没有这一天的行（staleMissing：该处理却没处理）——需要检查并重跑本日 transform`
       )
       explained = true
     }
@@ -237,13 +237,16 @@ export function residualReasons(day) {
         'DWD',
         `本日投递批次 ${fmtMinute(ingestMs)} 入湖，晚于 silver 最近写入 ${fmtMinute(
           dwdWriteMs
-        )}；${fmtNum(lateMissing)} 个订单尚未进 silver（已入湖未 transform）`
+        )}；${fmtNum(lateMissing)} 个订单尚未进 silver（已入湖未 transform）——重跑本日 transform/回填即可补齐`
       )
       explained = true
     } else if (lateMissing > 0) {
+      const writeAt = dwdWriteMs === null || dwdWriteMs === undefined
+        ? 'silver 尚无本日写入'
+        : `silver 最近写入 ${fmtMinute(dwdWriteMs)}`
       add(
         'DWD',
-        `${fmtNum(lateMissing)} 个订单的迟到数据超过宽限期仍未进 silver（lateMissing）`
+        `${fmtNum(lateMissing)} 个订单的最新事件在 ${writeAt} 之后才入湖，silver 还没有这一天的行（lateMissing，已入湖未 transform）——之前的 transform 只处理了当时已有的数据，重跑本日 transform/回填即可补齐`
       )
       explained = true
     }
@@ -255,9 +258,13 @@ export function residualReasons(day) {
   if (ads?.status === 'PARTIAL') {
     const orderDelta = Number(reconcile?.goldOrderCntDelta || 0)
     const gmvDelta = Number(reconcile?.goldGmvDelta || 0)
+    const goldBalanced = orderDelta === 0 && Math.abs(gmvDelta) <= 0.01
     let explained = false
     if (isDefect(ods?.status) || isDefect(dwd?.status)) {
-      add('ADS', '上游 DWD/ODS 有缺口，ADS 被封顶为有残差')
+      add(
+        'ADS',
+        `上游 DWD/ODS 有缺口，ADS 被封顶为有残差（先处理上游；gold 自身${goldBalanced ? '已平' : '也有差额，见下'}）`
+      )
       explained = true
     }
     if (reconcile && orderDelta !== 0) {
@@ -286,29 +293,69 @@ export function residualReasons(day) {
   return reasons
 }
 
+/**
+ * 四层状态「关键数字」列的逐行文案。
+ *
+ * <p>不把不同口径硬拼成一行：ODS 的「投递日入湖」按 source_dt 统计、「业务日事件」按
+ * event_time 统计，二者本来就可能不相等（12-18 是 2,056 vs 2,058）；ADS 的 gold 行数
+ * 是聚合结果行，不是订单数。拆行并带上口径词，避免读者把相邻数字当成同一口径。</p>
+ */
+export function cellSummaryLines(cell) {
+  if (!cell) return ['—']
+  switch (cell.layer) {
+    case 'LANDING': {
+      if (landingReadFailed(cell)) {
+        return cell.reason ? ['读取失败', cell.reason] : ['读取失败']
+      }
+      if (cell.files === null || cell.files === undefined) return ['没有库存行（未扫描）']
+      const lines = [`${fmtNum(cell.files)} 文件 · ${fmtBytes(cell.bytes)}`]
+      if (cell.ready === false) lines.push('未就绪')
+      if (cell.reason) lines.push(cell.reason)
+      return lines
+    }
+    case 'ODS': {
+      if (cell.ingestRows === null && cell.bizRows === null) return ['—']
+      const lines = [`投递日入湖 ${fmtNum(cell.ingestRows)} 行 · ${fmtNum(cell.batches)} 批`]
+      if (cell.bizRows === null || cell.bizRows === undefined) {
+        lines.push('业务日口径未取到')
+      } else {
+        lines.push(
+          `业务日事件 ${fmtNum(cell.bizRows)} 行 · ${fmtNum(cell.distinctOrders)} 单`
+        )
+      }
+      return lines
+    }
+    case 'DWD':
+      return [`${fmtNum(cell.rows)} 行`]
+    case 'ADS':
+      return [
+        `gold ${fmtNum(cell.rows)} 行`,
+        `订单 ${fmtNum(cell.orderCnt)} 单`,
+        `GMV ${fmtMoney(cell.gmv)}`
+      ]
+    default:
+      return ['—']
+  }
+}
+
 export function cellSummary(cell) {
-  if (!cell) return '—'
+  return cellSummaryLines(cell).join(' · ')
+}
+
+export function cellSummaryTitle(cell) {
+  if (!cell) return ''
   switch (cell.layer) {
     case 'LANDING':
-      if (landingReadFailed(cell)) return `读取失败${cell.reason ? ` · ${cell.reason}` : ''}`
-      if (cell.files === null || cell.files === undefined) return '没有库存行（未扫描）'
-      return `${fmtNum(cell.files)} 文件 · ${fmtBytes(cell.bytes)}${cell.ready === false ? ' · 未就绪' : ''}${
-        cell.reason ? ` · ${cell.reason}` : ''
-      }`
+      return '落地文件数与字节来自库存扫描；就绪状态取 ready 标志'
     case 'ODS':
-      if (cell.ingestRows === null && cell.bizRows === null) return '—'
-      if (cell.bizRows === null || cell.bizRows === undefined) {
-        return `入湖 ${fmtNum(cell.ingestRows)} 行（${fmtNum(cell.batches)} 批） · 业务日口径未取到`
-      }
-      return `入湖 ${fmtNum(cell.ingestRows)} 行（${fmtNum(cell.batches)} 批） · 业务日 ${fmtNum(
-        cell.bizRows
-      )} 行 · ${fmtNum(cell.distinctOrders)} 单`
+      return '投递日入湖 = 按投递日 source_dt 统计（只含当天目录的批次，可能含其他业务日事件）；'
+        + '业务日事件 = 按事件时间 event_time 落在当天统计（含早到/迟到批次）；两者口径不同，可以不相等'
     case 'DWD':
-      return `${fmtNum(cell.rows)} 行`
+      return 'silver 当天留存行数（按业务日 dt）'
     case 'ADS':
-      return `${fmtNum(cell.rows)} 行 · ${fmtNum(cell.orderCnt)} 单 · GMV ${fmtMoney(cell.gmv)}`
+      return 'gold 当天结果行数、覆盖订单数与 GMV；gold 行数不等于订单数'
     default:
-      return '—'
+      return ''
   }
 }
 
@@ -369,8 +416,9 @@ export function cellTimeTitle(cell) {
   return ''
 }
 
-export function cellTimeRange(cell) {
-  if (!cell) return ''
+/** 时间列第二行按行拆开：首末两个带日期的时刻并排会撑破抽屉列宽、逼出横向滚动条 */
+export function cellTimeRangeLines(cell) {
+  if (!cell) return []
   const first = cell.firstTimeMs ?? null
   const last =
     cell.lastTimeMs ??
@@ -381,10 +429,14 @@ export function cellTimeRange(cell) {
         : cell.lastUpdatedMs) ??
     null
   if (first !== null && last !== null && Number(first) !== Number(last)) {
-    return `首 ${fmtMinute(first)} · 近 ${fmtMinute(last)}`
+    return [`首 ${fmtMinute(first)}`, `近 ${fmtMinute(last)}`]
   }
   const single = first ?? last
-  return single === null || single === undefined ? '' : fmtMinute(single)
+  return single === null || single === undefined ? [] : [fmtMinute(single)]
+}
+
+export function cellTimeRange(cell) {
+  return cellTimeRangeLines(cell).join(' · ')
 }
 
 export function runHref(runId) {
