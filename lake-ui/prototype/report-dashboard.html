@@ -1,0 +1,1594 @@
+<!doctype html>
+<!-- 原型说明：开发交接条目见 docs/经营报表看板开发交接说明.md（已选方案 A · 经营总览；B/C 仅保留在原型供对比） -->
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>原型 · 经营报表与看板</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0a0d12;
+      --panel: #11161e;
+      --panel-2: #151c26;
+      --panel-3: #1a2230;
+      --border: #232c3a;
+      --border-soft: #1b2330;
+      --text: #e7ecf4;
+      --muted: #8b95a7;
+      --faint: #5a6474;
+      --accent: #5aa2f0;
+      --accent-weak: rgba(90, 162, 240, 0.13);
+      --ok: #3ddc97;
+      --warn: #f0b74c;
+      --err: #ff6f6f;
+      --violet: #b18cff;
+      --radius: 10px;
+      --font: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
+        "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+      --mono: ui-monospace, SFMono-Regular, "JetBrains Mono", Menlo, Consolas,
+        "Liberation Mono", monospace;
+    }
+    * { box-sizing: border-box; }
+    html, body { height: 100%; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      font: 14px/1.6 var(--font);
+      -webkit-font-smoothing: antialiased;
+    }
+    button, input, select { font: inherit; color: inherit; }
+    button { cursor: pointer; }
+    ::-webkit-scrollbar { width: 8px; height: 8px; }
+    ::-webkit-scrollbar-thumb { background: #2a3444; border-radius: 99px; }
+    ::-webkit-scrollbar-track { background: transparent; }
+
+    /* ---------- 控制台外壳（贴近现有 AppShell，方便判断真实密度） ---------- */
+    .rp-app {
+      display: grid;
+      grid-template-columns: 220px minmax(0, 1fr);
+      height: 100vh;
+      height: 100dvh;
+      overflow: hidden;
+    }
+    .rp-sidebar {
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+      padding: 18px 12px;
+      border-right: 1px solid var(--border);
+      background: linear-gradient(180deg, #0e131b 0%, #0a0d12 100%);
+      min-height: 0;
+      overflow: auto;
+    }
+    .rp-brand { display: flex; align-items: center; gap: 10px; padding: 4px 8px; }
+    .rp-brand-mark {
+      width: 30px; height: 30px; flex: none; border-radius: 8px;
+      background: var(--accent-weak); color: var(--accent);
+      display: grid; place-items: center;
+    }
+    .rp-brand-text { display: flex; flex-direction: column; line-height: 1.15; }
+    .rp-brand-text strong { font-size: 14px; letter-spacing: .01em; }
+    .rp-brand-text span {
+      font-size: 11px; color: var(--faint); letter-spacing: .14em; text-transform: uppercase;
+    }
+    .rp-nav { display: flex; flex-direction: column; gap: 2px; }
+    .rp-nav-item {
+      display: flex; align-items: center; gap: 8px;
+      padding: 9px 10px; border-radius: 8px;
+      color: #a4aebd; font-size: 13px; text-decoration: none;
+      border: 1px solid transparent;
+    }
+    .rp-nav-item .idx {
+      width: 14px; text-align: center; font-family: var(--mono);
+      font-size: 11px; color: var(--faint);
+    }
+    .rp-nav-item.active {
+      color: var(--accent); background: var(--accent-weak);
+      border-color: rgba(90, 162, 240, .25);
+    }
+    .rp-nav-item.active .idx { color: var(--accent); }
+    .rp-nav-item .new-tag {
+      margin-left: auto; font-size: 10px; line-height: 1;
+      padding: 3px 5px; border-radius: 4px; background: rgba(61, 220, 151, .14);
+      color: var(--ok); font-family: var(--mono);
+    }
+    .rp-sidebar-foot {
+      margin-top: auto; padding: 10px; border-top: 1px solid var(--border-soft);
+      color: var(--faint); font-size: 11.5px; line-height: 1.8;
+    }
+    .rp-sidebar-foot code { color: var(--muted); font-family: var(--mono); font-size: 11px; }
+
+    .rp-main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+    .rp-topbar {
+      height: 66px; flex: none; display: flex; align-items: center;
+      justify-content: space-between; gap: 16px; padding: 0 22px;
+      border-bottom: 1px solid var(--border);
+      background: rgba(10, 13, 18, .86);
+    }
+    .rp-topbar h1 { margin: 0; font-size: 15px; font-weight: 600; }
+    .rp-topbar p { margin: 2px 0 0; font-size: 11.5px; color: var(--muted); }
+    .rp-topbar-right { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .rp-chip {
+      display: inline-flex; align-items: center; gap: 5px;
+      padding: 3px 8px; border-radius: 99px; font-size: 11.5px;
+      border: 1px solid var(--border); color: var(--muted); background: var(--panel);
+    }
+    .rp-chip.primary { color: var(--accent); border-color: rgba(90, 162, 240, .35); background: var(--accent-weak); }
+    .rp-chip.ok { color: var(--ok); border-color: rgba(61, 220, 151, .3); }
+    .rp-chip .dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+    .rp-proto-flag {
+      font-family: var(--mono); font-size: 10.5px; letter-spacing: .04em;
+      padding: 3px 8px; border-radius: 6px;
+      background: #2a2112; color: var(--warn); border: 1px solid #4a3a1a;
+    }
+
+    .rp-view { flex: 1; min-height: 0; overflow: auto; padding: 18px 22px 96px; }
+
+    /* ---------- 通用元件 ---------- */
+    .rp-card {
+      background: var(--panel); border: 1px solid var(--border);
+      border-radius: var(--radius); padding: 16px;
+    }
+    .rp-card-head {
+      display: flex; align-items: center; justify-content: space-between;
+      gap: 12px; margin-bottom: 14px;
+    }
+    .rp-card-head h3 { margin: 0; font-size: 13px; font-weight: 600; }
+    .rp-faint { color: var(--faint); font-size: 11.5px; }
+    .rp-muted { color: var(--muted); }
+    .rp-mono { font-family: var(--mono); }
+    .rp-note {
+      margin-top: 10px; padding: 8px 10px; border-radius: 8px;
+      border: 1px dashed var(--border); color: var(--muted);
+      font-size: 11.5px; line-height: 1.6;
+    }
+    .rp-toolbar {
+      display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+      margin-bottom: 16px;
+    }
+    .rp-seg {
+      display: inline-flex; padding: 2px; gap: 2px;
+      background: var(--panel-2); border: 1px solid var(--border); border-radius: 8px;
+    }
+    .rp-seg button {
+      border: 0; background: transparent; color: var(--muted);
+      padding: 5px 10px; border-radius: 6px; font-size: 12px;
+    }
+    .rp-seg button.on { background: var(--accent-weak); color: var(--accent); }
+    .rp-select, .rp-input {
+      height: 30px; background: var(--panel-2); border: 1px solid var(--border);
+      border-radius: 8px; padding: 0 9px; color: var(--text); font-size: 12px;
+      outline: none;
+    }
+    .rp-select:focus, .rp-input:focus { border-color: var(--accent); }
+    .rp-btn {
+      height: 30px; padding: 0 12px; border-radius: 8px;
+      border: 1px solid var(--border); background: var(--panel-2);
+      color: var(--text); font-size: 12px;
+    }
+    .rp-btn:hover { border-color: #334155; }
+    .rp-btn.primary {
+      background: var(--accent); border-color: var(--accent); color: #06101c;
+      font-weight: 600;
+    }
+    .rp-btn.ghost { background: transparent; color: var(--muted); }
+    .rp-delta { font-size: 11.5px; font-family: var(--mono); }
+    .rp-delta.up { color: var(--ok); }
+    .rp-delta.down { color: var(--err); }
+    .rp-delta.flat { color: var(--muted); }
+
+    .rp-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+    .rp-table th {
+      text-align: left; font-weight: 500; color: var(--faint);
+      padding: 7px 8px; border-bottom: 1px solid var(--border);
+      position: sticky; top: 0; background: var(--panel); white-space: nowrap;
+    }
+    .rp-table td {
+      padding: 7px 8px; border-bottom: 1px solid var(--border-soft);
+      white-space: nowrap;
+    }
+    .rp-table tr:last-child td { border-bottom: 0; }
+    .rp-table .num { text-align: right; font-family: var(--mono); font-variant-numeric: tabular-nums; }
+    .rp-table tbody tr:hover { background: rgba(90, 162, 240, .04); }
+
+    .rp-progress-track {
+      height: 6px; border-radius: 99px; background: var(--panel-3); overflow: hidden;
+    }
+    .rp-progress-fill { height: 100%; border-radius: 99px; background: var(--accent); }
+
+    /* ---------- Variant A：经营总览 ---------- */
+    .a-kpis {
+      display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px;
+      margin-bottom: 14px;
+    }
+    .a-kpi {
+      background: var(--panel); border: 1px solid var(--border);
+      border-radius: var(--radius); padding: 14px 16px;
+    }
+    .a-kpi .label { font-size: 12px; color: var(--muted); display: flex; justify-content: space-between; gap: 8px; }
+    .a-kpi .value {
+      margin-top: 6px; font-size: 23px; font-weight: 650; letter-spacing: -.02em;
+      font-variant-numeric: tabular-nums;
+    }
+    .a-kpi .sub { margin-top: 4px; display: flex; align-items: center; gap: 8px; }
+    .a-kpi.hero { border-color: rgba(90, 162, 240, .35); background: linear-gradient(180deg, #121b27, var(--panel)); }
+    .a-grid-main {
+      display: grid; grid-template-columns: minmax(0, 2.1fr) minmax(260px, 1fr);
+      gap: 14px; margin-bottom: 14px;
+    }
+    .a-grid-bottom {
+      display: grid; grid-template-columns: minmax(280px, .9fr) minmax(0, 1.5fr);
+      gap: 14px;
+    }
+    .rp-chart-wrap { position: relative; }
+    .rp-chart-svg { display: block; width: 100%; height: auto; }
+    .rp-chart-legend {
+      display: flex; align-items: center; gap: 14px; flex-wrap: wrap;
+      font-size: 11.5px; color: var(--muted); margin-bottom: 6px;
+    }
+    .rp-legend-dot { width: 8px; height: 8px; border-radius: 2px; display: inline-block; margin-right: 5px; }
+    .a-rank-list { display: flex; flex-direction: column; gap: 12px; }
+    .a-rank-row { display: flex; flex-direction: column; gap: 5px; }
+    .a-rank-top { display: flex; align-items: baseline; gap: 8px; font-size: 12px; }
+    .a-rank-top .name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .a-rank-top .amt { margin-left: auto; font-family: var(--mono); font-variant-numeric: tabular-nums; color: #cfe0f5; }
+    .a-rank-top .pct { width: 44px; text-align: right; font-family: var(--mono); font-size: 11px; color: var(--faint); }
+    .a-donut-wrap { display: flex; align-items: center; gap: 18px; flex-wrap: wrap; }
+    .a-donut {
+      width: 136px; height: 136px; border-radius: 50%; flex: none;
+      position: relative; display: grid; place-items: center;
+    }
+    .a-donut::after {
+      content: ""; position: absolute; inset: 26px; border-radius: 50%;
+      background: var(--panel); border: 1px solid var(--border-soft);
+    }
+    .a-donut-center { position: relative; z-index: 1; text-align: center; line-height: 1.25; }
+    .a-donut-center strong { display: block; font-size: 12px; }
+    .a-donut-center span { font-size: 10.5px; color: var(--faint); }
+    .a-donut-legend { display: flex; flex-direction: column; gap: 7px; min-width: 160px; flex: 1; }
+    .a-donut-legend-row { display: flex; align-items: center; gap: 7px; font-size: 11.5px; }
+    .a-donut-legend-row .chip { width: 8px; height: 8px; border-radius: 2px; flex: none; }
+    .a-donut-legend-row .name { color: var(--muted); }
+    .a-donut-legend-row .val { margin-left: auto; font-family: var(--mono); color: #cfe0f5; }
+    .a-table-scroll { max-height: 300px; overflow: auto; }
+
+    /* ---------- Variant B：日报简报 ---------- */
+    .b-sheet {
+      max-width: 1120px; margin: 0 auto;
+      border: 1px solid var(--border); border-radius: 12px;
+      background:
+        radial-gradient(900px 240px at 10% 0%, rgba(90, 162, 240, .08), transparent 60%),
+        var(--panel);
+      padding: 26px 30px 24px;
+    }
+    .b-datebar {
+      display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+      padding-bottom: 16px; border-bottom: 1px solid var(--border);
+    }
+    .b-date-nav {
+      display: inline-flex; align-items: center; gap: 4px;
+      padding: 2px; border: 1px solid var(--border); border-radius: 8px; background: var(--panel-2);
+    }
+    .b-date-nav button {
+      width: 28px; height: 26px; border: 0; background: transparent; color: var(--muted);
+      border-radius: 6px;
+    }
+    .b-date-nav button:hover { background: var(--panel-3); color: var(--text); }
+    .b-date-title { display: flex; flex-direction: column; line-height: 1.25; }
+    .b-date-title strong { font-size: 17px; letter-spacing: .01em; }
+    .b-date-title span { font-size: 11.5px; color: var(--muted); }
+    .b-datebar .right { margin-left: auto; display: flex; align-items: center; gap: 8px; }
+    .b-hero-grid {
+      display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(280px, 1fr);
+      gap: 30px; padding: 24px 0 20px;
+    }
+    .b-hero-label { font-size: 12px; color: var(--muted); letter-spacing: .06em; text-transform: uppercase; }
+    .b-hero-value {
+      margin-top: 8px; font-size: 48px; line-height: 1.05; font-weight: 700;
+      letter-spacing: -.035em; font-variant-numeric: tabular-nums;
+    }
+    .b-hero-value small { font-size: 18px; font-weight: 500; color: var(--muted); margin-left: 4px; }
+    .b-hero-sub { margin-top: 10px; display: flex; align-items: center; gap: 12px; flex-wrap: wrap; font-size: 12.5px; }
+    .b-hero-spark { margin-top: 16px; }
+    .b-brief {
+      border-left: 2px solid rgba(90, 162, 240, .45); padding-left: 18px;
+      display: flex; flex-direction: column; gap: 12px;
+    }
+    .b-brief h3 { margin: 0; font-size: 12px; color: var(--muted); letter-spacing: .06em; text-transform: uppercase; }
+    .b-brief p { margin: 0; font-size: 13px; line-height: 1.75; color: #c7d1e0; }
+    .b-brief p strong { color: var(--text); }
+    .b-metrics {
+      display: grid; grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 0; border-top: 1px solid var(--border); border-bottom: 1px solid var(--border);
+    }
+    .b-metric { padding: 16px 18px 16px 0; }
+    .b-metric + .b-metric { padding-left: 18px; border-left: 1px solid var(--border-soft); }
+    .b-metric .label { font-size: 11.5px; color: var(--muted); }
+    .b-metric .value { margin-top: 5px; font-size: 22px; font-weight: 650; font-variant-numeric: tabular-nums; }
+    .b-metric .sub { margin-top: 4px; font-size: 11.5px; color: var(--faint); }
+    .b-lower {
+      display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr);
+      gap: 28px; padding-top: 20px;
+    }
+    .b-section-title {
+      margin: 0 0 12px; font-size: 12px; font-weight: 600; color: var(--muted);
+      letter-spacing: .06em; text-transform: uppercase;
+    }
+    .b-merchant-list { display: flex; flex-direction: column; gap: 11px; }
+    .b-merchant-row { display: grid; grid-template-columns: 20px minmax(0, 1fr) 92px; gap: 10px; align-items: center; }
+    .b-merchant-row .no { font-family: var(--mono); font-size: 11px; color: var(--faint); }
+    .b-merchant-row .body { min-width: 0; }
+    .b-merchant-row .name-line { display: flex; align-items: baseline; gap: 8px; font-size: 12.5px; margin-bottom: 5px; }
+    .b-merchant-row .name-line .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .b-merchant-row .name-line .cat { color: var(--faint); font-size: 11px; flex: none; }
+    .b-merchant-row .amt { text-align: right; font-family: var(--mono); font-size: 12px; font-variant-numeric: tabular-nums; }
+    .b-cat-stack { display: flex; height: 12px; border-radius: 99px; overflow: hidden; background: var(--panel-3); margin-bottom: 12px; }
+    .b-cat-stack span { display: block; height: 100%; }
+    .b-cat-legend { display: flex; flex-direction: column; gap: 8px; }
+    .b-cat-row { display: flex; align-items: center; gap: 8px; font-size: 12px; }
+    .b-cat-row .chip { width: 8px; height: 8px; border-radius: 2px; flex: none; }
+    .b-cat-row .name { color: var(--muted); }
+    .b-cat-row .val { margin-left: auto; font-family: var(--mono); color: #cfe0f5; }
+    .b-callout {
+      margin-top: 21px; padding: 12px 14px; border-radius: 8px;
+      border: 1px solid rgba(240, 183, 76, .3); background: rgba(240, 183, 76, .06);
+      font-size: 12px; color: #d8c39a; line-height: 1.7;
+    }
+    .b-callout strong { color: var(--warn); }
+
+    /* ---------- Variant C：分析工作台 ---------- */
+    .c-workbench {
+      display: grid; grid-template-columns: 250px minmax(0, 1fr); gap: 14px;
+      align-items: start;
+    }
+    .c-rail {
+      position: sticky; top: 0;
+      background: var(--panel); border: 1px solid var(--border);
+      border-radius: var(--radius); padding: 14px;
+      display: flex; flex-direction: column; gap: 16px;
+    }
+    .c-rail h4 {
+      margin: 0 0 8px; font-size: 11px; color: var(--muted);
+      letter-spacing: .06em; text-transform: uppercase; font-weight: 600;
+    }
+    .c-check { display: flex; flex-direction: column; gap: 7px; }
+    .c-check label { display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: #b8c2d1; cursor: pointer; }
+    .c-check input { accent-color: var(--accent); }
+    .c-check .tag { margin-left: auto; font-family: var(--mono); font-size: 10.5px; color: var(--faint); }
+    .c-field { display: flex; flex-direction: column; gap: 5px; margin-bottom: 8px; }
+    .c-field label { font-size: 11.5px; color: var(--faint); }
+    .c-field .rp-select, .c-field .rp-input { width: 100%; }
+    .c-rail-actions { display: flex; flex-direction: column; gap: 7px; }
+    .c-rail-foot { border-top: 1px solid var(--border-soft); padding-top: 10px; font-size: 11px; color: var(--faint); line-height: 1.65; }
+    .c-main { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+    .c-topline {
+      display: flex; align-items: center; justify-content: space-between;
+      gap: 12px; flex-wrap: wrap;
+    }
+    .c-tabs {
+      display: inline-flex; gap: 2px; padding: 2px;
+      background: var(--panel-2); border: 1px solid var(--border); border-radius: 8px;
+    }
+    .c-tabs button {
+      border: 0; background: transparent; color: var(--muted);
+      padding: 6px 12px; border-radius: 6px; font-size: 12px;
+    }
+    .c-tabs button.on { background: var(--accent-weak); color: var(--accent); }
+    .c-query-meta { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 11.5px; color: var(--faint); }
+    .c-sql {
+      margin: 0; padding: 12px 14px; border-radius: 8px;
+      border: 1px solid var(--border); background: #0c1118; color: #cfe0f5;
+      font: 11.5px/1.7 var(--mono); overflow: auto; white-space: pre;
+    }
+    .c-chart-card { padding-bottom: 10px; }
+    .c-detail-wrap { max-height: 520px; overflow: auto; border-radius: 8px; border: 1px solid var(--border-soft); }
+    .c-detail-wrap .rp-table th { background: var(--panel); }
+    .c-rank-table .share-cell { width: 120px; }
+    .c-stat-strip {
+      display: flex; gap: 18px; flex-wrap: wrap; padding: 10px 0 2px;
+      font-size: 11.5px; color: var(--faint);
+    }
+    .c-stat-strip strong { color: var(--muted); font-weight: 500; }
+
+    /* ---------- 原型切换条（不属于设计稿） ---------- */
+    .proto-bar {
+      position: fixed; left: 50%; bottom: 18px; transform: translateX(-50%);
+      z-index: 1000; display: flex; align-items: center; gap: 10px;
+      padding: 7px 10px; border-radius: 999px;
+      background: #f4f7fb; color: #0b1118;
+      box-shadow: 0 12px 34px rgba(0, 0, 0, .55), 0 0 0 1px rgba(0, 0, 0, .25);
+      font-size: 12px; white-space: nowrap;
+    }
+    .proto-bar button {
+      border: 0; background: transparent; color: #27313f;
+      width: 26px; height: 26px; border-radius: 50%; font-size: 15px; line-height: 1;
+      display: grid; place-items: center;
+    }
+    .proto-bar button:hover { background: #e3e9f2; }
+    .proto-label { display: flex; align-items: baseline; gap: 6px; font-size: 12px; }
+    .proto-label strong { font-family: var(--mono); font-size: 12.5px; }
+    .proto-name { color: #536070; }
+    .proto-pills { display: flex; gap: 3px; margin-left: 4px; }
+    .proto-pills button {
+      width: 24px; height: 24px; font-family: var(--mono); font-size: 11px;
+      border-radius: 99px; color: #536070;
+    }
+    .proto-pills button.on { background: #0b1118; color: #fff; }
+    .proto-hint {
+      font-size: 10.5px; color: #7a8594; padding-left: 8px;
+      border-left: 1px solid #d4dce7; margin-left: 2px;
+    }
+
+    @media (max-width: 1080px) {
+      .a-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .a-grid-main, .a-grid-bottom, .b-hero-grid, .b-lower, .c-workbench { grid-template-columns: minmax(0, 1fr); }
+      .c-rail { position: static; }
+    }
+    @media (max-width: 760px) {
+      .rp-app { grid-template-columns: minmax(0, 1fr); }
+      .rp-sidebar { display: none; }
+      .rp-topbar { height: auto; padding: 12px 16px; align-items: flex-start; flex-direction: column; }
+      .rp-view { padding: 14px 14px 96px; }
+      .b-sheet { padding: 18px 16px; }
+      .b-hero-value { font-size: 36px; }
+      .b-metrics { grid-template-columns: minmax(0, 1fr); }
+      .b-metric + .b-metric { padding-left: 0; border-left: 0; border-top: 1px solid var(--border-soft); }
+      .proto-hint { display: none; }
+    }
+  </style>
+</head>
+<body>
+  <div class="rp-app">
+    <aside class="rp-sidebar">
+      <div class="rp-brand">
+        <span class="rp-brand-mark" aria-hidden="true">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 3 3 7.5l9 4.5 9-4.5L12 3Z"/>
+            <path d="m3 12.5 9 4.5 9-4.5"/>
+            <path d="m3 17 9 4.5L21 17"/>
+          </svg>
+        </span>
+        <span class="rp-brand-text">
+          <strong>Lakehouse</strong>
+          <span>console</span>
+        </span>
+      </div>
+      <nav class="rp-nav" aria-label="控制台导航">
+        <a class="rp-nav-item" href="#"><span class="idx">1</span><span>查询台</span></a>
+        <a class="rp-nav-item" href="#"><span class="idx">2</span><span>表浏览</span></a>
+        <a class="rp-nav-item active" href="#"><span class="idx">3</span><span>经营报表</span><span class="new-tag">NEW</span></a>
+        <a class="rp-nav-item" href="#"><span class="idx">4</span><span>指标</span></a>
+        <a class="rp-nav-item" href="#"><span class="idx">5</span><span>批作业</span></a>
+        <a class="rp-nav-item" href="#"><span class="idx">6</span><span>到达与处理</span></a>
+        <a class="rp-nav-item" href="#"><span class="idx">7</span><span>审计</span></a>
+        <a class="rp-nav-item" href="#"><span class="idx">8</span><span>治理</span></a>
+        <a class="rp-nav-item" href="#"><span class="idx">9</span><span>配置</span></a>
+      </nav>
+      <div class="rp-sidebar-foot">
+        <div>Spark · Iceberg · Trino</div>
+        <code>prototype only</code>
+      </div>
+    </aside>
+
+    <div class="rp-main">
+      <header class="rp-topbar">
+        <div>
+          <h1>经营报表</h1>
+          <p id="topbar-sub">按业务日看 GMV / 净收入 / 退款率趋势、商户与品类排行 · 数据源 gold_daily_revenue</p>
+        </div>
+        <div class="rp-topbar-right">
+          <span class="rp-proto-flag">PROTOTYPE · 数据为模拟</span>
+          <span class="rp-chip ok"><span class="dot"></span>Trino UP</span>
+          <span class="rp-chip primary">QUERY</span>
+          <span class="rp-chip">viewer</span>
+        </div>
+      </header>
+      <main class="rp-view" id="view"></main>
+    </div>
+  </div>
+
+  <div class="proto-bar" role="group" aria-label="原型变体切换">
+    <button type="button" data-proto="prev" aria-label="上一个变体">‹</button>
+    <span class="proto-label"><strong id="proto-key">A</strong><span class="proto-name" id="proto-name"></span></span>
+    <div class="proto-pills" id="proto-pills"></div>
+    <span class="proto-hint">← → 切换 · ?variant=A/B/C</span>
+    <button type="button" data-proto="next" aria-label="下一个变体">›</button>
+  </div>
+
+  <script>
+    /* ============================================================
+       原型说明：三个经营报表页面方案，?variant=A|B|C 切换。
+       A 经营总览：KPI 卡 + 趋势 + 排行 + 品类 + 明细（经典看板）
+       B 日报简报：单日叙事 + 日期导航 + 亮点/异常（管理层视角）
+       C 分析工作台：左控制栏 + 主画布 + SQL 预览（分析师视角）
+       数据为确定性 mock，字段与口径对齐 SemanticCatalog 与 gold_daily_revenue。
+       ============================================================ */
+
+    const CATS = ['数码家电', '服饰鞋包', '美妆个护', '食品生鲜', '家居日用'];
+    const CAT_COLORS = ['#5aa2f0', '#3ddc97', '#f0b74c', '#b18cff', '#ff8f6b'];
+    // 上游表只有 merchant_id，没有商户名称（已确认第一版直接展示 ID）
+    const MERCHANTS = [
+      { id: 'M001', cat: '数码家电', weight: 0.18 },
+      { id: 'M002', cat: '数码家电', weight: 0.12 },
+      { id: 'M003', cat: '服饰鞋包', weight: 0.16 },
+      { id: 'M004', cat: '美妆个护', weight: 0.11 },
+      { id: 'M005', cat: '食品生鲜', weight: 0.15 },
+      { id: 'M006', cat: '家居日用', weight: 0.10 },
+      { id: 'M007', cat: '服饰鞋包', weight: 0.09 },
+      { id: 'M008', cat: '数码家电', weight: 0.09 }
+    ];
+
+    function mulberry32(seed) {
+      let a = seed >>> 0;
+      return function () {
+        a |= 0;
+        a = (a + 0x6D2B79F5) | 0;
+        let t = Math.imul(a ^ (a >>> 15), 1 | a);
+        t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+      };
+    }
+    const rnd = mulberry32(20261221);
+    const round2 = (n) => Math.round(n * 100) / 100;
+    const round0 = (n) => Math.round(n);
+    const sum = (arr, fn) => arr.reduce((acc, item) => acc + fn(item), 0);
+
+    function fmtDate(d) {
+      const y = d.getUTCFullYear();
+      const m = String(d.getUTCMonth() + 1).padStart(2, '0');
+      const day = String(d.getUTCDate()).padStart(2, '0');
+      return `${y}-${m}-${day}`;
+    }
+    function parseDate(s) {
+      const [y, m, d] = s.split('-').map(Number);
+      return new Date(Date.UTC(y, m - 1, d));
+    }
+    function weekdayLabel(s) {
+      return ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六'][parseDate(s).getUTCDay()];
+    }
+    function moneyWan(v) {
+      if (Math.abs(v) >= 100000000) return '¥' + (v / 100000000).toFixed(2) + ' 亿';
+      if (Math.abs(v) >= 10000) return '¥' + (v / 10000).toFixed(1) + ' 万';
+      return '¥' + v.toFixed(2);
+    }
+    function moneyFull(v) {
+      return '¥' + Number(v).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    }
+    function numFull(v) { return Number(v).toLocaleString('zh-CN'); }
+    function pct(v, digits = 1) { return (v * 100).toFixed(digits) + '%'; }
+    function deltaHtml(cur, prev, mode = 'ratio') {
+      if (!prev) return '<span class="rp-delta flat">—</span>';
+      let diff, cls, text;
+      if (mode === 'pp') {
+        diff = (cur - prev) * 100;
+        cls = diff > 0.005 ? 'up' : diff < -0.005 ? 'down' : 'flat';
+        text = (diff >= 0 ? '+' : '') + diff.toFixed(2) + 'pp';
+      } else {
+        diff = (cur - prev) / Math.abs(prev);
+        cls = diff > 0.0005 ? 'up' : diff < -0.0005 ? 'down' : 'flat';
+        text = (diff >= 0 ? '+' : '') + (diff * 100).toFixed(1) + '%';
+      }
+      return `<span class="rp-delta ${cls}">${cls === 'up' ? '▲' : cls === 'down' ? '▼' : '■'} ${text}</span>`;
+    }
+
+    /* ---------- 生成 60 个业务日的 mock 数据（含前一个对照周期） ---------- */
+    function buildDays() {
+      const days = [];
+      const end = new Date(Date.UTC(2026, 11, 21));
+      const total = 60;
+      for (let i = 0; i < total; i++) {
+        const date = new Date(end.getTime() - (total - 1 - i) * 86400000);
+        const dateStr = fmtDate(date);
+        const dow = date.getUTCDay();
+        const weekendBoost = dow === 0 || dow === 6 ? 1.12 : dow === 5 ? 1.05 : 1;
+        const trend = 1 + i * 0.0035;
+        const noise = 0.9 + rnd() * 0.2;
+        const gmv = round2(1150000 * trend * weekendBoost * noise);
+        const refundRate = Math.min(0.065, Math.max(0.018, 0.031 + rnd() * 0.011 + (i === 28 || i === 41 ? 0.014 : 0)));
+        const orders = round0(gmv / (410 + rnd() * 70));
+        const buyers = round0(orders * (0.74 + rnd() * 0.08));
+        const netRevenue = round2(gmv * (1 - refundRate));
+
+        const rawMerchants = MERCHANTS.map((m) => {
+          const factor = m.weight * (0.86 + rnd() * 0.28);
+          return { id: m.id, cat: m.cat, weight: m.weight, factor };
+        });
+        const factorSum = sum(rawMerchants, (m) => m.factor);
+        const merchants = rawMerchants.map((m) => {
+          const share = m.factor / factorSum;
+          const mgmv = round2(gmv * share);
+          const mrate = Math.max(0.012, refundRate + (rnd() - 0.5) * 0.012);
+          const mnet = round2(mgmv * (1 - mrate));
+          return {
+            id: m.id, cat: m.cat,
+            gmv: mgmv, netRevenue: mnet, orders: round0(orders * share), refundRate: mrate,
+            share
+          };
+        });
+        const categories = CATS.map((cat) => {
+          const rows = merchants.filter((m) => m.cat === cat);
+          const cgmv = round2(sum(rows, (r) => r.gmv));
+          const cnet = round2(sum(rows, (r) => r.netRevenue));
+          const corders = round0(sum(rows, (r) => r.orders));
+          return { cat, gmv: cgmv, netRevenue: cnet, orders: corders, refundRate: cgmv ? 1 - cnet / cgmv : 0 };
+        }).filter((c) => c.gmv > 0);
+
+        days.push({
+          date: dateStr, gmv, orders, buyers, refundRate, netRevenue,
+          refundAmount: round2(gmv - netRevenue), merchants, categories
+        });
+      }
+      return days;
+    }
+    const DAYS = buildDays();
+
+    /* ---------- 筛选与聚合 ---------- */
+    const state = {
+      variant: 'A',
+      aRange: 7,
+      aFrom: DAYS[DAYS.length - 7].date,
+      aTo: DAYS[DAYS.length - 1].date,
+      aMerchant: 'all',
+      aCategory: 'all',
+      bIndex: DAYS.length - 1,
+      cFrom: DAYS[DAYS.length - 30].date,
+      cTo: DAYS[DAYS.length - 1].date,
+      cMerchant: 'all',
+      cCategory: 'all',
+      cMetrics: ['gmv', 'net_revenue'],
+      cDims: ['dt'],
+      cTab: 'trend',
+      cShowSql: false,
+      cRan: false
+    };
+
+    function sliceByRange(n) {
+      return DAYS.slice(DAYS.length - n);
+    }
+    function shiftDate(dateStr, delta) {
+      const d = new Date(dateStr + 'T00:00:00Z');
+      d.setUTCDate(d.getUTCDate() + delta);
+      return fmtDate(d);
+    }
+    function rowsBetween(from, to) {
+      return DAYS.filter((d) => d.date >= from && d.date <= to);
+    }
+    function adjustDay(day, merchantId, category) {
+      if (merchantId === 'all' && category === 'all') {
+        return { ...day, spark: undefined };
+      }
+      if (merchantId !== 'all') {
+        const m = day.merchants.find((x) => x.id === merchantId);
+        if (!m || (category !== 'all' && m.cat !== category)) {
+          return { ...day, gmv: 0, netRevenue: 0, orders: 0, buyers: 0, refundRate: 0, refundAmount: 0, merchants: [], categories: [] };
+        }
+        return {
+          ...day,
+          gmv: m.gmv, netRevenue: m.netRevenue, orders: m.orders,
+          buyers: round0(day.buyers * m.share), refundRate: m.refundRate,
+          refundAmount: round2(m.gmv - m.netRevenue),
+          merchants: [m],
+          categories: day.categories.filter((c) => c.cat === m.cat)
+        };
+      }
+      const c = day.categories.find((x) => x.cat === category);
+      if (!c) {
+        return { ...day, gmv: 0, netRevenue: 0, orders: 0, buyers: 0, refundRate: 0, refundAmount: 0, merchants: [], categories: [] };
+      }
+      const share = day.gmv ? c.gmv / day.gmv : 0;
+      return {
+        ...day,
+        gmv: c.gmv, netRevenue: c.netRevenue, orders: c.orders,
+        buyers: round0(day.buyers * share), refundRate: c.refundRate,
+        refundAmount: round2(c.gmv - c.netRevenue),
+        merchants: day.merchants.filter((m) => m.cat === c.cat),
+        categories: [c]
+      };
+    }
+    function summarize(rows) {
+      const gmv = sum(rows, (r) => r.gmv);
+      const netRevenue = sum(rows, (r) => r.netRevenue);
+      const refundAmount = sum(rows, (r) => r.refundAmount);
+      return {
+        gmv,
+        netRevenue,
+        refundAmount,
+        orders: sum(rows, (r) => r.orders),
+        buyers: sum(rows, (r) => r.buyers),
+        refundRate: gmv ? refundAmount / gmv : 0
+      };
+    }
+    function aggregateMerchants(rows) {
+      const map = new Map();
+      for (const day of rows) {
+        for (const m of day.merchants) {
+          if (!map.has(m.id)) {
+            map.set(m.id, { id: m.id, cat: m.cat, gmv: 0, netRevenue: 0, orders: 0 });
+          }
+          const acc = map.get(m.id);
+          acc.gmv += m.gmv;
+          acc.netRevenue += m.netRevenue;
+          acc.orders += m.orders;
+        }
+      }
+      const list = [...map.values()].map((m) => ({
+        ...m,
+        refundRate: m.gmv ? 1 - m.netRevenue / m.gmv : 0
+      }));
+      list.sort((a, b) => b.gmv - a.gmv);
+      return list;
+    }
+    function aggregateCategories(rows) {
+      const map = new Map();
+      for (const day of rows) {
+        for (const c of day.categories) {
+          if (!map.has(c.cat)) map.set(c.cat, { cat: c.cat, gmv: 0, netRevenue: 0, orders: 0 });
+          const acc = map.get(c.cat);
+          acc.gmv += c.gmv;
+          acc.netRevenue += c.netRevenue;
+          acc.orders += c.orders;
+        }
+      }
+      return [...map.values()].sort((a, b) => b.gmv - a.gmv);
+    }
+
+    /* ---------- SVG 图表 ---------- */
+    function lineChart(series, opts = {}) {
+      const width = opts.width || 760;
+      const height = opts.height || 250;
+      const padL = 58, padR = opts.padR != null ? opts.padR : 18, padT = 18, padB = 30;
+      const plotW = width - padL - padR;
+      const plotH = height - padT - padB;
+      const labels = opts.labels || [];
+      const valueFmt = opts.valueFmt || ((v) => moneyWan(v));
+      const allValues = series.flatMap((s) => s.values);
+      const maxVal = Math.max(1, ...allValues) * 1.12;
+      const minVal = opts.zeroBase === false ? Math.min(...allValues) * 0.92 : 0;
+      const x = (i) => padL + (labels.length <= 1 ? plotW / 2 : (i / (labels.length - 1)) * plotW);
+      const y = (v) => padT + plotH - ((v - minVal) / (maxVal - minVal || 1)) * plotH;
+
+      let grid = '';
+      const ticks = 4;
+      for (let t = 0; t <= ticks; t++) {
+        const v = minVal + ((maxVal - minVal) * t) / ticks;
+        const yy = y(v);
+        grid += `<line x1="${padL}" y1="${yy}" x2="${width - padR}" y2="${yy}" stroke="#1f2836" stroke-width="1" />`;
+        grid += `<text x="${padL - 8}" y="${yy + 4}" text-anchor="end" fill="#5a6474" font-size="10.5" font-family="var(--mono)">${valueFmt(v)}</text>`;
+      }
+      let xLabels = '';
+      const step = Math.max(1, Math.ceil(labels.length / (opts.maxXLabels || 7)));
+      labels.forEach((lb, i) => {
+        if (i % step !== 0 && i !== labels.length - 1) return;
+        xLabels += `<text x="${x(i)}" y="${height - 8}" text-anchor="middle" fill="#5a6474" font-size="10.5">${lb}</text>`;
+      });
+
+      let paths = '';
+      series.forEach((s, si) => {
+        const pts = s.values.map((v, i) => [x(i), y(v)]);
+        const line = pts.map((p, i) => `${i ? 'L' : 'M'}${p[0].toFixed(1)},${p[1].toFixed(1)}`).join(' ');
+        if (s.area) {
+          const area = `${line} L${x(series[si].values.length - 1).toFixed(1)},${(padT + plotH).toFixed(1)} L${x(0).toFixed(1)},${(padT + plotH).toFixed(1)} Z`;
+          paths += `<defs><linearGradient id="grad-${s.key}" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="${s.color}" stop-opacity="0.26"/>
+            <stop offset="100%" stop-color="${s.color}" stop-opacity="0.01"/>
+          </linearGradient></defs>`;
+          paths += `<path d="${area}" fill="url(#grad-${s.key})" />`;
+        }
+        paths += `<path d="${line}" fill="none" stroke="${s.color}" stroke-width="${s.dash ? 1.6 : 2.2}" stroke-dasharray="${s.dash ? '5 5' : ''}" stroke-linejoin="round" stroke-linecap="round" />`;
+        const last = pts[pts.length - 1];
+        if (last) paths += `<circle cx="${last[0].toFixed(1)}" cy="${last[1].toFixed(1)}" r="3" fill="${s.color}" />`;
+      });
+
+      const aria = series.map((s) => s.name).join(' / ') + ' 趋势图';
+      return `<svg class="rp-chart-svg" viewBox="0 0 ${width} ${height}" role="img" aria-label="${aria}">
+        ${grid}${xLabels}${paths}
+      </svg>`;
+    }
+
+    function sparkline(values, color = '#5aa2f0', width = 260, height = 58) {
+      const max = Math.max(...values);
+      const min = Math.min(...values);
+      const pad = 6;
+      const pts = values.map((v, i) => {
+        const x = pad + (i / Math.max(1, values.length - 1)) * (width - pad * 2);
+        const y = height - pad - ((v - min) / (max - min || 1)) * (height - pad * 2);
+        return [x, y];
+      });
+      const line = pts.map((p, i) => `${i ? 'L' : 'M'}${p[0].toFixed(1)},${p[1].toFixed(1)}`).join(' ');
+      const area = `${line} L${width - pad},${height - pad} L${pad},${height - pad} Z`;
+      return `<svg width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" role="img" aria-label="近 14 日走势">
+        <defs><linearGradient id="spark-grad" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="${color}" stop-opacity="0.28"/>
+          <stop offset="100%" stop-color="${color}" stop-opacity="0"/>
+        </linearGradient></defs>
+        <path d="${area}" fill="url(#spark-grad)"/>
+        <path d="${line}" fill="none" stroke="${color}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+        <circle cx="${pts[pts.length - 1][0].toFixed(1)}" cy="${pts[pts.length - 1][1].toFixed(1)}" r="3" fill="${color}"/>
+      </svg>`;
+    }
+
+    function shortDate(s) { return s.slice(5).replace('-', '/'); }
+
+    /* ---------- Variant A：经营总览 ---------- */
+    function renderA() {
+      const rawCurrent = state.aRange === 'custom'
+        ? rowsBetween(state.aFrom, state.aTo)
+        : sliceByRange(state.aRange);
+      const currentRows = rawCurrent.map((d) => adjustDay(d, state.aMerchant, state.aCategory));
+      const spanDays = Math.max(1, rawCurrent.length || 1);
+      const prevRows = state.aRange === 'custom'
+        ? rowsBetween(shiftDate(state.aFrom, -spanDays), shiftDate(state.aFrom, -1))
+          .map((d) => adjustDay(d, state.aMerchant, state.aCategory))
+        : DAYS.slice(DAYS.length - state.aRange * 2, DAYS.length - state.aRange)
+          .map((d) => adjustDay(d, state.aMerchant, state.aCategory));
+      const cur = summarize(currentRows);
+      const prev = summarize(prevRows);
+      const merchants = aggregateMerchants(currentRows).slice(0, 5);
+      const categories = aggregateCategories(currentRows);
+      const maxMerchant = merchants.length ? merchants[0].gmv : 1;
+      const totalCat = sum(categories, (c) => c.gmv) || 1;
+      const catColor = (cat) => CAT_COLORS[CATS.indexOf(cat) % CAT_COLORS.length];
+      const rangeLabel = state.aRange === 7 ? '近 7 天' : state.aRange === 30 ? '近 30 天' : '自定义区间';
+      const effectiveFrom = rawCurrent.length ? rawCurrent[0].date : state.aFrom;
+      const effectiveTo = rawCurrent.length ? rawCurrent[rawCurrent.length - 1].date : state.aTo;
+      const dailyDays = Math.max(1, Math.round((new Date(effectiveTo + 'T00:00:00Z') - new Date(effectiveFrom + 'T00:00:00Z')) / 86400000) + 1);
+
+      const chartSeries = [
+        { key: 'gmv', name: 'GMV', color: '#5aa2f0', values: currentRows.map((r) => r.gmv), area: true },
+        { key: 'net', name: '净收入', color: '#3ddc97', values: currentRows.map((r) => r.netRevenue) }
+      ];
+
+      const donutStops = [];
+      let accPct = 0;
+      categories.forEach((c) => {
+        const start = accPct;
+        accPct += (c.gmv / totalCat) * 100;
+        donutStops.push(`${catColor(c.cat)} ${start.toFixed(2)}% ${accPct.toFixed(2)}%`);
+      });
+
+      return `
+        <div class="rp-toolbar">
+          <div class="rp-seg" role="group" aria-label="日期范围">
+            <button class="${state.aRange === 7 ? 'on' : ''}" data-action="a-range" data-value="7">近 7 天</button>
+            <button class="${state.aRange === 30 ? 'on' : ''}" data-action="a-range" data-value="30">近 30 天</button>
+          </div>
+          <input class="rp-select rp-mono" type="date" id="a-from" aria-label="开始业务日"
+            min="${DAYS[0].date}" max="${DAYS[DAYS.length - 1].date}"
+            value="${state.aRange === 'custom' ? state.aFrom : rawCurrent[0].date}" />
+          <input class="rp-select rp-mono" type="date" id="a-to" aria-label="结束业务日"
+            min="${DAYS[0].date}" max="${DAYS[DAYS.length - 1].date}"
+            value="${state.aRange === 'custom' ? state.aTo : rawCurrent[rawCurrent.length - 1].date}" />
+          <select class="rp-select" data-action="a-merchant" aria-label="商户">
+            <option value="all" ${state.aMerchant === 'all' ? 'selected' : ''}>全部商户</option>
+            ${MERCHANTS.map((m) => `<option value="${m.id}" ${state.aMerchant === m.id ? 'selected' : ''}>${m.id}</option>`).join('')}
+          </select>
+          <select class="rp-select" data-action="a-category" aria-label="品类">
+            <option value="all" ${state.aCategory === 'all' ? 'selected' : ''}>全部品类</option>
+            ${CATS.map((c) => `<option value="${c}" ${state.aCategory === c ? 'selected' : ''}>${c}</option>`).join('')}
+          </select>
+          <span class="rp-faint">业务日 ${currentRows[0]?.date || '—'} ~ ${currentRows[currentRows.length - 1]?.date || '—'}</span>
+          <span style="margin-left:auto"></span>
+          <button class="rp-btn" data-action="a-refresh">刷新</button>
+        </div>
+
+        <div class="a-kpis">
+          <div class="a-kpi hero">
+            <div class="label"><span>GMV 成交总额</span><span class="rp-faint">${rangeLabel}</span></div>
+            <div class="value">${moneyWan(cur.gmv)}</div>
+            <div class="sub">${deltaHtml(cur.gmv, prev.gmv)}<span class="rp-faint">日均 ${moneyWan(cur.gmv / dailyDays)} · 上期 ${moneyWan(prev.gmv)}</span></div>
+          </div>
+          <div class="a-kpi">
+            <div class="label"><span>净收入</span><span class="rp-faint">GMV − 退款</span></div>
+            <div class="value">${moneyWan(cur.netRevenue)}</div>
+            <div class="sub">${deltaHtml(cur.netRevenue, prev.netRevenue)}<span class="rp-faint">日均 ${moneyWan(cur.netRevenue / dailyDays)} · 上期 ${moneyWan(prev.netRevenue)}</span></div>
+          </div>
+          <div class="a-kpi">
+            <div class="label"><span>有效订单数</span><span class="rp-faint">orders</span></div>
+            <div class="value">${numFull(cur.orders)}</div>
+            <div class="sub">${deltaHtml(cur.orders, prev.orders)}<span class="rp-faint">日均 ${(cur.orders / dailyDays).toFixed(0)} · 日均下单人次 ${(cur.buyers / dailyDays).toFixed(0)}</span></div>
+          </div>
+          <div class="a-kpi">
+            <div class="label"><span>退款率</span><span class="rp-faint">refund_amount / GMV</span></div>
+            <div class="value">${pct(cur.refundRate, 2)}</div>
+            <div class="sub">${deltaHtml(cur.refundRate, prev.refundRate, 'pp')}<span class="rp-faint">上期 ${pct(prev.refundRate, 2)}</span></div>
+          </div>
+        </div>
+
+        <div class="a-grid-main">
+          <div class="rp-card">
+            <div class="rp-card-head">
+              <div>
+                <h3>GMV 与净收入趋势</h3>
+                <div class="rp-faint">按业务日 dt（UTC 日标签）聚合 · 共 ${currentRows.length} 个业务日</div>
+              </div>
+              <div style="text-align:right">
+                <div class="rp-faint">日均 GMV</div>
+                <div class="rp-mono" style="font-size:13px">${moneyWan(cur.gmv / Math.max(1, currentRows.length))}</div>
+              </div>
+            </div>
+            <div class="rp-chart-legend">
+              <span><i class="rp-legend-dot" style="background:#5aa2f0"></i>GMV</span>
+              <span><i class="rp-legend-dot" style="background:#3ddc97"></i>净收入</span>
+            </div>
+            <div class="rp-chart-wrap">
+              ${lineChart(chartSeries, {
+                labels: currentRows.map((r) => shortDate(r.date)),
+                maxXLabels: state.aRange === 7 ? 7 : 8
+              })}
+            </div>
+          </div>
+
+          <div class="rp-card">
+            <div class="rp-card-head">
+              <h3>商户排行 Top 5</h3>
+              <span class="rp-faint">按 GMV</span>
+            </div>
+            <div class="a-rank-list">
+              ${merchants.map((m, i) => `
+                <div class="a-rank-row">
+                  <div class="a-rank-top">
+                    <span class="rp-mono rp-faint">${String(i + 1).padStart(2, '0')}</span>
+                    <span class="name rp-mono">${m.id}</span>
+                    <span class="amt">${moneyWan(m.gmv)}</span>
+                    <span class="pct">${pct(m.gmv / cur.gmv)}</span>
+                  </div>
+                  <div class="rp-progress-track"><div class="rp-progress-fill" style="width:${(m.gmv / maxMerchant) * 100}%"></div></div>
+                </div>`).join('') || '<div class="rp-faint">当前筛选下暂无商户数据</div>'}
+            </div>
+            <div class="rp-note">下单人次为按分组人次求和，跨日/跨品类不去重；固定口径买家数需回查明细表（本版不提供）。</div>
+          </div>
+        </div>
+
+        <div class="a-grid-bottom">
+          <div class="rp-card">
+            <div class="rp-card-head">
+              <h3>品类结构</h3>
+              <span class="rp-faint">GMV 占比</span>
+            </div>
+            <div class="a-donut-wrap">
+              <div class="a-donut" style="background: conic-gradient(${donutStops.join(', ')})">
+                <div class="a-donut-center">
+                  <strong>${categories.length} 个品类</strong>
+                  <span>GMV ${moneyWan(cur.gmv)}</span>
+                </div>
+              </div>
+              <div class="a-donut-legend">
+                ${categories.map((c) => `
+                  <div class="a-donut-legend-row">
+                    <span class="chip" style="background:${catColor(c.cat)}"></span>
+                    <span class="name">${c.cat}</span>
+                    <span class="val">${pct(c.gmv / totalCat)} · ${moneyWan(c.gmv)}</span>
+                  </div>`).join('')}
+              </div>
+            </div>
+          </div>
+
+          <div class="rp-card">
+            <div class="rp-card-head">
+              <h3>每日明细</h3>
+              <span class="rp-faint">${currentRows.length} 行 · 展示所选区间全部业务日</span>
+            </div>
+            <div class="a-table-scroll">
+              <table class="rp-table">
+                <thead>
+                  <tr>
+                    <th>业务日</th>
+                    <th class="num">GMV</th>
+                    <th class="num">净收入</th>
+                    <th class="num">有效订单</th>
+                    <th class="num">下单人次</th>
+                    <th class="num">退款率</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${currentRows.slice().reverse().map((r) => `
+                    <tr>
+                      <td class="rp-mono">${r.date}</td>
+                      <td class="num">${moneyFull(r.gmv)}</td>
+                      <td class="num">${moneyFull(r.netRevenue)}</td>
+                      <td class="num">${numFull(r.orders)}</td>
+                      <td class="num">${numFull(r.buyers)}</td>
+                      <td class="num">${pct(r.refundRate, 2)}</td>
+                    </tr>`).join('')}
+                </tbody>
+              </table>
+            </div>
+            <div class="rp-note">口径来自语义层：gmv / net_revenue / orders / refund_rate；维度白名单 dt · merchant_id · category。当前为模拟数据。</div>
+          </div>
+        </div>
+      `;
+    }
+
+    /* ---------- Variant B：日报简报 ---------- */
+    function renderB() {
+      const idx = Math.max(0, Math.min(DAYS.length - 1, state.bIndex));
+      const day = DAYS[idx];
+      const prev = DAYS[Math.max(0, idx - 1)];
+      const recent = DAYS.slice(Math.max(0, idx - 13), idx + 1);
+      const merchants = [...day.merchants].sort((a, b) => b.gmv - a.gmv).slice(0, 6);
+      const maxM = merchants.length ? merchants[0].gmv : 1;
+      const cats = [...day.categories].sort((a, b) => b.gmv - a.gmv);
+      const topCat = cats[0];
+      const topMerchant = [...day.merchants].sort((a, b) => b.gmv - a.gmv)[0];
+      const avg7 = summarize(DAYS.slice(Math.max(0, idx - 6), idx + 1)).refundRate;
+      const refundDiff = (day.refundRate - avg7) * 100;
+      const gmvDelta = (day.gmv - prev.gmv) / prev.gmv;
+      const netDelta = (day.netRevenue - prev.netRevenue) / prev.netRevenue;
+      const ordersDelta = (day.orders - prev.orders) / prev.orders;
+      const catColor = (cat) => CAT_COLORS[CATS.indexOf(cat) % CAT_COLORS.length];
+      const catTotal = sum(cats, (c) => c.gmv) || 1;
+      const dateObj = parseDate(day.date);
+      const dateTitle = `${day.date.slice(0, 4)} 年 ${Number(day.date.slice(5, 7))} 月 ${Number(day.date.slice(8, 10))} 日`;
+      const isLatest = idx === DAYS.length - 1;
+      const dirWord = gmvDelta >= 0 ? '增长' : '下降';
+
+      return `
+        <div class="b-sheet">
+          <div class="b-datebar">
+            <div class="b-date-nav">
+              <button type="button" data-action="b-prev" aria-label="前一天" ${idx === 0 ? 'disabled' : ''}>‹</button>
+              <button type="button" data-action="b-next" aria-label="后一天" ${isLatest ? 'disabled' : ''}>›</button>
+            </div>
+            <div class="b-date-title">
+              <strong>${dateTitle}</strong>
+              <span>${weekdayLabel(day.date)} · 业务日 dt ${day.date} · 日报快照</span>
+            </div>
+            <div class="right">
+              <input class="rp-input" type="date" id="b-date" value="${day.date}" min="${DAYS[0].date}" max="${DAYS[DAYS.length - 1].date}" aria-label="选择业务日" />
+              ${isLatest ? '<span class="rp-chip primary">最新业务日</span>' : '<span class="rp-chip">历史回看</span>'}
+            </div>
+          </div>
+
+          <div class="b-hero-grid">
+            <div>
+              <div class="b-hero-label">当日 GMV 成交总额</div>
+              <div class="b-hero-value">${moneyWan(day.gmv)}<small>元</small></div>
+              <div class="b-hero-sub">
+                ${deltaHtml(day.gmv, prev.gmv)}
+                <span class="rp-muted">较昨日（${shortDate(prev.date)}）${dirWord} ${Math.abs(gmvDelta * 100).toFixed(1)}%</span>
+                <span class="rp-faint">· 退款金额 ${moneyWan(day.refundAmount)}</span>
+              </div>
+              <div class="b-hero-spark">
+                ${sparkline(recent.map((d) => d.gmv), '#5aa2f0', 340, 62)}
+                <div class="rp-faint" style="margin-top:2px">近 ${recent.length} 日 GMV 走势（${shortDate(recent[0].date)} ~ ${shortDate(day.date)}）</div>
+              </div>
+            </div>
+
+            <div class="b-brief">
+              <h3>经营解读</h3>
+              <p>当日 GMV <strong>${moneyWan(day.gmv)}</strong>，环比昨日 <strong>${gmvDelta >= 0 ? '+' : ''}${(gmvDelta * 100).toFixed(1)}%</strong>；净收入 <strong>${moneyWan(day.netRevenue)}</strong>（${netDelta >= 0 ? '+' : ''}${(netDelta * 100).toFixed(1)}%）。</p>
+              <p>退款率 <strong>${pct(day.refundRate, 2)}</strong>，较近 7 日均值 ${avg7 > day.refundRate ? '低' : '高'} <strong>${Math.abs(refundDiff).toFixed(2)}pp</strong>；有效订单 ${numFull(day.orders)} 单，环比 ${ordersDelta >= 0 ? '+' : ''}${(ordersDelta * 100).toFixed(1)}%。</p>
+              <p>最大贡献来自 <strong>${topMerchant.id}</strong>（${topCat.cat}），占当日 GMV <strong>${pct(topMerchant.share)}</strong>；品类 <strong>${topCat.cat}</strong> 占比 <strong>${pct(topCat.gmv / catTotal)}</strong>。</p>
+            </div>
+          </div>
+
+          <div class="b-metrics">
+            <div class="b-metric">
+              <div class="label">净收入</div>
+              <div class="value">${moneyFull(day.netRevenue)}</div>
+              <div class="sub">口径：GMV 扣除退款 · 较昨日 ${netDelta >= 0 ? '+' : ''}${(netDelta * 100).toFixed(1)}%</div>
+            </div>
+            <div class="b-metric">
+              <div class="label">有效订单数</div>
+              <div class="value">${numFull(day.orders)}</div>
+              <div class="sub">客单价约 ${moneyFull(day.gmv / Math.max(1, day.orders))} · 较昨日 ${ordersDelta >= 0 ? '+' : ''}${(ordersDelta * 100).toFixed(1)}%</div>
+            </div>
+            <div class="b-metric">
+              <div class="label">下单人次</div>
+              <div class="value">${numFull(day.buyers)}</div>
+              <div class="sub">按业务日去重 · 跨维度不可相加</div>
+            </div>
+          </div>
+
+          <div class="b-lower">
+            <div>
+              <h3 class="b-section-title">商户表现 Top 6</h3>
+              <div class="b-merchant-list">
+                ${merchants.map((m, i) => `
+                  <div class="b-merchant-row">
+                    <span class="no">${String(i + 1).padStart(2, '0')}</span>
+                    <div class="body">
+                      <div class="name-line">
+                        <span class="name rp-mono">${m.id}</span>
+                        <span class="cat">${m.cat}</span>
+                      </div>
+                      <div class="rp-progress-track"><div class="rp-progress-fill" style="width:${(m.gmv / maxM) * 100}%; background:${catColor(m.cat)}"></div></div>
+                    </div>
+                    <div class="amt">${moneyWan(m.gmv)}<div class="rp-faint" style="font-size:10.5px; text-align:right">${pct(m.gmv / day.gmv)}</div></div>
+                  </div>`).join('')}
+              </div>
+            </div>
+
+            <div>
+              <h3 class="b-section-title">品类结构</h3>
+              <div class="b-cat-stack" aria-label="品类 GMV 占比">
+                ${cats.map((c) => `<span style="width:${(c.gmv / catTotal) * 100}%; background:${catColor(c.cat)}"></span>`).join('')}
+              </div>
+              <div class="b-cat-legend">
+                ${cats.map((c) => `
+                  <div class="b-cat-row">
+                    <span class="chip" style="background:${catColor(c.cat)}"></span>
+                    <span class="name">${c.cat}</span>
+                    <span class="val">${moneyWan(c.gmv)} · ${pct(c.gmv / catTotal)}</span>
+                  </div>`).join('')}
+              </div>
+              <div class="b-callout">
+                <strong>${refundDiff > 0.5 ? '关注：' : '观察：'}</strong>
+                ${refundDiff > 0.5
+                  ? `当日退款率 ${pct(day.refundRate, 2)} 高出近 7 日均值 ${refundDiff.toFixed(2)}pp，建议下钻商户明细确认是否集中退款。`
+                  : `当日退款率 ${pct(day.refundRate, 2)} 处于近 7 日均值（${pct(avg7, 2)}）附近，未见明显异常。`}
+              </div>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    /* ---------- Variant C：分析工作台 ---------- */
+    function filteredCDays() {
+      return DAYS.filter((d) => d.date >= state.cFrom && d.date <= state.cTo);
+    }
+    function renderC() {
+      const rawRows = filteredCDays();
+      const rows = rawRows.map((d) => adjustDay(d, state.cMerchant, state.cCategory));
+      const cur = summarize(rows);
+      const merchants = aggregateMerchants(rows);
+      const metricMeta = {
+        gmv: { label: 'GMV', color: '#5aa2f0', axis: 'left' },
+        net_revenue: { label: '净收入', color: '#3ddc97', axis: 'left' },
+        refund_rate: { label: '退款率', color: '#f0b74c', axis: 'right', rate: true },
+        orders: { label: '有效订单数', color: '#b18cff', axis: 'right' },
+        buyers: { label: '下单人次', color: '#ff8f6b', axis: 'right' }
+      };
+      const activeMetrics = state.cMetrics.length ? state.cMetrics : ['gmv'];
+      const amountMetrics = activeMetrics.filter((m) => ['gmv', 'net_revenue'].includes(m));
+      const countMetrics = activeMetrics.filter((m) => ['orders', 'buyers'].includes(m));
+      const hasRate = activeMetrics.includes('refund_rate');
+      const leftSeries = amountMetrics.length
+        ? amountMetrics.map((m) => ({
+            key: m, name: metricMeta[m].label, color: metricMeta[m].color, area: m === 'gmv',
+            values: rows.map((r) => (m === 'gmv' ? r.gmv : r.netRevenue))
+          }))
+        : [{ key: 'gmv-shape', name: 'GMV', color: '#5aa2f0', area: true, values: rows.map((r) => r.gmv), ghost: true }];
+
+      let rightSeries = [];
+      if (hasRate) {
+        rightSeries = [{ key: 'rate', name: '退款率', color: '#f0b74c', dash: true, values: rows.map((r) => r.refundRate) }];
+      } else if (countMetrics.length) {
+        const m = countMetrics[0];
+        rightSeries = [{ key: m, name: metricMeta[m].label, color: metricMeta[m].color, values: rows.map((r) => (m === 'orders' ? r.orders : r.buyers)) }];
+      }
+
+      const chartLabels = rows.map((r) => shortDate(r.date));
+      const leftMax = Math.max(1, ...leftSeries.flatMap((s) => s.values)) * 1.15;
+      const rightMax = rightSeries.length ? Math.max(...rightSeries.flatMap((s) => s.values)) * 1.25 : 1;
+
+      // 复用 lineChart：先画左轴，再叠加右轴（用归一化到同一绘图区）
+      function dualChart() {
+        const width = 860, height = 280, padL = 62, padR = hasRate ? 58 : 20, padT = 20, padB = 32;
+        const plotW = width - padL - padR, plotH = height - padT - padB;
+        const x = (i) => padL + (chartLabels.length <= 1 ? plotW / 2 : (i / (chartLabels.length - 1)) * plotW);
+        const yL = (v) => padT + plotH - (v / leftMax) * plotH;
+        const rMax = rightSeries.length ? Math.max(...rightSeries.flatMap((s) => s.values)) * 1.2 : 1;
+        const yR = (v) => padT + plotH - (v / rMax) * plotH;
+        let grid = '';
+        for (let t = 0; t <= 4; t++) {
+          const yy = padT + plotH - (plotH * t) / 4;
+          grid += `<line x1="${padL}" y1="${yy}" x2="${width - padR}" y2="${yy}" stroke="#1f2836" />`;
+          grid += `<text x="${padL - 8}" y="${yy + 4}" text-anchor="end" fill="#5a6474" font-size="10.5" font-family="var(--mono)">${moneyWan((leftMax * t) / 4)}</text>`;
+          if (rightSeries.length) {
+            const label = hasRate ? pct((rMax * t) / 4, 2) : numFull(Math.round((rMax * t) / 4));
+            grid += `<text x="${width - padR + 8}" y="${yy + 4}" text-anchor="start" fill="#5a6474" font-size="10.5" font-family="var(--mono)">${label}</text>`;
+          }
+        }
+        const step = Math.max(1, Math.ceil(chartLabels.length / 8));
+        let xl = '';
+        chartLabels.forEach((lb, i) => {
+          if (i % step !== 0 && i !== chartLabels.length - 1) return;
+          xl += `<text x="${x(i)}" y="${height - 8}" text-anchor="middle" fill="#5a6474" font-size="10.5">${lb}</text>`;
+        });
+        let paths = '';
+        leftSeries.forEach((s) => {
+          const pts = s.values.map((v, i) => [x(i), yL(v)]);
+          const line = pts.map((p, i) => `${i ? 'L' : 'M'}${p[0].toFixed(1)},${p[1].toFixed(1)}`).join(' ');
+          if (s.area) {
+            const area = `${line} L${x(s.values.length - 1).toFixed(1)},${padT + plotH} L${x(0)},${padT + plotH} Z`;
+            paths += `<defs><linearGradient id="cg-${s.key}" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="${s.color}" stop-opacity="0.24"/><stop offset="100%" stop-color="${s.color}" stop-opacity="0.01"/></linearGradient></defs>`;
+            paths += `<path d="${area}" fill="url(#cg-${s.key})"/>`;
+          }
+          paths += `<path d="${line}" fill="none" stroke="${s.color}" stroke-width="${s.ghost ? 1.4 : 2.2}" stroke-dasharray="${s.ghost ? '4 5' : ''}" stroke-linejoin="round" stroke-linecap="round"/>`;
+        });
+        rightSeries.forEach((s) => {
+          const pts = s.values.map((v, i) => [x(i), yR(v)]);
+          const line = pts.map((p, i) => `${i ? 'L' : 'M'}${p[0].toFixed(1)},${p[1].toFixed(1)}`).join(' ');
+          paths += `<path d="${line}" fill="none" stroke="${s.color}" stroke-width="1.8" stroke-dasharray="${s.dash ? '5 5' : ''}" stroke-linejoin="round" stroke-linecap="round"/>`;
+        });
+        return `<svg class="rp-chart-svg" viewBox="0 0 ${width} ${height}" role="img" aria-label="指标趋势图">${grid}${xl}${paths}</svg>`;
+      }
+
+      const sqlText = [
+        'SELECT',
+        '  ' + state.cDims.map((d) => d).join(', ') + ',',
+        '  SUM(gmv) AS gmv,',
+        '  SUM(net_revenue) AS net_revenue',
+        'FROM iceberg.lake.gold_daily_revenue',
+        `WHERE dt BETWEEN DATE '${state.cFrom}' AND DATE '${state.cTo}'`,
+        state.cMerchant !== 'all' ? `  AND merchant_id = '${state.cMerchant}'` : null,
+        state.cCategory !== 'all' ? `  AND category = '${state.cCategory}'` : null,
+        'GROUP BY ' + state.cDims.join(', '),
+        'ORDER BY ' + state.cDims.join(', ') + ' ASC',
+        'LIMIT 500'
+      ].filter(Boolean).join('\n');
+
+      const trendView = `
+        <div class="rp-card c-chart-card">
+          <div class="rp-card-head">
+            <div>
+              <h3>指标趋势</h3>
+              <div class="rp-faint">${state.cFrom} ~ ${state.cTo} · ${rows.length} 个业务日 · 维度 ${state.cDims.join(', ')}</div>
+            </div>
+            <div class="rp-chart-legend" style="margin:0">
+              ${activeMetrics.map((m) => `<span><i class="rp-legend-dot" style="background:${metricMeta[m].color}"></i>${metricMeta[m].label}</span>`).join('')}
+            </div>
+          </div>
+          ${activeMetrics.length === 0 ? '<div class="rp-note">至少选择一个指标</div>' : dualChart()}
+        </div>
+
+        ${hasRate ? `
+        <div class="rp-card" style="padding:12px 16px">
+          <div class="rp-card-head" style="margin-bottom:6px">
+            <h3>退款率明细</h3>
+            <span class="rp-faint">refund_amount / SUM(gmv)，GMV 为 0 时展示 —</span>
+          </div>
+          <div class="rp-table-wrap">
+            <table class="rp-table">
+              <thead><tr><th>指标</th><th class="num">区间值</th><th class="num">最高日</th><th class="num">最低日</th></tr></thead>
+              <tbody>
+                <tr>
+                  <td>refund_rate（当前筛选）</td>
+                  <td class="num">${cur.gmv ? pct(cur.refundRate, 2) : '—'}</td>
+                  <td class="num">${pct(Math.max(...rows.map((r) => r.refundRate || 0)), 2)}</td>
+                  <td class="num">${pct(Math.min(...rows.map((r) => r.refundRate || 0)), 2)}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>` : ''}
+      `;
+
+      const detailView = `
+        <div class="rp-card">
+          <div class="rp-card-head">
+            <div>
+              <h3>明细数据</h3>
+              <div class="rp-faint">${rows.length} 行 · 按 dt 倒序 · 当前筛选已应用</div>
+            </div>
+            <button class="rp-btn" data-action="c-export">导出 CSV</button>
+          </div>
+          <div class="c-detail-wrap">
+            <table class="rp-table">
+              <thead>
+                <tr>
+                  <th>dt</th>
+                  <th class="num">gmv</th>
+                  <th class="num">net_revenue</th>
+                  <th class="num">orders</th>
+                  <th class="num">buyers</th>
+                  <th class="num">refund_rate</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${[...rows].reverse().map((r) => `
+                  <tr>
+                    <td class="rp-mono">${r.date}</td>
+                    <td class="num">${moneyFull(r.gmv)}</td>
+                    <td class="num">${moneyFull(r.netRevenue)}</td>
+                    <td class="num">${numFull(r.orders)}</td>
+                    <td class="num">${numFull(r.buyers)}</td>
+                    <td class="num">${r.gmv ? pct(r.refundRate, 2) : '—'}</td>
+                  </tr>`).join('')}
+              </tbody>
+            </table>
+          </div>
+          <div class="rp-note">buyers 为按 (dt, 商户, 品类) 分组的下单人次，跨日/跨维度求和是人次，不是去重下单人数。</div>
+        </div>
+      `;
+
+      const merchantView = `
+        <div class="rp-card">
+          <div class="rp-card-head">
+            <div>
+              <h3>商户排行</h3>
+              <div class="rp-faint">${merchants.length} 个商户 · 区间 ${state.cFrom} ~ ${state.cTo}</div>
+            </div>
+            <span class="rp-faint">按 GMV 倒序</span>
+          </div>
+          <div class="c-detail-wrap">
+            <table class="rp-table c-rank-table">
+              <thead>
+                <tr>
+                  <th>#</th>
+                  <th>商户</th>
+                  <th>品类</th>
+                  <th class="num">GMV</th>
+                  <th class="num">净收入</th>
+                  <th class="num">订单</th>
+                  <th class="num">退款率</th>
+                  <th class="share-cell">占比</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${merchants.map((m, i) => `
+                  <tr>
+                    <td class="rp-mono rp-faint">${String(i + 1).padStart(2, '0')}</td>
+                    <td class="rp-mono">${m.id}</td>
+                    <td class="rp-muted">${m.cat}</td>
+                    <td class="num">${moneyFull(m.gmv)}</td>
+                    <td class="num">${moneyFull(m.netRevenue)}</td>
+                    <td class="num">${numFull(m.orders)}</td>
+                    <td class="num">${pct(m.refundRate, 2)}</td>
+                    <td>
+                      <div style="display:flex; align-items:center; gap:7px">
+                        <div class="rp-progress-track" style="flex:1"><div class="rp-progress-fill" style="width:${cur.gmv ? (m.gmv / cur.gmv) * 100 : 0}%"></div></div>
+                        <span class="rp-mono rp-faint" style="width:40px; text-align:right">${pct(cur.gmv ? m.gmv / cur.gmv : 0)}</span>
+                      </div>
+                    </td>
+                  </tr>`).join('')}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      `;
+
+      const tabView = state.cTab === 'trend' ? trendView : state.cTab === 'detail' ? detailView : merchantView;
+
+      return `
+        <div class="c-workbench">
+          <aside class="c-rail">
+            <div>
+              <h4>指标 metric</h4>
+              <div class="c-check">
+                ${Object.entries(metricMeta).map(([key, meta]) => `
+                  <label>
+                    <input type="checkbox" data-action="c-metric" value="${key}" ${state.cMetrics.includes(key) ? 'checked' : ''} />
+                    <span>${meta.label}</span>
+                    <span class="tag">${key}</span>
+                  </label>`).join('')}
+              </div>
+            </div>
+            <div>
+              <h4>维度 dimension</h4>
+              <div class="c-check">
+                ${[['dt', '业务日'], ['merchant_id', '商户'], ['category', '品类']].map(([key, label]) => `
+                  <label>
+                    <input type="checkbox" data-action="c-dim" value="${key}" ${state.cDims.includes(key) ? 'checked' : ''} />
+                    <span>${label}</span>
+                    <span class="tag">${key}</span>
+                  </label>`).join('')}
+              </div>
+            </div>
+            <div>
+              <h4>过滤 filter</h4>
+              <div class="c-field">
+                <label for="c-from">业务日 from</label>
+                <input class="rp-input" type="date" id="c-from" value="${state.cFrom}" min="${DAYS[0].date}" max="${DAYS[DAYS.length - 1].date}" />
+              </div>
+              <div class="c-field">
+                <label for="c-to">业务日 to</label>
+                <input class="rp-input" type="date" id="c-to" value="${state.cTo}" min="${DAYS[0].date}" max="${DAYS[DAYS.length - 1].date}" />
+              </div>
+              <div class="c-field">
+                <label for="c-merchant">商户</label>
+                <select class="rp-select" id="c-merchant" data-action="c-merchant">
+                  <option value="all" ${state.cMerchant === 'all' ? 'selected' : ''}>全部商户</option>
+                  ${MERCHANTS.map((m) => `<option value="${m.id}" ${state.cMerchant === m.id ? 'selected' : ''}>${m.id}</option>`).join('')}
+                </select>
+              </div>
+              <div class="c-field">
+                <label for="c-category">品类</label>
+                <select class="rp-select" id="c-category" data-action="c-category">
+                  <option value="all" ${state.cCategory === 'all' ? 'selected' : ''}>全部品类</option>
+                  ${CATS.map((c) => `<option value="${c}" ${state.cCategory === c ? 'selected' : ''}>${c}</option>`).join('')}
+                </select>
+              </div>
+            </div>
+            <div class="c-rail-actions">
+              <button class="rp-btn primary" data-action="c-run">执行查询</button>
+              <button class="rp-btn" data-action="c-sql">${state.cShowSql ? '收起 SQL' : '预览 Trino SQL'}</button>
+            </div>
+            <div class="c-rail-foot">
+              口径由服务端统一维护（SemanticCatalog）；<br/>维度与过滤受白名单约束；查询走配额与审计。
+            </div>
+          </aside>
+
+          <section class="c-main">
+            <div class="c-topline">
+              <div class="c-tabs" role="tablist">
+                <button class="${state.cTab === 'trend' ? 'on' : ''}" data-action="c-tab" data-value="trend">趋势图</button>
+                <button class="${state.cTab === 'detail' ? 'on' : ''}" data-action="c-tab" data-value="detail">明细数据</button>
+                <button class="${state.cTab === 'merchant' ? 'on' : ''}" data-action="c-tab" data-value="merchant">商户排行</button>
+              </div>
+              <div class="c-query-meta">
+                <span>基于 <code>/api/semantics/query</code></span>
+                <span>·</span>
+                <span>${rows.length} 行</span>
+                <span>·</span>
+                <span>${state.cRan ? '<span style="color:var(--ok)">已执行 46 ms</span>' : '待执行'}</span>
+              </div>
+            </div>
+
+            ${state.cShowSql ? `<pre class="c-sql">${sqlText}</pre>` : ''}
+
+            <div class="c-stat-strip">
+              <span>区间 GMV <strong>${moneyWan(cur.gmv)}</strong></span>
+              <span>净收入 <strong>${moneyWan(cur.netRevenue)}</strong></span>
+              <span>有效订单 <strong>${numFull(cur.orders)}</strong></span>
+              <span>退款率 <strong>${cur.gmv ? pct(cur.refundRate, 2) : '—'}</strong></span>
+              <span>时间口径 <strong>UTC 业务日 dt</strong></span>
+            </div>
+
+            ${tabView}
+          </section>
+        </div>
+      `;
+    }
+
+    const VARIANTS = {
+      A: { name: '经营总览', render: renderA },
+      B: { name: '日报简报', render: renderB },
+      C: { name: '分析工作台', render: renderC }
+    };
+    const ORDER = ['A', 'B', 'C'];
+
+    function readVariantFromUrl() {
+      const params = new URLSearchParams(location.search);
+      const raw = (params.get('variant') || 'A').toUpperCase();
+      return VARIANTS[raw] ? raw : 'A';
+    }
+    function writeVariantToUrl(key) {
+      try {
+        const url = new URL(location.href);
+        url.searchParams.set('variant', key);
+        history.replaceState(null, '', url);
+      } catch (e) {
+        // file:// 直接打开时可能不允许改写地址栏参数，不影响原型切换
+      }
+    }
+    function render() {
+      const key = state.variant;
+      document.getElementById('view').innerHTML = VARIANTS[key].render();
+      document.getElementById('proto-key').textContent = key;
+      document.getElementById('proto-name').textContent = '· ' + VARIANTS[key].name;
+      document.getElementById('proto-pills').innerHTML = ORDER.map((k) =>
+        `<button type="button" class="${k === key ? 'on' : ''}" data-proto="pick" data-key="${k}" aria-label="切换到 ${k}">${k}</button>`
+      ).join('');
+      const sub = {
+        A: '按业务日看 GMV / 净收入 / 退款率趋势、商户与品类排行 · 数据源 gold_daily_revenue',
+        B: '单日经营简报：日期切换、关键变化与异常提示 · 面向经营/业务负责人',
+        C: '语义层分析工作台：指标 × 维度 × 过滤，支持 SQL 预览与结果切换 · 面向分析师'
+      };
+      document.getElementById('topbar-sub').textContent = sub[key];
+      document.querySelectorAll('.proto-bar [data-proto]').forEach((el) => {
+        if (el.dataset.proto === 'prev' || el.dataset.proto === 'next') {
+          el.disabled = false;
+        }
+      });
+    }
+    function setVariant(key) {
+      if (!VARIANTS[key]) return;
+      state.variant = key;
+      writeVariantToUrl(key);
+      render();
+    }
+    function cycleVariant(step) {
+      const idx = ORDER.indexOf(state.variant);
+      setVariant(ORDER[(idx + step + ORDER.length) % ORDER.length]);
+    }
+
+    /* ---------- 事件：切换条 / 键盘 / 页面内交互 ---------- */
+    document.addEventListener('click', (event) => {
+      const protoBtn = event.target.closest('[data-proto]');
+      if (protoBtn) {
+        const kind = protoBtn.dataset.proto;
+        if (kind === 'prev') cycleVariant(-1);
+        else if (kind === 'next') cycleVariant(1);
+        else if (kind === 'pick') setVariant(protoBtn.dataset.key);
+        return;
+      }
+      const actionEl = event.target.closest('[data-action]');
+      if (!actionEl) return;
+      const action = actionEl.dataset.action;
+      if (action === 'a-range') {
+        state.aRange = Number(actionEl.dataset.value) === 30 ? 30 : 7;
+        render();
+      } else if (action === 'a-refresh') {
+        render();
+      } else if (action === 'b-prev') {
+        state.bIndex = Math.max(0, state.bIndex - 1);
+        render();
+      } else if (action === 'b-next') {
+        state.bIndex = Math.min(DAYS.length - 1, state.bIndex + 1);
+        render();
+      } else if (action === 'c-run') {
+        state.cRan = true;
+        render();
+      } else if (action === 'c-sql') {
+        state.cShowSql = !state.cShowSql;
+        render();
+      } else if (action === 'c-tab') {
+        state.cTab = actionEl.dataset.value;
+        render();
+      } else if (action === 'c-export') {
+        actionEl.textContent = '原型不产生文件';
+        setTimeout(() => { if (document.body.contains(actionEl)) actionEl.textContent = '导出 CSV'; }, 1200);
+      }
+    });
+
+    document.addEventListener('change', (event) => {
+      const el = event.target;
+      const action = el.dataset ? el.dataset.action : null;
+      if (el.id === 'b-date') {
+        const found = DAYS.findIndex((d) => d.date === el.value);
+        if (found >= 0) { state.bIndex = found; render(); }
+      } else if (el.id === 'a-from') {
+        if (el.value) {
+          state.aFrom = el.value;
+          if (state.aFrom > state.aTo) state.aTo = state.aFrom;
+          state.aRange = 'custom';
+          render();
+        }
+      } else if (el.id === 'a-to') {
+        if (el.value) {
+          state.aTo = el.value;
+          if (state.aTo < state.aFrom) state.aFrom = state.aTo;
+          state.aRange = 'custom';
+          render();
+        }
+      } else if (action === 'a-merchant') {
+        state.aMerchant = el.value; render();
+      } else if (action === 'a-category') {
+        state.aCategory = el.value; render();
+      } else if (action === 'c-metric') {
+        const v = el.value;
+        state.cMetrics = state.cMetrics.includes(v)
+          ? state.cMetrics.filter((m) => m !== v)
+          : [...state.cMetrics, v];
+        state.cRan = false;
+        render();
+      } else if (action === 'c-dim') {
+        const v = el.value;
+        const required = ['dt'];
+        const next = state.cDims.includes(v)
+          ? state.cDims.filter((d) => d !== v)
+          : [...state.cDims, v];
+        state.cDims = next.length ? next : required;
+        state.cRan = false;
+        render();
+      } else if (el.id === 'c-from') {
+        if (el.value && el.value <= state.cTo) { state.cFrom = el.value; state.cRan = false; render(); }
+      } else if (el.id === 'c-to') {
+        if (el.value && el.value >= state.cFrom) { state.cTo = el.value; state.cRan = false; render(); }
+      } else if (action === 'c-merchant') {
+        state.cMerchant = el.value; state.cRan = false; render();
+      } else if (action === 'c-category') {
+        state.cCategory = el.value; state.cRan = false; render();
+      }
+    });
+
+    document.addEventListener('keydown', (event) => {
+      if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+      const tag = (event.target.tagName || '').toLowerCase();
+      if (tag === 'input' || tag === 'textarea' || tag === 'select' || event.target.isContentEditable) return;
+      event.preventDefault();
+      cycleVariant(event.key === 'ArrowRight' ? 1 : -1);
+    });
+
+    /* 仅开发/原型使用：URL 同步，方便分享某个变体 */
+    state.variant = readVariantFromUrl();
+    writeVariantToUrl(state.variant);
+    render();
+  </script>
+</body>
+</html>
