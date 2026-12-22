@@ -18,7 +18,7 @@ import java.util.Map;
  * <ul>
  *   <li>ODS  bronze_orders        原始落地，只追加，按 event_time 天分区</li>
  *   <li>DWD  silver_orders        清洗 + 去重 + 派生字段，MERGE 增量更新</li>
- *   <li>ADS  gold_daily_revenue   按天/商户/品类的营收汇总，分区覆盖写</li>
+ *   <li>ADS  gold_daily_revenue   按天/商户/品类/渠道的营收汇总，分区覆盖写</li>
  * </ul>
  *
  * <p>关键表属性说明：merge/update/delete 全部走 copy-on-write。

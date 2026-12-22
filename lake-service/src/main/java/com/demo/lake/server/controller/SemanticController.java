@@ -169,7 +169,7 @@ public class SemanticController {
         return queryService.queryWithQuota(actor, sql, request.limit())
                 .doOnSuccess(result -> {
                     metrics.queryExecuted(true, result.elapsedMs(), result.rows().size());
-                    String eventId = auditService.record("semantic.query", actor, Map.of(
+                    String eventId = auditService.recordIfEnqueued("semantic.query", actor, Map.of(
                             "metric", String.valueOf(request.metric()),
                             "sql_fp", AuditService.fingerprint(sql),
                             "rows", String.valueOf(result.rows().size())), auditContext);
@@ -210,7 +210,7 @@ public class SemanticController {
         return queryService.queryWithQuota(actor, sql, request.limit())
                 .doOnSuccess(result -> {
                     metrics.queryExecuted(true, result.elapsedMs(), result.rows().size());
-                    String eventId = auditService.record("semantic.query", actor, Map.of(
+                    String eventId = auditService.recordIfEnqueued("semantic.query", actor, Map.of(
                             "metrics", metricsText(request),
                             "sql_fp", AuditService.fingerprint(sql),
                             "rows", String.valueOf(result.rows().size())), auditContext);
@@ -251,24 +251,42 @@ public class SemanticController {
         String filename = exportFilename(request.metric());
         return queryService.queryWithQuota(actor, sql, request.limit())
                 .map(result -> {
+                    // 先生成 xlsx 再记账：POI 写出失败时不记成功审计、不落原文，只由 doOnError 记一条失败事件
                     byte[] body = SemanticExportWriter.toXlsx(result);
                     metrics.queryExecuted(true, result.elapsedMs(), result.rows().size());
-                    String eventId = auditService.record("semantic.export", actor, Map.of(
+                    // 导出是数据离开服务端：semantic.export 已列入高价值事件（同步等写入），
+                    // 且用 recordIfEnqueued 只在事件确实被接受时保存原文，避免留下孤儿原文。
+                    String eventId = auditService.recordIfEnqueued("semantic.export", actor, Map.of(
                             "metric", request.metric(),
                             "sql_fp", AuditService.fingerprint(sql),
                             "rows", String.valueOf(result.rows().size())), auditContext);
                     auditTextStore.save(eventId, actor, ip, sql);
-                    return ResponseEntity.ok()
-                            .header(HttpHeaders.CONTENT_TYPE, SemanticExportWriter.CONTENT_TYPE)
-                            .header(HttpHeaders.CONTENT_DISPOSITION,
-                                    ContentDisposition.attachment().filename(filename).build().toString())
-                            .body(body);
+                    return exportResponse(body, result, filename);
                 })
                 .doOnError(e -> {
                     metrics.queryExecuted(false, 0, 0);
                     auditService.record("semantic.export", actor, Map.of(
                             "metric", request.metric(), "outcome", "error"), auditContext);
                 });
+    }
+
+    /** 导出响应：已生成的 xlsx 字节 + 附件文件名 + 截断标记 X-Truncated + Cache-Control: no-store。 */
+    static ResponseEntity<byte[]> exportResponse(
+            byte[] body,
+            QueryResult result,
+            String filename) {
+        return ResponseEntity.ok()
+                .header(HttpHeaders.CONTENT_TYPE, SemanticExportWriter.CONTENT_TYPE)
+                .header(HttpHeaders.CONTENT_DISPOSITION,
+                        ContentDisposition.attachment().filename(filename).build().toString())
+                .header("X-Truncated", String.valueOf(result.truncated()))
+                .header(HttpHeaders.CACHE_CONTROL, "no-store")
+                .body(body);
+    }
+
+    /** 导出响应（测试与便捷调用）：现生成 xlsx 再拼响应头。 */
+    static ResponseEntity<byte[]> exportResponse(QueryResult result, String filename) {
+        return exportResponse(SemanticExportWriter.toXlsx(result), result, filename);
     }
 
     /** 导出文件名：semantic-<metric>-<UTC 时间戳>.xlsx（只保留安全字符，不拼可注入字符）。 */

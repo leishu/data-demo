@@ -3,8 +3,8 @@
 SELECT CAST(coalesce(max(abs(net_revenue - (gmv - refund_amount))), 0.0) AS DOUBLE) AS observed,
 ${threshold} AS threshold,
 coalesce((
-  SELECT concat_ws(', ', collect_set(concat(CAST(dt AS STRING), '/', merchant_id, '/', category))) FROM (
-    SELECT dt, merchant_id, category FROM ${gold_table}
+  SELECT concat_ws(', ', collect_set(concat(CAST(dt AS STRING), '/', merchant_id, '/', category, '/', channel))) FROM (
+    SELECT dt, merchant_id, category, channel FROM ${gold_table}
     WHERE ${range_prefix}(abs(net_revenue - (gmv - refund_amount)) > ${threshold}) LIMIT 5
   ) d
 ), '') AS detail

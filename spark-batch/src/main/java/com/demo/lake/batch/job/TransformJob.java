@@ -27,7 +27,7 @@ import java.util.Arrays;
 public class TransformJob implements LakeJob {
 
     private static final String GOLD_TOP_SQL =
-            "SELECT dt, merchant_id, category, order_cnt, buyer_cnt, gmv, refund_amount, net_revenue "
+            "SELECT dt, merchant_id, category, channel, order_cnt, buyer_cnt, gmv, refund_amount, net_revenue "
             + "FROM %s ORDER BY gmv DESC LIMIT 10";
     private static final String GOLD_DAILY_SQL =
             "SELECT dt, SUM(order_cnt) AS orders, SUM(buyer_cnt) AS buyer_cnt_sum, "
@@ -62,6 +62,7 @@ public class TransformJob implements LakeJob {
 
         TableRef silver = TableRef.of(platformConfig, LakeTables.SILVER_ORDERS);
         TableRef gold = TableRef.of(platformConfig, LakeTables.GOLD_DAILY_REVENUE);
+        requireGoldChannel(spark, gold);
 
         // 写入账本的窗口：日常是「最近 days 个 UTC 自然日（含今天）」，回填就是那一个逻辑日。
         // 窗口必须与 TransformSql 的过滤条件逐日对齐，否则窗口边缘的日子真写了却不记账。
@@ -107,7 +108,7 @@ public class TransformJob implements LakeJob {
                     range.start(), silverBefore, silverAfter);
         }
 
-        System.out.println("[transform] INSERT OVERWRITE silver -> gold（按天/商户/品类聚合，"
+        System.out.println("[transform] INSERT OVERWRITE silver -> gold（按天/商户/品类/渠道聚合，"
                 + (range == null ? "最近 " + days + " 天" : "逻辑日 " + range.start()) + "）");
         Instant goldSince = Instant.now();
         java.util.Set<LocalDate> existingGoldDays = existingDays(spark, gold, windowStart, windowTo);
@@ -134,6 +135,23 @@ public class TransformJob implements LakeJob {
 
         System.out.println("[transform] gold 每日大盘：");
         spark.sql(String.format(GOLD_DAILY_SQL, gold.fqn())).show(false);
+    }
+
+    /**
+     * gold 表必须先有 channel 列（新环境由 DDL 带上，老环境由 --job init 的 V14 ADD COLUMNS 补上）。
+     * transform 不自己补列，只在入口拦住并给出升级顺序提示，避免直接抛 MISSING_COLUMN 让人摸不着头脑。
+     */
+    private static void requireGoldChannel(
+            SparkSession spark,
+            TableRef gold) {
+        if (!spark.catalog().tableExists(gold.fqn())) {
+            throw new IllegalStateException("gold 表不存在: " + gold.fqn()
+                    + "，请先执行 --job init");
+        }
+        if (!Arrays.asList(spark.table(gold.fqn()).columns()).contains("channel")) {
+            throw new IllegalStateException("gold 表 " + gold.fqn()
+                    + " 缺少 channel 列：存量仓库请先执行 --job init（V14 ADD COLUMNS）再运行 transform");
+        }
     }
 
     /**

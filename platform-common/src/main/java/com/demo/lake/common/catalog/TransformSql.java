@@ -78,7 +78,7 @@ public final class TransformSql {
             "  merchant_id, category, channel, order_cnt, buyer_cnt, gmv, refund_amount, net_revenue, updated_at";
 
     /**
-     * DWD -&gt; ADS 日常：按天/商户/品类重算汇总。
+     * DWD -&gt; ADS 日常：按天/商户/品类/渠道重算汇总。
      * 动态分区覆盖（SparkSession 固定 dynamic 模式）只替换 {@code SELECT} 读到的分区，
      * 所以这里的窗口不是性能优化而是**语义要求**：口径必须与 {@link #mergeBronzeIntoSilver} 一致。
      *

@@ -5,9 +5,14 @@ import com.demo.lake.server.config.LakeProperties;
 import com.demo.lake.server.observability.model.AuditEvent;
 import com.demo.lake.server.observability.service.AuditService;
 import com.demo.lake.server.observability.store.AuditBuffer;
+import com.demo.lake.server.query.model.Column;
+import com.demo.lake.server.query.model.QueryResult;
 import com.demo.lake.server.query.service.InvalidSemanticQueryException;
+import com.demo.lake.server.query.service.SemanticExportWriter;
 import com.demo.lake.server.security.ApiPrincipal;
 import org.junit.jupiter.api.Test;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.ResponseEntity;
 
 import java.util.Arrays;
 import java.util.List;
@@ -232,6 +237,23 @@ class SemanticControllerTest {
         assertEquals("SEMANTIC_QUERY_INVALID", event.fields().get("error_code"));
         assertEquals(AuditService.fingerprint("gmv\nsecret_col\n\n10\ntrino"),
                 event.fields().get("request_fp"));
+    }
+
+    @Test
+    void 导出响应带截断标记与禁止缓存头() {
+        QueryResult result = new QueryResult(
+                List.of(new Column("gmv", "decimal(38,2)")),
+                List.of(List.of("1.23")), 1, true, 5, null);
+        ResponseEntity<byte[]> response = SemanticController.exportResponse(
+                result, "semantic-gmv-20261222T000000Z.xlsx");
+
+        assertEquals(200, response.getStatusCode().value());
+        assertEquals("true", response.getHeaders().getFirst("X-Truncated"));
+        assertEquals("no-store", response.getHeaders().getFirst(HttpHeaders.CACHE_CONTROL));
+        assertEquals(SemanticExportWriter.CONTENT_TYPE, response.getHeaders().getContentType().toString());
+        assertTrue(response.getHeaders().getFirst(HttpHeaders.CONTENT_DISPOSITION)
+                .contains("semantic-gmv-20261222T000000Z.xlsx"));
+        assertTrue(response.getBody() != null && response.getBody().length > 0);
     }
 
     @Test

@@ -6,6 +6,8 @@
 -- buyer_cnt 是 (dt, 商户, 品类, 渠道) 粒度下的去重用户数，跨行相加得到的是“人次”，不是全站去重买家数。
 -- channel 由 silver 的 user_id 哈希派生（demo 口径：PMOD(HASH(user_id),3) → APP / MINI_APP / WEB），
 -- 与 V2b 回填规则一致；不依赖 silver.channel 列（未跑过 evolve 的仓库该列为 NULL）。
+-- 子查询必须显式列列，不能用 SELECT *：silver 跑过 evolve/V2a 后已经有 channel 列，
+-- SELECT * 再加派生列会出现两个同名 channel，外层 GROUP BY channel 直接 AMBIGUOUS_REFERENCE。
 -- 列必须显式列出：不写列列表时 INSERT OVERWRITE 靠位置匹配，gold 一旦加列（或列顺序调整）就会失败。
 -- 未列出的新增列保持 NULL，由后续迁移/回填决定语义。
 --
@@ -36,7 +38,8 @@ SELECT ${gold_select}
   AS DECIMAL(18,2)) AS net_revenue,
        CURRENT_TIMESTAMP() AS updated_at
 FROM (
-  SELECT *, CASE PMOD(HASH(user_id), 3)
+  SELECT dt, merchant_id, category, user_id, amount, is_refund, event_time, status,
+         CASE PMOD(HASH(user_id), 3)
               WHEN 0 THEN 'APP' WHEN 1 THEN 'MINI_APP' ELSE 'WEB' END AS channel
   FROM ${silver_table}
   WHERE ${gold_filter}

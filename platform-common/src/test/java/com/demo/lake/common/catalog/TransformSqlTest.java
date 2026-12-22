@@ -111,7 +111,7 @@ class TransformSqlTest {
         assertTrue(backfill.contains("WHERE event_time >= TIMESTAMP '2026-12-01 00:00:00' AND "
                 + "event_time < TIMESTAMP '2026-12-02 00:00:00' AND status <> 'CANCELLED'"), backfill);
         assertFalse(backfill.contains("WHERE dt ="), "静态覆盖已经约束目标分区，过滤条件不用再写 dt");
-        assertFalse(backfill.contains("SELECT dt,"), "静态覆盖时 SELECT 不能带分区列");
+        assertFalse(backfill.contains("\nSELECT dt,"), "静态覆盖时外层 SELECT 不能带分区列（子查询内可取 dt 用于分组）");
         assertFalse(backfill.contains("  dt, merchant_id"), "列清单不能包含分区列");
         assertFalse(SqlTemplate.hasUnresolved(backfill), backfill);
 

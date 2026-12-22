@@ -809,7 +809,7 @@ onBeforeUnmount(() => {
           </el-table>
 
           <div class="note">
-            口径来自语义层：gmv / net_revenue / orders / refund_rate；维度白名单 dt · merchant_id · category。
+            口径来自语义层：gmv / net_revenue / orders / refund_rate；维度白名单 dt · merchant_id · category · channel。
             金额单位 CNY（¥）；缺失日展示 —，不按 0 处理。
           </div>
         </el-card>

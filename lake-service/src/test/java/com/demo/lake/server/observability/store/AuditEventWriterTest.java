@@ -66,6 +66,7 @@ class AuditEventWriterTest {
             assertTrue(AuditEventWriter.isHighValue("auth.denied"));
             assertTrue(AuditEventWriter.isHighValue("table.sample"));
             assertTrue(AuditEventWriter.isHighValue("dsar.erased"));
+            assertTrue(AuditEventWriter.isHighValue("semantic.export"));
             assertFalse(AuditEventWriter.isHighValue("query.execute"));
             assertFalse(AuditEventWriter.isHighValue("report.query"));
 

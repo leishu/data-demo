@@ -151,6 +151,12 @@ class IcebergLocalRoundTripTest {
         assertEquals(3L, spark.table(silver.fqn()).count(), "加列后重跑 MERGE 仍是去重后的 3 行");
         assertEquals(3L, spark.table(silver.fqn()).filter("channel IS NOT NULL").count(),
                 "MERGE 不应把已有行的 channel 清空");
+
+        // 回归：silver 带 channel 后再跑 rebuildGold。
+        // 子查询若用 SELECT * 再追加派生 channel，会出现两个同名 channel → AMBIGUOUS_REFERENCE。
+        spark.sql(TransformSql.rebuildGold(platformConfig));
+        assertEquals(0L, spark.table(gold.fqn()).filter("channel IS NULL").count(),
+                "silver 已有 channel 列时 rebuildGold 仍应成功且 gold channel 非 NULL");
     }
 
     @Test
@@ -381,5 +387,24 @@ class IcebergLocalRoundTripTest {
                 "历史行应能从 source_file 的 /dt= 段回填出 source_dt");
         assertEquals(0L, spark.table(bronze.fqn()).filter("source_dt IS NULL").count(),
                 "回填后不应再有无法归属落地区日的行");
+    }
+
+    @Test
+    @Order(14)
+    void 渠道列迁移用afterCategory与新建ddl列顺序一致() {
+        TableRef probe = TableRef.of(platformConfig.catalogName(), platformConfig.database(), "gold_channel_probe");
+        spark.sql("DROP TABLE IF EXISTS " + probe.fqn());
+        spark.sql("CREATE TABLE " + probe.fqn() + " (dt DATE, merchant_id STRING, category STRING, order_cnt BIGINT)"
+                + " USING iceberg PARTITIONED BY (dt)");
+        try {
+            // 与 V14__gold_add_channel.sql 相同的 ADD COLUMNS ... AFTER category 语法
+            spark.sql("ALTER TABLE " + probe.fqn()
+                    + " ADD COLUMNS (channel STRING COMMENT '下单渠道' AFTER category)");
+            List<String> columns = List.of(spark.table(probe.fqn()).columns());
+            assertEquals(3, columns.indexOf("channel"),
+                    "老表迁移后的列顺序应与新建 DDL 一致（channel 在 category 后）: " + columns);
+        } finally {
+            spark.sql("DROP TABLE IF EXISTS " + probe.fqn());
+        }
     }
 }

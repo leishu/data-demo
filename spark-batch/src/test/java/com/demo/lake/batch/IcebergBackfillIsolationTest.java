@@ -103,22 +103,24 @@ class IcebergBackfillIsolationTest {
 
     private static String goldRows(
             String dt) {
-        return rows("SELECT dt, merchant_id, category, order_cnt, buyer_cnt, gmv, refund_amount, net_revenue "
+        return rows("SELECT dt, merchant_id, category, channel, order_cnt, buyer_cnt, gmv, refund_amount, net_revenue "
                 + "FROM " + gold.fqn() + " WHERE dt = DATE '" + dt
-                + "' ORDER BY merchant_id, category").toString();
+                + "' ORDER BY merchant_id, category, channel").toString();
     }
 
-    /** 与 silver_to_gold.sql 相同的聚合口径，用来独立校验回填后的 D 分区 */
+    /** 与 silver_to_gold.sql 相同的聚合口径（四维粒度含 channel 派生），用来独立校验回填后的 D 分区 */
     private static String expectedGoldRows(
             String dt) {
-        return rows("SELECT dt, merchant_id, category, COUNT(*) AS order_cnt, "
+        return rows("SELECT dt, merchant_id, category, channel, COUNT(*) AS order_cnt, "
                 + "COUNT(DISTINCT user_id) AS buyer_cnt, CAST(SUM(amount) AS DECIMAL(18,2)) AS gmv, "
                 + "CAST(SUM(CAST(CASE WHEN is_refund THEN amount ELSE CAST(0 AS DECIMAL(12,2)) END "
                 + "AS DECIMAL(18,2))) AS DECIMAL(18,2)) AS refund_amount, "
                 + "CAST(SUM(CASE WHEN is_refund THEN CAST(0 AS DECIMAL(12,2)) ELSE amount END) "
                 + "AS DECIMAL(18,2)) AS net_revenue "
-                + "FROM " + silver.fqn() + " WHERE status <> 'CANCELLED' AND dt = DATE '" + dt
-                + "' GROUP BY dt, merchant_id, category ORDER BY merchant_id, category").toString();
+                + "FROM (SELECT dt, merchant_id, category, user_id, amount, is_refund, event_time, status, "
+                + "CASE PMOD(HASH(user_id), 3) WHEN 0 THEN 'APP' WHEN 1 THEN 'MINI_APP' ELSE 'WEB' END AS channel "
+                + "FROM " + silver.fqn() + " WHERE status <> 'CANCELLED' AND dt = DATE '" + dt + "') s "
+                + "GROUP BY dt, merchant_id, category, channel ORDER BY merchant_id, category, channel").toString();
     }
 
     private static void runScopedTransform() {
