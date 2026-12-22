@@ -131,8 +131,9 @@ public final class ReportSqlCatalog {
         String keyword = hasKeyword
                 ? "AND merchant_id LIKE ? ESCAPE '\\'"
                 : "";
+        // Trino 476 的 OFFSET 必须带 ROWS 且写在 LIMIT 之前；LIMIT n OFFSET m 会报语法错
         return MERCHANTS.replace(KEYWORD_MARKER, keyword)
-                + "LIMIT " + fetchLimit + " OFFSET " + offset;
+                + "OFFSET " + offset + " ROWS\nLIMIT " + fetchLimit;
     }
 
     public static String categoriesSql(
@@ -143,7 +144,7 @@ public final class ReportSqlCatalog {
                 ? "AND category LIKE ? ESCAPE '\\'"
                 : "";
         return CATEGORIES.replace(KEYWORD_MARKER, keyword)
-                + "LIMIT " + fetchLimit + " OFFSET " + offset;
+                + "OFFSET " + offset + " ROWS\nLIMIT " + fetchLimit;
     }
 
     public static String sqlText(

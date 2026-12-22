@@ -79,7 +79,8 @@ public class WebAccessLogFilter implements WebFilter {
         // handler 在请求分发时才解析出来，这里在解析完成时补打请求开始行
         ServerWebExchange tracked = new HandlerTrackingExchange(exchange, handler -> {
             if (started.compareAndSet(false, true)) {
-                log.info("--> {} {} handler={}", method, target, handlerName(handler));
+                String traceId = requestId(exchange);
+                log.info("--> {} {}: traceId={}, handler={}", method, target, traceId, handlerName(handler));
             }
         });
 
@@ -88,7 +89,8 @@ public class WebAccessLogFilter implements WebFilter {
                 .doFinally(signal -> {
                     // 未匹配到 handler（如 404）时不会有解析回调，兜底补一行
                     if (started.compareAndSet(false, true)) {
-                        log.info("--> {} {} handler=-", method, target);
+                        String traceId = requestId(exchange);
+                        log.info("--> {} {}: traceId={}, handler=-", method, target, traceId);
                     }
                     logAccess(exchange, method, target, startNanos, signal, errorRef.get());
                 });
