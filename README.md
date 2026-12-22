@@ -58,7 +58,7 @@ lakehouse-demo/
 │       └── resources/sql/
 │           ├── ddl/                        建库/建表 + 表属性片段
 │           ├── transform/                  bronze→silver / silver→gold
-│           └── migrate/                    V1–V12 结构迁移（含 V11/V12 分区演进）+ 列定义片段
+│           └── migrate/                    V1–V14 结构迁移（含 V11/V12 分区演进、V14 gold 加 channel）+ 列定义片段
 ├── spark-batch/              批处理：init / ingest / transform / evolve / maintain / show / verify-sql / quality / retention / readiness / readiness-scan
 ├── lake-adhoc/               即席查询：官方 trino-jdbc 薄封装 + SqlParams 预处理 + 表格输出
 ├── lake-service/             Spring Boot 4 服务层：查询/作业 REST + SSE 流 + 控制台页面
@@ -133,7 +133,7 @@ bin/infra.sh up monitoring     # Prometheus http://localhost:9090 / Grafana http
 ```
 bronze_orders         14,385 行   ← 含 3% 重复 + 10% 迟到数据
 silver_orders         14,000 行   ← MERGE 去重后，一行一个订单
-gold_daily_revenue       783 行   ← 按 天 × 商户 × 品类 聚合
+gold_daily_revenue     约 2,300+ 行 ← 按 天 × 商户 × 品类 × 渠道 聚合（原 783 行按 channel 拆分，实际行数以运行为准）
 ```
 
 契约登记表、schema 契约与 G01 拆分状态见 [docs/INGEST_CONTRACT.md](docs/INGEST_CONTRACT.md)。

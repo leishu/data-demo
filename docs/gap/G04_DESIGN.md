@@ -1146,7 +1146,7 @@ CREATE INDEX IF NOT EXISTS idx_audit_events_hold ON lake_audit.events(legal_hold
 
 - `AuditEventWriter`（`Writer` 后缀）用**单线程消费**保证同实例内顺序；批量 `insert` 可配置
   （`batch-size=50`、`flush-ms=200`），但 `seq` / `hash` 仍按单条计算。
-- **高价值事件同步写**：`auth.denied`、`table.sample`、`dsar.*`、`audit.read`、`actuator.write`
+- **高价值事件同步写**：`auth.denied`、`auth.failed`、`table.sample`、`audit.read`、`audit.text_access`、`audit.text_hold`、`actuator.write`、`semantic.export`、`dsar.*`（以代码 `AuditEventWriter.HIGH_VALUE_EVENTS` 为准）
   在请求线程里等待写入（超时 200ms）；失败则写本机日志 + 指标并令健康检查降级，但请求仍成功，**不假装已入库**；
   如果合规要求这些事件不可丢，需把对应动作改为 fail-closed（写失败则请求失败），不能同时要求“不静默降级”和“请求必须成功”。
   普通事件走队列，队列满时丢弃并计数（丢弃本身也要记一条 `audit.dropped` 到本机日志）。
