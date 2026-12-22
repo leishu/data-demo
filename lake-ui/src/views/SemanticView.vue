@@ -13,6 +13,8 @@ const result = ref(null)
 const error = ref(null)
 const running = ref(false)
 const sqlText = ref('')
+/** 预览成功时的方言快照：切换方言下拉但未重新预览时，卡片标题仍与卡片内 SQL 一致 */
+const sqlEngine = ref('trino')
 const engine = ref('trino')
 
 const metric = computed(() => metrics.value.find((m) => m.name === metricName.value) || null)
@@ -34,14 +36,26 @@ const OPS = [
   { label: '<', value: 'lt' }
 ]
 
-onMounted(async () => {
+async function loadMetrics() {
+  error.value = null
   try {
     metrics.value = await api.semantics()
-    if (metrics.value.length) metricName.value = metrics.value[0].name
+    if (metrics.value.length && !metricName.value) metricName.value = metrics.value[0].name
   } catch (e) {
     error.value = e
   }
-})
+}
+
+onMounted(loadMetrics)
+
+/** 目录加载失败时重试要重新拉目录，有指标时重试重跑当前查询 */
+function retry() {
+  if (!metrics.value.length) {
+    loadMetrics()
+    return
+  }
+  run()
+}
 
 watch(metricName, () => {
   dimensions.value = []
@@ -76,6 +90,7 @@ async function preview() {
   try {
     const res = await api.semanticRender({ ...payload.value, engine: engine.value })
     sqlText.value = res.sql
+    sqlEngine.value = res.engine || engine.value
   } catch (e) {
     error.value = e
   }
@@ -132,10 +147,15 @@ async function preview() {
     </el-form>
   </el-card>
 
-  <ErrorNotice v-if="error" :error="error" title="指标查询失败" @retry="run" />
+  <ErrorNotice
+    v-if="error"
+    :error="error"
+    :title="metrics.length ? '指标查询失败' : '指标目录加载失败'"
+    @retry="retry"
+  />
 
   <el-card v-if="sqlText">
-    <template #header><span class="title">生成的 SQL（{{ engine }} 方言）</span></template>
+    <template #header><span class="title">生成的 SQL（{{ sqlEngine }} 方言）</span></template>
     <pre class="sql">{{ sqlText }}</pre>
   </el-card>
 

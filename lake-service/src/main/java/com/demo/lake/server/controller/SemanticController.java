@@ -132,7 +132,7 @@ public class SemanticController {
             sql = sql(request, SemanticSqlRenderer.Dialect.TRINO);
         } catch (InvalidSemanticQueryException e) {
             auditService.record("semantic.query", actor, Map.of(
-                    "metric", String.valueOf(request == null ? null : request.metric()),
+                    "metric", request == null || request.metric() == null ? "" : request.metric(),
                     "outcome", "error",
                     "error_code", e.code().name(),
                     "request_fp", requestFingerprint(request)), auditContext);
@@ -211,7 +211,12 @@ public class SemanticController {
         }
         List<SemanticFilter> filters = request.filters() == null ? List.of()
                 : request.filters().stream()
-                        .map(f -> new SemanticFilter(f.field(), f.op(), f.value()))
+                        .map(f -> {
+                            if (f == null) {
+                                throw new InvalidSemanticQueryException("过滤条件不能为空");
+                            }
+                            return new SemanticFilter(f.field(), f.op(), f.value());
+                        })
                         .toList();
         int limit = request.limit() == null || request.limit() <= 0
                 ? properties.getQuery().getMaxRows() : request.limit();
