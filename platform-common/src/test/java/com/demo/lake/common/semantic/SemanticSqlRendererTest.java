@@ -56,6 +56,47 @@ class SemanticSqlRendererTest {
     }
 
     @Test
+    void 渠道维度可分组可过滤() {
+        String sql = SemanticSqlRenderer.render(GMV, TABLE, List.of("channel"),
+                List.of(new SemanticFilter("channel", "eq", "APP")), 10,
+                SemanticSqlRenderer.Dialect.TRINO);
+
+        assertTrue(sql.contains("SELECT \"channel\", SUM(gmv) AS \"gmv\""));
+        assertTrue(sql.contains("\"channel\" = 'APP'"));
+        assertTrue(sql.contains("GROUP BY \"channel\" ORDER BY \"channel\" DESC"));
+    }
+
+    @Test
+    void 批量渲染多个指标共享维度过滤且只占一条SQL() {
+        String sql = SemanticSqlRenderer.renderBatch(
+                List.of(SemanticCatalog.get("gmv"), SemanticCatalog.get("orders")),
+                TABLE, List.of("dt"), List.of(new SemanticFilter("dt", "gte", "2026-11-01")), 60,
+                SemanticSqlRenderer.Dialect.TRINO);
+
+        assertTrue(sql.contains("SELECT \"dt\", SUM(gmv) AS \"gmv\", SUM(order_cnt) AS \"orders\""), sql);
+        assertTrue(sql.contains("WHERE \"dt\" >= DATE '2026-11-01'"), sql);
+        assertTrue(sql.contains("GROUP BY \"dt\" ORDER BY \"dt\" DESC LIMIT 60"), sql);
+    }
+
+    @Test
+    void 批量渲染拒绝空指标重复指标与越界维度() {
+        MetricDefinition gmv = SemanticCatalog.get("gmv");
+        assertThrows(IllegalArgumentException.class, () -> SemanticSqlRenderer.renderBatch(
+                List.of(), TABLE, List.of(), List.of(), 10, SemanticSqlRenderer.Dialect.TRINO));
+        assertThrows(IllegalArgumentException.class, () -> SemanticSqlRenderer.renderBatch(
+                List.of(gmv, gmv), TABLE, List.of(), List.of(), 10, SemanticSqlRenderer.Dialect.TRINO));
+        MetricDefinition narrow = new MetricDefinition("narrow", "范围窄", "只允许 dt",
+                "gold_daily_revenue", "SUM(gmv)", List.of("dt"));
+        assertThrows(IllegalArgumentException.class, () -> SemanticSqlRenderer.renderBatch(
+                List.of(gmv, narrow), TABLE, List.of("category"), List.of(), 10,
+                SemanticSqlRenderer.Dialect.TRINO));
+        assertThrows(IllegalArgumentException.class, () -> SemanticSqlRenderer.renderBatch(
+                List.of(gmv, narrow), TABLE, List.of("dt"),
+                List.of(new SemanticFilter("category", "eq", "3C")), 10,
+                SemanticSqlRenderer.Dialect.TRINO));
+    }
+
+    @Test
     void 退款率口径用nullif避免除零() {
         String sql = SemanticSqlRenderer.render(SemanticCatalog.get("refund_rate"), TABLE, List.of("dt"),
                 List.of(), 10, SemanticSqlRenderer.Dialect.TRINO);

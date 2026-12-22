@@ -10,6 +10,7 @@ import com.demo.lake.server.observability.model.AuditContext;
 import com.demo.lake.server.observability.service.AuditService;
 import com.demo.lake.server.observability.store.AuditTextStore;
 import com.demo.lake.server.observability.service.LakeMetrics;
+import com.demo.lake.server.query.service.SemanticExportWriter;
 import com.demo.lake.server.support.ClientIdentity;
 import com.demo.lake.server.query.service.InvalidSemanticQueryException;
 import com.demo.lake.server.query.model.QueryResult;
@@ -27,14 +28,23 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.http.ContentDisposition;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.ResponseEntity;
 import org.springframework.http.server.reactive.ServerHttpRequest;
 import org.springframework.web.server.ServerWebExchange;
 import reactor.core.publisher.Mono;
 
 import java.security.Principal;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 /**
@@ -56,6 +66,13 @@ public class SemanticController {
     private final AuditTextStore auditTextStore;
     private final LakeMetrics metrics;
 
+    /** 批量查询一次最多几个指标（共享维度与过滤、合成一条 SQL）。 */
+    static final int MAX_BATCH_METRICS = 5;
+
+    private static final DateTimeFormatter EXPORT_TIMESTAMP = DateTimeFormatter
+            .ofPattern("yyyyMMdd'T'HHmmss'Z'")
+            .withZone(ZoneOffset.UTC);
+
     public record FilterItem(
             @Schema(description = "过滤字段，必须在指标允许的字段白名单内", example = "status")
             String field,
@@ -76,6 +93,17 @@ public class SemanticController {
             Integer limit,
             @Schema(description = "仅 render 生效：trino（默认）或 spark；query 固定用 trino", example = "trino")
             String engine) {
+    }
+
+    public record BatchQueryRequest(
+            @Schema(description = "指标名列表，共享维度与过滤，最多 5 个；不允许重复", example = "[\"gmv\", \"orders\"]")
+            List<String> metrics,
+            @Schema(description = "维度列表，须在每个指标的维度白名单内", example = "[\"dt\"]")
+            List<String> dimensions,
+            @Schema(description = "过滤条件列表，多条之间 AND")
+            List<FilterItem> filters,
+            @Schema(description = "返回行数上限；不传用 lake.query.max-rows", example = "100")
+            Integer limit) {
     }
 
     @Operation(summary = "指标目录", description = "口径表达式、来源表与允许的维度")
@@ -154,6 +182,102 @@ public class SemanticController {
                 });
     }
 
+    @Operation(summary = "批量执行语义查询", description = "多个指标共享维度与过滤，合成一条 Trino SQL 执行；占 1 个查询配额，写 semantic.query 审计（metrics 字段）")
+    @PostMapping("/query/batch")
+    public Mono<QueryResult> queryBatch(
+            @RequestBody
+            BatchQueryRequest request,
+            @Parameter(hidden = true)
+            Principal principal,
+            @Parameter(hidden = true)
+            ServerHttpRequest http,
+            @Parameter(hidden = true)
+            ServerWebExchange exchange) {
+        String actor = ClientIdentity.actor(principal);
+        AuditContext auditContext = AuditContext.of(exchange);
+        String ip = auditContext.clientIp() != null ? auditContext.clientIp() : ClientIdentity.clientIp(http);
+        String sql;
+        try {
+            sql = batchSql(request, SemanticSqlRenderer.Dialect.TRINO);
+        } catch (InvalidSemanticQueryException e) {
+            auditService.record("semantic.query", actor, Map.of(
+                    "metrics", metricsText(request),
+                    "outcome", "error",
+                    "error_code", e.code().name(),
+                    "request_fp", batchRequestFingerprint(request)), auditContext);
+            throw e;
+        }
+        return queryService.queryWithQuota(actor, sql, request.limit())
+                .doOnSuccess(result -> {
+                    metrics.queryExecuted(true, result.elapsedMs(), result.rows().size());
+                    String eventId = auditService.record("semantic.query", actor, Map.of(
+                            "metrics", metricsText(request),
+                            "sql_fp", AuditService.fingerprint(sql),
+                            "rows", String.valueOf(result.rows().size())), auditContext);
+                    auditTextStore.save(eventId, actor, ip, sql);
+                })
+                .doOnError(e -> {
+                    metrics.queryExecuted(false, 0, 0);
+                    auditService.record("semantic.query", actor, Map.of(
+                            "metrics", metricsText(request), "outcome", "error"), auditContext);
+                });
+    }
+
+    @Operation(summary = "导出语义查询结果（Excel）", description = "与 /query 同样的校验、配额与限流；服务端生成 .xlsx，写 semantic.export 审计（导出不另走审批/水印，待 Q7 定）")
+    @PostMapping("/export")
+    public Mono<ResponseEntity<byte[]>> export(
+            @RequestBody
+            SemanticRequest request,
+            @Parameter(hidden = true)
+            Principal principal,
+            @Parameter(hidden = true)
+            ServerHttpRequest http,
+            @Parameter(hidden = true)
+            ServerWebExchange exchange) {
+        String actor = ClientIdentity.actor(principal);
+        AuditContext auditContext = AuditContext.of(exchange);
+        String ip = auditContext.clientIp() != null ? auditContext.clientIp() : ClientIdentity.clientIp(http);
+        String sql;
+        try {
+            sql = sql(request, SemanticSqlRenderer.Dialect.TRINO);
+        } catch (InvalidSemanticQueryException e) {
+            auditService.record("semantic.export", actor, Map.of(
+                    "metric", request == null || request.metric() == null ? "" : request.metric(),
+                    "outcome", "error",
+                    "error_code", e.code().name(),
+                    "request_fp", requestFingerprint(request)), auditContext);
+            throw e;
+        }
+        String filename = exportFilename(request.metric());
+        return queryService.queryWithQuota(actor, sql, request.limit())
+                .map(result -> {
+                    byte[] body = SemanticExportWriter.toXlsx(result);
+                    metrics.queryExecuted(true, result.elapsedMs(), result.rows().size());
+                    String eventId = auditService.record("semantic.export", actor, Map.of(
+                            "metric", request.metric(),
+                            "sql_fp", AuditService.fingerprint(sql),
+                            "rows", String.valueOf(result.rows().size())), auditContext);
+                    auditTextStore.save(eventId, actor, ip, sql);
+                    return ResponseEntity.ok()
+                            .header(HttpHeaders.CONTENT_TYPE, SemanticExportWriter.CONTENT_TYPE)
+                            .header(HttpHeaders.CONTENT_DISPOSITION,
+                                    ContentDisposition.attachment().filename(filename).build().toString())
+                            .body(body);
+                })
+                .doOnError(e -> {
+                    metrics.queryExecuted(false, 0, 0);
+                    auditService.record("semantic.export", actor, Map.of(
+                            "metric", request.metric(), "outcome", "error"), auditContext);
+                });
+    }
+
+    /** 导出文件名：semantic-<metric>-<UTC 时间戳>.xlsx（只保留安全字符，不拼可注入字符）。 */
+    static String exportFilename(String metric) {
+        String safeMetric = metric == null || metric.isBlank()
+                ? "metric" : metric.replaceAll("[^A-Za-z0-9_-]", "_");
+        return "semantic-" + safeMetric + "-" + EXPORT_TIMESTAMP.format(Instant.now()) + ".xlsx";
+    }
+
     /**
      * 请求指纹：失败留痕用，规范化 metric/dimensions/filters/limit/engine 后取 SHA-256 前 16 hex。
      * 维度与过滤排序去重；过滤按 field=op:value 序列化；null 统一成空串。
@@ -163,21 +287,58 @@ public class SemanticController {
             return AuditService.fingerprint("\n\n\n\n");
         }
         String metric = nullToEmpty(request.metric());
-        String dimensions = request.dimensions() == null ? ""
-                : request.dimensions().stream()
+        return AuditService.fingerprint(metric
+                + "\n" + dimensionsCanonical(request.dimensions())
+                + "\n" + filtersCanonical(request.filters())
+                + "\n" + limitCanonical(request.limit())
+                + "\n" + nullToEmpty(request.engine()));
+    }
+
+    /**
+     * 批量请求指纹：规范化 metrics/dimensions/filters/limit 后取 SHA-256 前 16 hex；
+     * metrics 保序去重（顺序影响 SELECT 列顺序），其余同单指标指纹规则。
+     */
+    static String batchRequestFingerprint(BatchQueryRequest request) {
+        if (request == null) {
+            return AuditService.fingerprint("\n\n\n");
+        }
+        return AuditService.fingerprint(metricsText(request)
+                + "\n" + dimensionsCanonical(request.dimensions())
+                + "\n" + filtersCanonical(request.filters())
+                + "\n" + limitCanonical(request.limit()));
+    }
+
+    /** 批量审计里的 metrics 字段：保序去重，null 项归一为空串。 */
+    static String metricsText(BatchQueryRequest request) {
+        if (request == null || request.metrics() == null) {
+            return "";
+        }
+        return request.metrics().stream()
+                .map(SemanticController::nullToEmpty)
+                .distinct()
+                .collect(Collectors.joining(","));
+    }
+
+    private static String dimensionsCanonical(List<String> dimensions) {
+        return dimensions == null ? ""
+                : dimensions.stream()
                         .map(SemanticController::nullToEmpty)
                         .distinct()
                         .sorted()
                         .collect(Collectors.joining(","));
-        String filters = request.filters() == null ? ""
-                : request.filters().stream()
+    }
+
+    private static String filtersCanonical(List<FilterItem> filters) {
+        return filters == null ? ""
+                : filters.stream()
                         .map(SemanticController::filterCanonical)
                         .distinct()
                         .sorted()
                         .collect(Collectors.joining(","));
-        String limit = request.limit() == null ? "" : String.valueOf(request.limit());
-        String engine = nullToEmpty(request.engine());
-        return AuditService.fingerprint(metric + "\n" + dimensions + "\n" + filters + "\n" + limit + "\n" + engine);
+    }
+
+    private static String limitCanonical(Integer limit) {
+        return limit == null ? "" : String.valueOf(limit);
     }
 
     private static String filterCanonical(FilterItem filter) {
@@ -209,23 +370,76 @@ public class SemanticController {
         if (metric == null) {
             throw new InvalidSemanticQueryException("没有这个指标: " + request.metric());
         }
-        List<SemanticFilter> filters = request.filters() == null ? List.of()
-                : request.filters().stream()
-                        .map(f -> {
-                            if (f == null) {
-                                throw new InvalidSemanticQueryException("过滤条件不能为空");
-                            }
-                            return new SemanticFilter(f.field(), f.op(), f.value());
-                        })
-                        .toList();
-        int limit = request.limit() == null || request.limit() <= 0
-                ? properties.getQuery().getMaxRows() : request.limit();
-        String table = platformConfig.catalogName() + "." + platformConfig.database() + "." + metric.getSource();
+        List<SemanticFilter> filters = toSemanticFilters(request.filters());
+        int limit = resolveLimit(request.limit());
+        String table = tableOf(metric);
         try {
             return SemanticSqlRenderer.render(metric, table, request.dimensions(), filters, limit, dialect);
         } catch (IllegalArgumentException e) {
             // 渲染器的白名单校验失败是「调用方请求不合法」，应当是 400 而不是 500
             throw new InvalidSemanticQueryException(e.getMessage());
         }
+    }
+
+    private String batchSql(BatchQueryRequest request, SemanticSqlRenderer.Dialect dialect) {
+        if (request == null || request.metrics() == null || request.metrics().isEmpty()) {
+            throw new InvalidSemanticQueryException("metrics 不能为空");
+        }
+        if (request.metrics().size() > MAX_BATCH_METRICS) {
+            throw new InvalidSemanticQueryException("批量查询最多 " + MAX_BATCH_METRICS + " 个指标");
+        }
+        List<MetricDefinition> definitions = new ArrayList<>();
+        Set<String> seenNames = new HashSet<>();
+        for (String name : request.metrics()) {
+            if (name == null || name.isBlank()) {
+                throw new InvalidSemanticQueryException("指标名不能为空");
+            }
+            if (!seenNames.add(name)) {
+                throw new InvalidSemanticQueryException("指标不能重复: " + name);
+            }
+            MetricDefinition metric = SemanticCatalog.get(name);
+            if (metric == null) {
+                throw new InvalidSemanticQueryException("没有这个指标: " + name);
+            }
+            definitions.add(metric);
+        }
+        String source = definitions.get(0).getSource();
+        for (MetricDefinition metric : definitions) {
+            if (!source.equals(metric.getSource())) {
+                throw new InvalidSemanticQueryException("批量查询的指标必须来自同一张来源表");
+            }
+        }
+        List<SemanticFilter> filters = toSemanticFilters(request.filters());
+        int limit = resolveLimit(request.limit());
+        String table = platformConfig.catalogName() + "." + platformConfig.database() + "." + source;
+        try {
+            return SemanticSqlRenderer.renderBatch(
+                    definitions, table, request.dimensions(), filters, limit, dialect);
+        } catch (IllegalArgumentException e) {
+            throw new InvalidSemanticQueryException(e.getMessage());
+        }
+    }
+
+    private String tableOf(MetricDefinition metric) {
+        return platformConfig.catalogName() + "." + platformConfig.database() + "." + metric.getSource();
+    }
+
+    private int resolveLimit(Integer requestedLimit) {
+        return requestedLimit == null || requestedLimit <= 0
+                ? properties.getQuery().getMaxRows() : requestedLimit;
+    }
+
+    private static List<SemanticFilter> toSemanticFilters(List<FilterItem> filters) {
+        if (filters == null) {
+            return List.of();
+        }
+        return filters.stream()
+                .map(f -> {
+                    if (f == null) {
+                        throw new InvalidSemanticQueryException("过滤条件不能为空");
+                    }
+                    return new SemanticFilter(f.field(), f.op(), f.value());
+                })
+                .toList();
     }
 }

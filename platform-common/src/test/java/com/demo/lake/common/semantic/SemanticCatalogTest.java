@@ -42,7 +42,7 @@ class SemanticCatalogTest {
         assertEquals(Map.of(
                 "gmv", "有效订单的 GMV 之和",
                 "orders", "计入口径的订单数之和",
-                "buyers", "按 (dt, merchant_id, category) 分组的下单用户数之和（跨分组为下单人次，非去重人数）",
+                "buyers", "按 (dt, merchant_id, category, channel) 分组的下单用户数之和（跨分组为下单人次，非去重人数）",
                 "net_revenue", "GMV 扣掉退款后的金额之和",
                 "refund_rate", "退款金额 / GMV"), descriptions);
     }
@@ -53,6 +53,6 @@ class SemanticCatalogTest {
         assertNotNull(buyers);
         assertEquals("下单人次", buyers.getLabel());
         assertEquals("SUM(buyer_cnt)", buyers.getMeasure());
-        assertEquals(List.of("dt", "merchant_id", "category"), buyers.getDimensions());
+        assertEquals(List.of("dt", "merchant_id", "category", "channel"), buyers.getDimensions());
     }
 }

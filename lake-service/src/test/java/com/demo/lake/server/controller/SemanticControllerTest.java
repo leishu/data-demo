@@ -155,4 +155,92 @@ class SemanticControllerTest {
         assertEquals("SEMANTIC_QUERY_INVALID", second.fields().get("error_code"));
         assertEquals(AuditService.fingerprint("\n\n\n\n"), second.fields().get("request_fp"));
     }
+
+    @Test
+    void 批量查询空指标列表写入校验失败审计() {
+        AuditBuffer buffer = new AuditBuffer();
+        SemanticController controller = new SemanticController(
+                PlatformConfig.load(), new LakeProperties(), null, new AuditService(buffer), null, null);
+        ApiPrincipal principal = new ApiPrincipal("viewer", List.of("QUERY"));
+        SemanticController.BatchQueryRequest request = new SemanticController.BatchQueryRequest(
+                List.of(), List.of(), List.of(), 10);
+
+        assertThrows(InvalidSemanticQueryException.class,
+                () -> controller.queryBatch(request, principal, null, null).block());
+
+        AuditEvent event = buffer.recent(1).getFirst();
+        assertEquals("semantic.query", event.event());
+        assertEquals("", event.fields().get("metrics"));
+        assertEquals("error", event.fields().get("outcome"));
+        assertEquals("SEMANTIC_QUERY_INVALID", event.fields().get("error_code"));
+        assertEquals(AuditService.fingerprint("\n\n\n10"), event.fields().get("request_fp"));
+    }
+
+    @Test
+    void 批量查询拒绝未知重复超限指标与null过滤并留痕() {
+        AuditBuffer buffer = new AuditBuffer();
+        SemanticController controller = new SemanticController(
+                PlatformConfig.load(), new LakeProperties(), null, new AuditService(buffer), null, null);
+        ApiPrincipal principal = new ApiPrincipal("viewer", List.of("QUERY"));
+
+        SemanticController.BatchQueryRequest unknown = new SemanticController.BatchQueryRequest(
+                List.of("gmv", "nope"), null, null, null);
+        assertThrows(InvalidSemanticQueryException.class,
+                () -> controller.queryBatch(unknown, principal, null, null).block());
+        AuditEvent unknownEvent = buffer.recent(1).getFirst();
+        assertEquals("gmv,nope", unknownEvent.fields().get("metrics"));
+        assertEquals(AuditService.fingerprint("gmv,nope\n\n\n"), unknownEvent.fields().get("request_fp"));
+
+        SemanticController.BatchQueryRequest duplicate = new SemanticController.BatchQueryRequest(
+                List.of("gmv", "gmv"), null, null, 5);
+        assertThrows(InvalidSemanticQueryException.class,
+                () -> controller.queryBatch(duplicate, principal, null, null).block());
+        assertEquals("gmv", buffer.recent(1).getFirst().fields().get("metrics"));
+
+        SemanticController.BatchQueryRequest tooMany = new SemanticController.BatchQueryRequest(
+                List.of("gmv", "orders", "buyers", "net_revenue", "refund_rate", "gmv"),
+                null, null, null);
+        assertThrows(InvalidSemanticQueryException.class,
+                () -> controller.queryBatch(tooMany, principal, null, null).block());
+        assertEquals("error", buffer.recent(1).getFirst().fields().get("outcome"));
+
+        SemanticController.BatchQueryRequest nullFilter = new SemanticController.BatchQueryRequest(
+                List.of("gmv"), List.of(), Arrays.asList((SemanticController.FilterItem) null), 10);
+        assertThrows(InvalidSemanticQueryException.class,
+                () -> controller.queryBatch(nullFilter, principal, null, null).block());
+        AuditEvent nullFilterEvent = buffer.recent(1).getFirst();
+        assertEquals("SEMANTIC_QUERY_INVALID", nullFilterEvent.fields().get("error_code"));
+        assertEquals(AuditService.fingerprint("gmv\n\n\n10"), nullFilterEvent.fields().get("request_fp"));
+    }
+
+    @Test
+    void 导出校验失败写semantic_export审计() {
+        AuditBuffer buffer = new AuditBuffer();
+        SemanticController controller = new SemanticController(
+                PlatformConfig.load(), new LakeProperties(), null, new AuditService(buffer), null, null);
+        ApiPrincipal principal = new ApiPrincipal("viewer", List.of("QUERY"));
+        SemanticController.SemanticRequest request = new SemanticController.SemanticRequest(
+                "gmv", List.of("secret_col"), List.of(), 10, "trino");
+
+        assertThrows(InvalidSemanticQueryException.class,
+                () -> controller.export(request, principal, null, null).block());
+
+        AuditEvent event = buffer.recent(1).getFirst();
+        assertEquals("semantic.export", event.event());
+        assertEquals("gmv", event.fields().get("metric"));
+        assertEquals("error", event.fields().get("outcome"));
+        assertEquals("SEMANTIC_QUERY_INVALID", event.fields().get("error_code"));
+        assertEquals(AuditService.fingerprint("gmv\nsecret_col\n\n10\ntrino"),
+                event.fields().get("request_fp"));
+    }
+
+    @Test
+    void 导出文件名只保留安全字符且带UTC时间戳() {
+        String filename = SemanticController.exportFilename("refund_rate");
+        assertTrue(filename.matches("semantic-refund_rate-\\d{8}T\\d{6}Z\\.xlsx"), filename);
+        assertTrue(SemanticController.exportFilename("../x; y")
+                .matches("semantic-___x__y-\\d{8}T\\d{6}Z\\.xlsx"));
+        assertTrue(SemanticController.exportFilename(null)
+                .matches("semantic-metric-\\d{8}T\\d{6}Z\\.xlsx"));
+    }
 }

@@ -45,6 +45,7 @@ public class InitJob implements LakeJob {
         prepareDqResults(spark, platformConfig);
         prepareReadiness(spark, platformConfig);
         prepareLayerWrites(spark, platformConfig);
+        prepareGold(spark, platformConfig);
         // 分区演进同理：老表的分区 spec 不会因为 DDL 改了而跟着变
         prepareSilverPartition(spark, platformConfig);
         prepareBronzePartition(spark, platformConfig);
@@ -151,6 +152,25 @@ public class InitJob implements LakeJob {
         System.out.println("[init] 从 ops.layer_progress 迁移 " + legacyRows
                 + " 条首次完成记录到 ops.layer_writes（V13）");
         spark.sql(Migrations.migrateLayerProgressToWrites(platformConfig));
+    }
+
+    /**
+     * 老表升级：gold 补 channel 列（V14，纯元数据变更）。历史分区的 channel 为 NULL，
+     * 需重跑 transform 重算——gold 是聚合表，不能仅靠 UPDATE 拆分渠道。
+     */
+    private void prepareGold(
+            SparkSession spark,
+            PlatformConfig platformConfig) {
+        TableRef table = TableRef.of(platformConfig, LakeTables.GOLD_DAILY_REVENUE);
+        if (!spark.catalog().tableExists(table.fqn())) {
+            return;
+        }
+        List<String> columns = Arrays.asList(spark.table(table.fqn()).columns());
+        if (columns.contains("channel")) {
+            return;
+        }
+        System.out.println("[init] gold_daily_revenue 缺少 channel 列，ADD COLUMNS（V14；历史分区需重跑 transform 重算）");
+        spark.sql(Migrations.addGoldChannel(platformConfig));
     }
 
     /**

@@ -57,7 +57,23 @@ public final class SemanticSqlRenderer {
 
     public static String render(MetricDefinition metric, String tableFqn, List<String> dimensions,
                                 List<SemanticFilter> filters, int limit, Dialect dialect) {
-        if (metric == null || tableFqn == null || dialect == null) {
+        if (metric == null) {
+            throw new IllegalArgumentException("metric / tableFqn / dialect 不能为空");
+        }
+        return renderBatch(List.of(metric), tableFqn, dimensions, filters, limit, dialect);
+    }
+
+    /**
+     * 批量渲染：多个指标共享同一张来源表、维度与过滤，合成一条 SELECT
+     * （列 = 维度 + 各指标 {@code measure AS 指标名}），口径与单指标渲染完全同源。
+     *
+     * <p>维度按每个指标自己的白名单逐个校验；过滤字段必须在所有指标的白名单交集里；
+     * 指标名不允许重复（别名冲突）。</p>
+     */
+    public static String renderBatch(List<MetricDefinition> metrics, String tableFqn,
+                                     List<String> dimensions, List<SemanticFilter> filters,
+                                     int limit, Dialect dialect) {
+        if (metrics == null || metrics.isEmpty() || tableFqn == null || dialect == null) {
             throw new IllegalArgumentException("metric / tableFqn / dialect 不能为空");
         }
         for (String part : tableFqn.split("\\.")) {
@@ -65,25 +81,49 @@ public final class SemanticSqlRenderer {
                 throw new IllegalArgumentException("非法表名: " + tableFqn);
             }
         }
+        Set<String> metricNames = new LinkedHashSet<>();
+        Set<String> commonAllowed = null;
+        for (MetricDefinition metric : metrics) {
+            if (metric == null) {
+                throw new IllegalArgumentException("metric / tableFqn / dialect 不能为空");
+            }
+            if (!metricNames.add(metric.getName())) {
+                throw new IllegalArgumentException("指标不能重复: " + metric.getName());
+            }
+            Set<String> allowed = new LinkedHashSet<>(metric.getDimensions());
+            if (commonAllowed == null) {
+                commonAllowed = allowed;
+            } else {
+                commonAllowed.retainAll(allowed);
+            }
+        }
 
-        Set<String> allowed = new LinkedHashSet<>(metric.getDimensions());
         List<String> dims = new ArrayList<>();
         if (dimensions != null) {
             for (String dim : dimensions) {
-                if (dim == null || !allowed.contains(dim)) {
-                    throw new IllegalArgumentException("指标 " + metric.getName() + " 不支持维度: " + dim);
+                for (MetricDefinition metric : metrics) {
+                    if (dim == null || !metric.getDimensions().contains(dim)) {
+                        throw new IllegalArgumentException("指标 " + metric.getName() + " 不支持维度: " + dim);
+                    }
                 }
                 if (!dims.contains(dim)) {
                     dims.add(dim);
                 }
             }
         }
+        Set<String> filterAllowed = commonAllowed == null ? Set.of() : commonAllowed;
 
         StringBuilder sql = new StringBuilder(SELECT);
         for (String dim : dims) {
             sql.append(dialect.ident(dim)).append(SEPARATOR);
         }
-        sql.append(metric.getMeasure()).append(AS).append(dialect.ident(metric.getName()));
+        for (int i = 0; i < metrics.size(); i++) {
+            if (i > 0) {
+                sql.append(SEPARATOR);
+            }
+            MetricDefinition metric = metrics.get(i);
+            sql.append(metric.getMeasure()).append(AS).append(dialect.ident(metric.getName()));
+        }
         sql.append(FROM).append(tableFqn);
 
         if (filters != null && !filters.isEmpty()) {
@@ -92,7 +132,7 @@ public final class SemanticSqlRenderer {
                 if (i > 0) {
                     sql.append(AND);
                 }
-                sql.append(condition(filters.get(i), allowed, dialect));
+                sql.append(condition(filters.get(i), filterAllowed, dialect));
             }
         }
         if (!dims.isEmpty()) {

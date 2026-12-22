@@ -125,6 +125,11 @@ class IcebergLocalRoundTripTest {
         assertEquals(0, new BigDecimal("150.00").compareTo(m1.getDecimal(1)));
         assertEquals(0, new BigDecimal("100.00").compareTo(m1.getDecimal(2)));
         assertEquals(0, new BigDecimal("50.00").compareTo(m1.getDecimal(3)));
+        // 渠道维度：gold 按 (dt, merchant_id, category, channel) 聚合，channel 由 user_id 哈希派生
+        assertTrue(List.of(spark.table(gold.fqn()).columns()).contains("channel"));
+        assertEquals(0L, spark.table(gold.fqn()).filter("channel IS NULL").count(),
+                "gold 的 channel 不应为 NULL");
+        assertTrue(spark.sql("SELECT count(DISTINCT channel) FROM " + gold.fqn()).head().getLong(0) >= 1);
     }
 
     @Test

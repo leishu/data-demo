@@ -101,6 +101,11 @@ public final class Migrations {
         return one(SqlResources.MIGRATE_SILVER_BACKFILL_CHANNEL, vars(platformConfig));
     }
 
+    /** V14：gold 加 channel 列（纯元数据变更）；历史分区需重跑 transform 重算。 */
+    public static String addGoldChannel(PlatformConfig platformConfig) {
+        return one(SqlResources.MIGRATE_GOLD_ADD_CHANNEL, vars(platformConfig));
+    }
+
     /** V3：bronze 补 run_id 列（加列前的历史行由 IngestJob 删除）。 */
     public static String addBronzeRunId(PlatformConfig platformConfig) {
         return one(SqlResources.MIGRATE_BRONZE_ADD_RUN_ID, vars(platformConfig));
@@ -186,6 +191,7 @@ public final class Migrations {
                 TableRef.of(platformConfig.catalogName(), LakeTables.OPS_SCHEMA, LakeTables.BATCH_RUNS).fqn());
         vars.put("bronze_table", TableRef.of(platformConfig, LakeTables.BRONZE_ORDERS).fqn());
         vars.put("silver_table", TableRef.of(platformConfig, LakeTables.SILVER_ORDERS).fqn());
+        vars.put("gold_table", TableRef.of(platformConfig, LakeTables.GOLD_DAILY_REVENUE).fqn());
         vars.put("layer_progress_table",
                 TableRef.of(platformConfig.catalogName(), LakeTables.OPS_SCHEMA, LakeTables.LAYER_PROGRESS).fqn());
         vars.put("layer_writes_table",

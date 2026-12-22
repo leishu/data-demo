@@ -2,18 +2,21 @@
 
 > 交接范围：PRD **§3.2 统一指标服务与数据 API**（指标目录、方言渲染、受控查询、控制台「指标」页）  
 > 需求基线：`docs/应用场景产品需求文档.md` §3.2 统一指标服务与数据 API  
-> 状态：**开发自测与联调完成（已实现部分），尚未进入产品验收（2026-12-22 核对）** · 接口与页面均已在 `lake-service` / `lake-ui` 落地并接入真实 Trino；PRD §3.2 的 **P0 指标/维度扩展**与本迭代**不含的批量指标查询、Excel 导出（P1）仍未开发（见 §10 / §12 T7）  
-> 验收口径：本文档记录的是**已实现部分的开发自测/联调完成**，不等于「§3.2 已交付」或验收通过；PRD §3.2 的 `[ ]` 保持未勾选——需待剩余范围（P0 指标/维度扩展、P1 批量/导出）按 §12 T7 排期开发并交付后，再由产品按验收标准统一验收勾选。
+> 状态：**开发自测与联调完成（含 T7：渠道维度、批量指标查询、Excel 导出），尚未进入产品验收（2026-12-22 核对）** · 接口与页面均已在 `lake-service` / `lake-ui` 落地并接入真实 Trino  
+> 验收口径：本文档记录的是**开发自测/联调完成**，不等于验收通过；PRD §3.2 的 `[ ]` 保持未勾选，待产品按验收标准统一确认后再勾选。导出未做二次审批/水印（PRD Q7 待定，已记入 §13.3 残余）。
 
 ## 1. 交接结论
 
-- **已交付能力**：`GET /api/semantics`（指标目录）、`GET /api/semantics/{metric}`（单指标定义）、`POST /api/semantics/render`（Trino/Spark 双方言 SQL 预览，不执行）、`POST /api/semantics/query`（固定 Trino 方言执行，走配额、只读守卫、结果截断与审计），以及控制台 `#/semantics`「指标语义」页。
+- **已交付能力**：`GET /api/semantics`（指标目录）、`GET /api/semantics/{metric}`（单指标定义）、`POST /api/semantics/render`（Trino/Spark 双方言 SQL 预览，不执行）、`POST /api/semantics/query`（固定 Trino 方言执行，走配额、只读守卫、结果截断与审计）、`POST /api/semantics/query/batch`（多指标共享维度与过滤，合成一条 SQL，占 1 个配额）、`POST /api/semantics/export`（服务端生成 `.xlsx` 导出，写 `semantic.export` 审计），以及控制台 `#/semantics`「指标语义」页。
 - **本迭代补齐**（承接经营报表看板 T1/T3，属于 §3.2）：
   - 语义查询**校验失败也写审计**：`semantic.query`（`outcome=error`、`error_code=SEMANTIC_QUERY_INVALID`、归一化 `request_fp`、不存原文）；此前只有执行路径写审计。
-  - 指标文案收敛：`buyers` 的 key 保持兼容不改名，中文名统一为「下单人次」、描述明确「按 (dt, merchant_id, category) 分组的下单用户数之和（跨分组为下单人次，非去重人数）」；新增 `SemanticCatalogTest` 锁死 5 个指标的来源表/中文名/描述。
+  - 指标文案收敛：`buyers` 的 key 保持兼容不改名，中文名统一为「下单人次」、描述明确「按 (dt, merchant_id, category, channel) 分组的下单用户数之和（跨分组为下单人次，非去重人数）」；新增 `SemanticCatalogTest` 锁死 5 个指标的来源表/中文名/描述。
+  - **T7 交付（2026-12-22）**：
+    - **P0 渠道维度**：`gold_daily_revenue` 粒度扩为 `(dt, merchant_id, category, channel)`；`channel` 由 silver 的 `user_id` 哈希派生（demo 口径：`PMOD(HASH(user_id),3)` → `APP`/`MINI_APP`/`WEB`，同 V2b 规则）；5 个指标的维度白名单都加 `channel`；存量 gold 表由 InitJob 跑 V14 `ADD COLUMNS`（历史分区需重跑 transform 重算，见 §13.3）。
+    - **P1 批量指标查询**：`POST /api/semantics/query/batch`（`metrics` 最多 5 个、不允许重复、同来源表；与单指标共用渲染器白名单与 `request_fp` 规则）。
+    - **P1 Excel 导出**：`POST /api/semantics/export`（POI 6.0.1 生成 `.xlsx`，值按字符串写入，null 留空；`QUERY` 角色；写 `semantic.export` 审计；无审批/水印，Q7 待定）。
 - **不在本迭代范围**：
-  - **指标/维度扩展（PRD 标 P0，但需先评审口径）**：机制已就绪（单一事实源 `SemanticCatalog` + 守卫测试，流程见 §8.4），本迭代未新增任何指标或维度。
-  - **批量指标查询（P1）**、**Excel 导出（P1）**：未实现，按 §10 待排期。
+  - 除 **渠道维度** 外，未新增其他指标或维度；后续扩展按 §8.4 流程（渠道已作为 P0 示例落地，其余待口径评审 Q4）。
   - **Spark 执行**：`render(engine=spark)` 只产出 Spark 方言 SQL 供跨引擎下推；`/api/semantics/query` 固定 Trino，不在服务层开放 Spark 执行。
 - **实现原则**：口径只维护一份（`platform-common` 的 `SemanticCatalog`）；维度/过滤字段/操作符只由 `SemanticSqlRenderer` 白名单校验，调用方不能提交任意 SQL 表达式或标识符；指标来源当前全部为 `gold_daily_revenue`（聚合表，不含 `user_id`/`order_id`/`amount` 等明细敏感列）。
 
@@ -44,7 +47,8 @@ flowchart LR
 > - **查询只有一条执行链路**：`SemanticController.query` → `QueryService.queryWithQuota(actor, sql, limit)`；`QueryService.query(...)` / `execute(...)` 都是包内可见，HTTP 入口不能绕配额。
 > - **校验先于执行**：`/api/semantics/query` 先渲染 SQL（固定 `Dialect.TRINO`，忽略请求里的 `engine`）；校验失败在进入 `queryWithQuota` 之前就抛出 400 —— 不占配额、不发 Trino 查询，但**仍写 1 条 `semantic.query` 审计**。
 > - **配额**在 `queryWithQuota` 里通过 `Mono.usingWhen(quotas.acquire(client), ...)` 完成，正常/失败/取消都会归还；并发名额抢不到（等待超过 `acquire-timeout-ms`，默认 3000ms）或每分钟超限返回 429 `QUOTA_EXCEEDED`。
-> - **审计两条旁路**：`semantic.query` 不是高价值事件（`AuditEventWriter.isHighValue("semantic.query") == false`，走异步 `append`），与 `query.execute` 同队列；成功路径随后调用 `AuditTextStore.save(...)` 固化 SQL 原文（保险箱默认关闭 `lake.audit.sql-capture-enabled=false`，关闭时 `save` 直接 no-op）。
+> - **审计两条旁路**：`semantic.query` / `semantic.export` 都不是高价值事件（`AuditEventWriter.isHighValue(...) == false`，走异步 `append`），与 `query.execute` 同队列；成功路径随后调用 `AuditTextStore.save(...)` 固化 SQL 原文（保险箱默认关闭 `lake.audit.sql-capture-enabled=false`，关闭时 `save` 直接 no-op）。
+> - **批量与导出共用查询链**：`/api/semantics/query/batch` 与 `/api/semantics/export` 都先校验并渲染 SQL（失败 400 + 留痕，不占配额），再走同一条 `QueryService.queryWithQuota`（占 1 个配额）；批量/导出校验失败分别写 `semantic.query`（`metrics` 字段）/ `semantic.export` 审计。
 > - **指标来源固定**：`MetricDefinition.source` 拼接为 `PlatformConfig.catalogName() + "." + database() + "." + source`（默认 `iceberg.lake.gold_daily_revenue`），表名每一段再过标识符正则校验。
 
 ### 1.2 架构级约束（硬约束，评审/测试逐条对照）
@@ -54,17 +58,20 @@ flowchart LR
 | # | 约束 | 落地方式 | 怎么验证（测试/观测手段） | §9 |
 |---|---|---|---|---|
 | 1 | 口径单一事实源 | 5 个指标的 key / 中文名 / 描述 / 来源表 / 聚合表达式 / 允许维度只在 `SemanticCatalog.METRICS` 定义；服务、UI、报表都从它读取；`refund_rate` 与 `sql/adhoc/01_daily_revenue.sql` 口径一致（注释互相指向） | `SemanticCatalogTest` 锁死来源表 `gold_daily_revenue`、中文名与描述（含 `buyers` =「下单人次」）；`SemanticSqlRendererTest` 断言 `refund_rate` 用 `NULLIF` 防除零 | I14, I15 |
-| 2 | 维度/过滤白名单只由渲染器校验 | 维度必须在 `metric.getDimensions()` 内并保序去重；过滤字段必须在同一白名单内（注意：指标名如 `gmv`、`refund_rate` 不在白名单内，不能当过滤字段）；操作符只认 `eq/neq/gt/gte/lt/lte`（大小写不敏感）；控制器把 `IllegalArgumentException` 统一翻译为 `InvalidSemanticQueryException`（400 `SEMANTIC_QUERY_INVALID`），不泄露 500 | `SemanticSqlRendererTest.非白名单维度过滤操作与表名都被拒绝`；`SemanticControllerTest.非法维度映射成语义请求异常`；真实服务 `render/query` 传非法维度/字段/操作符均 400 | I5, I6 |
+| 2 | 维度/过滤白名单只由渲染器校验 | 维度必须在 `metric.getDimensions()` 内（当前 5 个指标均为 `dt`/`merchant_id`/`category`/`channel`）并保序去重；过滤字段必须在同一白名单内（注意：指标名如 `gmv`、`refund_rate` 不在白名单内，不能当过滤字段）；操作符只认 `eq/neq/gt/gte/lt/lte`（大小写不敏感）；批量查询时维度逐指标校验、过滤字段必须属于所有指标维度白名单的交集；控制器把 `IllegalArgumentException` 统一翻译为 `InvalidSemanticQueryException`（400 `SEMANTIC_QUERY_INVALID`），不泄露 500 | `SemanticSqlRendererTest.非白名单维度过滤操作与表名都被拒绝`、`批量渲染拒绝空指标重复指标与越界维度`；`SemanticControllerTest.非法维度映射成语义请求异常`；真实服务 `render/query` 传非法维度/字段/操作符均 400 | I5, I6, I18 |
 | 3 | 值按类型渲染，不做字符串拼接入口 | 过滤值不能为空；`dt` 字段强制 `yyyy-MM-dd` 并渲染为 `DATE '...'`；其他字段先按 `BigDecimal` 数值字面量，否则单引号转义字符串（`'` → `''`）；表名每段过 `[A-Za-z_][A-Za-z0-9_]*` 正则 | `SemanticSqlRendererTest` 断言 `merchant_id = 'M''1'`、`dt >= DATE '2026-11-01'`、非法表名抛错 | I6 |
 | 4 | 双方言只差标识符引号 | Trino 用 `"ident"`、Spark 用 `` `ident` ``；SELECT 列表、`measure AS 指标名`、WHERE、GROUP BY、ORDER BY、LIMIT 由同一段代码生成，口径完全一致 | `SemanticSqlRendererTest.spark方言只改标识符引号`：`spark.replace("`", "\"") == trino`；`SemanticControllerTest.同一口径渲染成两种方言` | I3 |
 | 5 | render 不执行、不占配额、不写审计 | `SemanticController.render` 只做 `dialect()` + `sql()`；`engine` 空/空白/`trino`（不区分大小写）→ Trino，`spark` → Spark，其它 → 400 `SEMANTIC_QUERY_INVALID` | `SemanticControllerTest` + 真实服务实测（非法引擎 400）；render 不经过 `QueryService`（代码结构保证） | I3, I4 |
 | 6 | 查询固定 Trino，唯一入口走配额 | `query` 忽略请求的 `engine`（总是 `sql(request, TRINO)`）；执行只走 `QueryService.queryWithQuota(actor, sql, request.limit())`；`query(...)`/`execute(...)` 包内可见，不对外暴露免配额入口 | 代码结构 + 真实服务 `query` 传 `engine=spark` 仍按 Trino 渲染；`QueryQuotaServiceTest` 覆盖并发名额/滑动窗口/租约回收/通知唤醒；`ApiAuthWebFilter` 只读守卫见约束 8 | I8, I9 |
-| 7 | limit 双层封顶，结果双重截断 | 请求 `limit` 未传或 ≤0 → `lake.query.max-rows`（默认 1000）；渲染器 `LIMIT max(1, min(limit, 1000))`（**硬上限 1000，与配置无关**）；`QueryService.read` 再按 `min(maxRows, max-rows)` 截断行数，并叠加字符预算 `max-result-chars`（默认 16 MiB）截断；触顶时 `truncated=true` | `SemanticSqlRendererTest` 断言 `LIMIT 100` / `LIMIT 50`；`QueryServiceTest.同步与流式结果都受字符预算约束`；真实服务 `limit=5000` → SQL `LIMIT 1000`、`rowCount=1000`、`truncated=false`（SQL 已限 1000 行） | I7 |
+| 7 | limit 双层封顶，结果双重截断 | 请求 `limit` 未传或 ≤0 → `lake.query.max-rows`（默认 1000）；渲染器 `LIMIT max(1, min(limit, 1000))`（**硬上限 1000，与配置无关**）；`QueryService.read` 再按 `min(maxRows, max-rows)` 截断行数，并叠加字符预算 `max-result-chars`（默认 16 MiB）截断；触顶时 `truncated=true`；`query/batch` 与 `export` 共用同一套 `limit` 规则 | `SemanticSqlRendererTest` 断言 `LIMIT 100` / `LIMIT 50`；`QueryServiceTest.同步与流式结果都受字符预算约束`；真实服务 `limit=5000` → SQL `LIMIT 1000`、`rowCount=1000`、`truncated=false`（SQL 已限 1000 行） | I7 |
 | 8 | 角色与鉴权 | `ApiAuthWebFilter.requiredRoles`: `/api/semantics*` 落在只读路径分支 → `QUERY`；无 `QUERY` 403 `AUTH_INSUFFICIENT_ROLE`；未认证 401；`/api/audit/sql/{eventId}` 另需 `AUDITOR` | 真实服务实测：`auditor` 调 `/api/semantics` → 403、未认证 → 401、`viewer/operator` → 200；`ApiAuthWebFilterTest` 覆盖同分支的 `/api/query`、`/api/tables`（`/api/semantics` 走同一 `if` 分支，无独立断言，见 §13.3） | I13 |
-| 9 | 命名/格式/ArchUnit 门禁 | Controller 请求体参数名统一 `request`；嵌套 DTO `SemanticRequest`（`*Request`）、`FilterItem`（`*Item`）；指标键 `gmv/orders/buyers/net_revenue/refund_rate` 保持 snake_case 兼容 | `mvn -B -ntp validate`；`bin/test.sh -pl lake-service`（含 `NamingArchitectureTest` 等 ArchUnit） | 共同门禁 |
+| 9 | 命名/格式/ArchUnit 门禁 | Controller 请求体参数名统一 `request`；嵌套 DTO `SemanticRequest` / `BatchQueryRequest`（`*Request`）、`FilterItem`（`*Item`）；导出写入器 `SemanticExportWriter`（`*Writer`）；指标键 `gmv/orders/buyers/net_revenue/refund_rate` 保持 snake_case 兼容 | `mvn -B -ntp validate`；`bin/test.sh -pl lake-service`（含 `NamingArchitectureTest` 等 ArchUnit） | 共同门禁 |
 | 10 | 阻塞 JDBC 不跑事件循环 | `queryWithQuota → query(...)` 内部 `Mono.fromCallable(...).subscribeOn(blocking)`；目录/渲染无 I/O 留在调用线程 | 代码评审 + 单测（控制器返回 `Mono`）；`bin/smoke.sh` 语义接口在事件循环上正常返回 | I8 |
-| 11 | 审计 `semantic.query` 必留痕 | 成功：`metric`、`sql_fp`（SHA-256 前 16 hex）、`rows`；校验失败：`metric`、`outcome=error`、`error_code=SEMANTIC_QUERY_INVALID`、`request_fp`（不存原文、不占配额）；执行失败：`metric`、`outcome=error`；公共上下文（`roles`/`client_ip`/`request_id`/`instance_id` 等）由 `AuditService` 自动注入；非高价值事件走异步队列 | `SemanticControllerTest`（校验失败留痕、指纹规范化、空字段归一）；真实服务 `/api/audit` 可见三类事件（见 §13.2）；`AuditServiceTest`/`AuditEventWriterTest` 覆盖队列丢弃与高价值判定 | I10, I11 |
-| 12 | SQL 原文保险箱 | 成功路径 `AuditTextStore.save(eventId, actor, ip, sql)`：仅 `lake.audit.sql-capture-enabled=true` 时落库；AES-256-GCM（`LAKE_AUDIT_KEY`，base64 32 字节，`key_id` 支持轮换）、`redact=true` 时字符串字面量掩码；保留期 `query-text-retention-days`（0 回退 `retention-days`，默认 30 天）；读取 `GET /api/audit/sql/{eventId}` 需 `AUDITOR` 且再记一条 `audit.text_access`；保险箱关闭/记录过期返回 404 `AUDIT_SQL_TEXT_NOT_FOUND` | 真实服务实测：关闭时读 404；临时开启（`LAKE_AUDIT_SQLCAPTUREENABLED=true` + 临时 `LAKE_AUDIT_KEY`）后 `viewer` 查询成功 → `auditor` 读回原文（`redacted=true`、`key_id=v1`）→ 200；`AuditEventStoreTest` / `AuditTextStore` 相关用例 | I12 |
+| 11 | 审计 `semantic.query` / `semantic.export` 必留痕 | `query` / `query/batch` 走 `semantic.query`：单指标成功字段 `metric`/`sql_fp`/`rows`，批量成功字段 `metrics`/`sql_fp`/`rows`，校验失败字段 `metric` 或 `metrics` + `outcome=error` + `error_code` + `request_fp`（不存原文、不占配额），执行失败字段 `metric` 或 `metrics` + `outcome=error`；`export` 走独立的 `semantic.export`（成功 `metric`/`sql_fp`/`rows`，校验失败 `metric`/`outcome=error`/`error_code`/`request_fp`，执行失败 `metric`/`outcome=error`）；公共上下文由 `AuditService` 自动注入；均非高价值事件，走异步队列 | `SemanticControllerTest`（单指标/批量/导出的校验失败留痕、指纹规范化、空字段归一）；`AuditServiceTest`/`AuditEventWriterTest` 覆盖队列丢弃与高价值判定 | I10, I11, I18, I19 |
+| 12 | SQL 原文保险箱 | 成功路径（`query` / `query/batch` / `export`）`AuditTextStore.save(eventId, actor, ip, sql)`：仅 `lake.audit.sql-capture-enabled=true` 时落库；AES-256-GCM（`LAKE_AUDIT_KEY`，base64 32 字节，`key_id` 支持轮换）、`redact=true` 时字符串字面量掩码；保留期 `query-text-retention-days`（0 回退 `retention-days`，默认 30 天）；读取 `GET /api/audit/sql/{eventId}` 需 `AUDITOR` 且再记一条 `audit.text_access`；保险箱关闭/记录过期返回 404 `AUDIT_SQL_TEXT_NOT_FOUND` | 真实服务实测：关闭时读 404；临时开启（`LAKE_AUDIT_SQLCAPTUREENABLED=true` + 临时 `LAKE_AUDIT_KEY`）后 `viewer` 查询成功 → `auditor` 读回原文（`redacted=true`、`key_id=v1`）→ 200；`AuditEventStoreTest` / `AuditTextStore` 相关用例 | I12 |
+| 13 | 渠道维度（T7 P0） | `gold_daily_revenue` 粒度扩为 `(dt, merchant_id, category, channel)`；`channel` 由 silver 的 `user_id` 哈希派生（demo 口径，同 V2b：`PMOD(HASH(user_id),3)` → `APP`/`MINI_APP`/`WEB`），不依赖 `silver.channel` 列；存量 gold 表由 InitJob 跑 V14 `ADD COLUMNS`（历史分区需重跑 transform 重算） | `SemanticCatalogTest`（维度含 `channel`）、`SemanticSqlRendererTest.渠道维度可分组可过滤`、`TransformSqlTest`、`IcebergLocalRoundTripTest`（gold `channel` 非 NULL）；最终需真实服务按 `channel` 分组/过滤验证 | I6, I17 |
+| 14 | 批量指标查询（T7 P1） | `POST /api/semantics/query/batch`：`metrics` 最多 5 个、不允许重复、必须同一来源表；与单指标共用 `SemanticSqlRenderer.renderBatch`（维度逐指标判白名单、过滤字段取维度交集），合成一条 SQL（列 = 维度 + 各指标 `measure AS 指标名`）；固定 Trino，走 `queryWithQuota` 占 1 个配额 | `SemanticSqlRendererTest.批量渲染多个指标共享维度过滤且只占一条SQL` / `批量渲染拒绝空指标重复指标与越界维度`；`SemanticControllerTest.批量查询空指标列表写入校验失败审计` / `批量查询拒绝未知重复超限指标与null过滤并留痕` | I18 |
+| 15 | Excel 导出（T7 P1） | `POST /api/semantics/export`：请求体同 `SemanticRequest`（单指标，固定 Trino）；服务端 `SemanticExportWriter` 用 Apache POI 6.0.1 生成 `.xlsx`（首行表头样式加粗，值按字符串写入，null 留空）；响应 `Content-Type: application/vnd.openxmlformats-officedocument.spreadsheetml.sheet` + `Content-Disposition: attachment; filename="semantic-<metric>-<UTC时间戳>.xlsx"`；走同一配额/审计/原文保险箱，写 `semantic.export` 审计；**不做审批与水印**（PRD Q7 未确认，已记 §13.3） | `SemanticExportWriterTest`（读回 xlsx 断言表头/行值/null 空单元）；`SemanticControllerTest.导出校验失败写semantic_export审计` / `导出文件名只保留安全字符且带UTC时间戳`；真实服务导出与下载待联调 | I19 |
 
 ## 2. 页面入口与权限
 
@@ -72,10 +79,10 @@ flowchart LR
 |---|---|---|
 | 页面路由 | `#/semantics` | 沿用现有 hash 路由；在 `lake-ui/src/router.js` 注册，`meta.title=指标语义`、`meta.subtitle=受控口径查询，可预览 Trino / Spark 两种方言 SQL` |
 | 菜单 | 左侧导航第 4 项「指标」 | `lake-ui/src/components/AppShell.vue`：`{ key: '/semantics', label: '指标', index: '4' }` |
-| 权限 | 需要 `QUERY` 角色 | 四个接口都在 `/api/semantics*`，`ApiAuthWebFilter.requiredRoles` 映射为 `QUERY`；无角色 403，未认证 401 |
-| 写操作 | 无 | 页面只做受控只读查询与 SQL 预览；不提供任意 SQL 输入框 |
-| 审计 | 只有 `/api/semantics/query` 写 `semantic.query` | 目录、单指标、`render` 不写审计、不占配额；`query` 成功与两类失败都写（见 §8.2） |
-| 敏感数据 | 仅聚合数据 | 5 个指标来源均为 `gold_daily_revenue`（字段 `dt`/`merchant_id`/`category`/`order_cnt`/`buyer_cnt`/`gmv`/`refund_amount`/`net_revenue`），不含 `user_id`/`order_id`/`amount`；`merchant_id` 属于聚合表业务维度，按 §3.1 已确认决策保持 `QUERY` 可见。若未来引入明细来源指标，必须经 `MaskingCatalog` 按角色解析目标视图（见 §8.4） |
+| 权限 | 需要 `QUERY` 角色 | 六个接口（`GET /api/semantics`、`/{metric}`、`render`、`query`、`query/batch`、`export`）都在 `/api/semantics*`，`ApiAuthWebFilter.requiredRoles` 映射为 `QUERY`；无角色 403，未认证 401；导出不另设更高门槛（Q7 待定，见 §13.3） |
+| 写操作 | 无 | 页面只做受控只读查询与 SQL 预览；不提供任意 SQL 输入框；`export` 也只读服务端已校验的语义 SQL |
+| 审计 | `query` / `query/batch` → `semantic.query`；`export` → `semantic.export` | 目录、单指标、`render` 不写审计、不占配额；`query` / `query/batch` / `export` 成功与两类失败都写（见 §8.2） |
+| 敏感数据 | 仅聚合数据 | 5 个指标来源均为 `gold_daily_revenue`（字段 `dt`/`merchant_id`/`category`/`channel`/`order_cnt`/`buyer_cnt`/`gmv`/`refund_amount`/`net_revenue`），不含 `user_id`/`order_id`/`amount`；`merchant_id` 与 `channel` 属于聚合表业务维度，按 §3.1 已确认决策保持 `QUERY` 可见。若未来引入明细来源指标，必须经 `MaskingCatalog` 按角色解析目标视图（见 §8.4） |
 
 ## 3. 页面结构与区块
 
@@ -84,7 +91,7 @@ flowchart LR
 ├── 指标定义卡片
 │   ├── 指标下拉：5 个指标（label 展示中文名，value 为 key）
 │   ├── 指标说明：description + measure（口径表达式）
-│   ├── 维度复选：来自 metric.dimensions（dt / merchant_id / category）
+│   ├── 维度复选：来自 metric.dimensions（dt / merchant_id / category / channel）
 │   ├── 过滤条件行：字段下拉（同维度白名单）+ 操作符下拉（6 种）+ 值输入 + 删除；「+ 加条件」
 │   └── 操作区：执行指标查询（主按钮）+ 方言下拉（Trino SQL / Spark SQL）+ 预览 SQL
 ├── 错误提示（ErrorNotice，折叠展示错误体 + 重试按钮，仅在出错时出现）
@@ -105,8 +112,9 @@ flowchart LR
 | `dt` | DATE | 业务日期（UTC 日标签） |
 | `merchant_id` | STRING | 商户号 |
 | `category` | STRING | 品类 |
+| `channel` | STRING | 下单渠道（`APP` / `MINI_APP` / `WEB`）；由 silver 的 `user_id` 哈希派生（demo 口径：`PMOD(HASH(user_id),3)`，同 V2b 规则） |
 | `order_cnt` | BIGINT | 有效订单数 |
-| `buyer_cnt` | BIGINT | `(dt, merchant_id, category)` 粒度下的去重下单用户数；跨分组求和是**人次**，不是去重人数 |
+| `buyer_cnt` | BIGINT | `(dt, merchant_id, category, channel)` 粒度下的去重下单用户数；跨分组求和是**人次**，不是去重人数 |
 | `gmv` | DECIMAL(18,2) | 成交总额 |
 | `refund_amount` | DECIMAL(18,2) | 退款金额 |
 | `net_revenue` | DECIMAL(18,2) | 净收入 = GMV − 退款 |
@@ -115,19 +123,19 @@ flowchart LR
 
 | key | 中文名（label） | 描述（description） | 来源表（source） | 聚合表达式（measure） | 允许维度 |
 |---|---|---|---|---|---|
-| `gmv` | 成交总额 | 有效订单的 GMV 之和 | `gold_daily_revenue` | `SUM(gmv)` | `dt`, `merchant_id`, `category` |
+| `gmv` | 成交总额 | 有效订单的 GMV 之和 | `gold_daily_revenue` | `SUM(gmv)` | `dt`, `merchant_id`, `category`, `channel` |
 | `orders` | 有效订单数 | 计入口径的订单数之和 | `gold_daily_revenue` | `SUM(order_cnt)` | 同上 |
-| `buyers` | 下单人次 | 按 (dt, merchant_id, category) 分组的下单用户数之和（跨分组为下单人次，非去重人数） | `gold_daily_revenue` | `SUM(buyer_cnt)` | 同上 |
+| `buyers` | 下单人次 | 按 (dt, merchant_id, category, channel) 分组的下单用户数之和（跨分组为下单人次，非去重人数） | `gold_daily_revenue` | `SUM(buyer_cnt)` | 同上 |
 | `net_revenue` | 净收入 | GMV 扣掉退款后的金额之和 | `gold_daily_revenue` | `SUM(net_revenue)` | 同上 |
 | `refund_rate` | 退款率 | 退款金额 / GMV | `gold_daily_revenue` | `SUM(refund_amount) / NULLIF(SUM(gmv), 0)` | 同上 |
 
 > - `refund_rate` 的口径与 `sql/adhoc/01_daily_revenue.sql` 保持一致（退款金额 / GMV、`NULLIF` 防除零、返回 0~1 比例），改任一处须同步另一处。
-> - `buyers` key 保持兼容不改名；中文名/描述在经营报表迭代中已统一为「下单人次」。
+> - `buyers` key 保持兼容不改名；中文名/描述在经营报表迭代中已统一为「下单人次」；T7 渠道维度把 gold 粒度扩为 `(dt, merchant_id, category, channel)`，因此描述/维度同步包含 `channel`（同一用户跨渠道会分别计入，属「人次」口径的自然结果）。
 > - 新增指标必须写明 `name`（key）、`label`、`description`、`source`、`measure`、`dimensions`，并同步 `SemanticCatalogTest`（锁死来源/中文名/描述）与必要的 `SemanticSqlRendererTest`。
 
 ### 4.3 维度与过滤白名单
 
-- **维度白名单**：每个指标的 `dimensions`（当前 5 个指标都是 `dt`、`merchant_id`、`category`）。渲染器按请求顺序保序去重；`null` 或不在白名单的值抛 `IllegalArgumentException("指标 <name> 不支持维度: <dim>")` → 400 `SEMANTIC_QUERY_INVALID`。
+- **维度白名单**：每个指标的 `dimensions`（当前 5 个指标都是 `dt`、`merchant_id`、`category`、`channel`）。渲染器按请求顺序保序去重；`null` 或不在白名单的值抛 `IllegalArgumentException("指标 <name> 不支持维度: <dim>")` → 400 `SEMANTIC_QUERY_INVALID`。批量查询时每个维度都要在**每个**指标的白名单内，过滤字段必须属于所有指标维度白名单的交集。
 - **过滤字段白名单**：过滤 `field` 必须在同一 `dimensions` 白名单内（指标名如 `gmv`/`refund_rate` 不是维度，不能作为过滤字段）；不合法 → 400，消息 `过滤字段不在指标维度白名单里: <field>`。
 - **操作符白名单**（大小写不敏感，内部按小写匹配）：
 
@@ -182,10 +190,19 @@ GROUP BY `dt` ORDER BY `dt` DESC LIMIT 1000
 ```
 
 > 绑定与注入边界：语义渲染器把校验后的字面量直接写进 SQL（与报表的 JDBC `?` 绑定不同），安全性完全依赖「维度/字段/操作符白名单 + 表名标识符正则 + 值类型化与引号转义」；不得绕过 `SemanticSqlRenderer` 手拼 SQL。
+>
+> 批量查询 SQL 形态（`/api/semantics/query/batch`，`SemanticSqlRenderer.renderBatch`）：
+> ```sql
+> SELECT <dims...>, <m1.measure> AS "<m1.name>", <m2.measure> AS "<m2.name>"
+> FROM <catalog>.<database>.<同一来源表>
+> [WHERE <过滤条件 AND 连接...>]
+> [GROUP BY <dims...> ORDER BY <首个维度> DESC]
+> LIMIT <max(1, min(limit, 1000))>
+> ```
 
 ## 5. 接口方案
 
-四个接口统一前缀 `/api/semantics`，均需要 `QUERY` 角色（`ApiAuthWebFilter.requiredRoles`）。错误响应统一为 `{code, status, message, hint, details, traceId}`（见 `docs/ERROR_CODES.md`）。
+六个接口统一前缀 `/api/semantics`（目录、单指标、render、query、query/batch、export），均需要 `QUERY` 角色（`ApiAuthWebFilter.requiredRoles`）。错误响应统一为 `{code, status, message, hint, details, traceId}`（见 `docs/ERROR_CODES.md`）。
 
 请求体公共结构（`SemanticController.SemanticRequest`）：
 
@@ -271,12 +288,49 @@ GROUP BY `dt` ORDER BY `dt` DESC LIMIT 1000
 | 未认证 / 角色不足 | 401 `AUTH_MISSING_CREDENTIALS` / 403 `AUTH_INSUFFICIENT_ROLE`；不写 `semantic.query` 审计 |
 | 读取 SQL 原文：保险箱未开启或过期 | 404 `AUDIT_SQL_TEXT_NOT_FOUND`（`没有这条查询原文，或保险箱未开启`） |
 | 渲染器校验异常（`IllegalArgumentException`） | 控制器翻译为 400 `SEMANTIC_QUERY_INVALID`，不得落成 500 |
+| 批量查询：`metrics` 缺失/为空、含重复/未知指标、超过 5 个、跨来源表、或维度/过滤不满足全部指标白名单 | 400 `SEMANTIC_QUERY_INVALID`（消息如 `metrics 不能为空` / `指标名不能为空` / `指标不能重复: <name>` / `没有这个指标: <name>` / `批量查询最多 5 个指标`）；写 `semantic.query` 校验失败审计（`metrics`、`outcome=error`、`error_code`、`request_fp`），不占配额、不发 Trino |
+| 导出：请求非法（同 `/query` 校验规则） | 400 `SEMANTIC_QUERY_INVALID`；写 `semantic.export` 校验失败审计（`metric`、`outcome=error`、`error_code`、`request_fp`），不占配额、不发 Trino、不生成 xlsx |
+| 导出：执行阶段失败（429/503/400 SQL 失败等） | 与 `/query` 同错误码；`semantic.export` 执行失败审计（`metric` + `outcome=error`）；不保存原文 |
 
 ### 5.5 明确不采用的备选方案
 
 - **允许调用方提交 SQL 表达式/任意列名**：会绕过指标口径单一事实源与白名单，直接否定语义层存在意义 —— 不采用。
 - **语义层直接执行 Spark 方言**：服务层没有 Spark 会话资源规划与配额模型；本迭代只在 `render` 产出 Spark SQL 供外部调度/Spark 侧使用，执行只走 Trino —— 不采用。
 - **让 `/api/semantics/query` 复用到 `/api/query` 的免配额执行**：会绕过并发/分钟配额与审计口径 —— 不采用；唯一执行入口为 `queryWithQuota`。
+- **批量查询循环调多次 `queryWithQuota`**：会多占配额且多次往返，无法保证多个指标口径同一快照 —— 不采用；改为合成一条 SQL（共享维度与过滤，固定 Trino）。
+- **导出放在浏览器端拼 Excel**：结果需先离开服务端、限额与审计在客户端可绕过 —— 不采用；服务端生成 xlsx（POI 6.0.1），与查询同一条配额与审计链路。
+
+### 5.6 批量指标查询接口
+
+**`POST /api/semantics/query/batch`** → 200，返回 `QueryResult`（结构与 `/query` 相同，列 = 维度 + 各指标列，按 `metrics` 顺序）。
+
+请求体（`SemanticController.BatchQueryRequest`）：
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `metrics` | string[] | 是 | 指标 key 列表，1~5 个，不允许重复（`指标不能重复: <name>`）、必须在目录里、必须同一来源表；按请求顺序输出列 |
+| `dimensions` | string[] | 否 | 维度列表，须在每个指标的维度白名单内；保序去重 |
+| `filters` | FilterItem[] | 否 | 过滤条件，字段须属于所有指标维度白名单的交集；null 项 → 400 `过滤条件不能为空` |
+| `limit` | int | 否 | 同 `/query`；渲染器硬上限 1000 |
+
+```json
+POST /api/semantics/query/batch
+{"metrics":["gmv","orders"],"dimensions":["dt"],"filters":[{"field":"channel","op":"eq","value":"APP"}],"limit":100}
+```
+
+- 固定 Trino 方言；生成 SQL 形如 `SELECT "dt", SUM(gmv) AS "gmv", SUM(order_cnt) AS "orders" FROM iceberg.lake.gold_daily_revenue WHERE "channel" = 'APP' GROUP BY "dt" ORDER BY "dt" DESC LIMIT 100`。
+- 占 **1 个**查询配额；成功/失败审计写 `semantic.query`，字段用 `metrics`（逗号连接、保序去重）而不是 `metric`；成功同样保存 SQL 原文到保险箱（若开启）。
+- `request_fp = fingerprint(metrics + "\n" + dimensions + "\n" + filters + "\n" + limit)`（`metrics` 保序去重；dimensions/filters 去重排序；`null` → 空串；请求对象 `null` 或字段全空时整串为 `"\n\n\n"` → 指纹）。
+
+### 5.7 Excel 导出接口
+
+**`POST /api/semantics/export`** → 200，`Content-Type: application/vnd.openxmlformats-officedocument.spreadsheetml.sheet`，`Content-Disposition: attachment; filename="semantic-<metric>-<UTC时间戳>.xlsx"`（文件名只保留 `[A-Za-z0-9_-]`，其余字符替换为 `_`）。
+
+- 请求体与 `/query` 相同（`SemanticRequest`，单指标，固定 Trino；忽略 `engine`）；校验、配额、超时、截断、原文保险箱与 `/query` 完全一致。
+- 工作簿由 `SemanticExportWriter.toXlsx(result)` 生成：首行表头（加粗）+ 数据行；所有单元格按**字符串**写入（保留 DECIMAL 精度），`null` 单元格留空；单 sheet `semantic-query`。
+- 审计写独立事件 `semantic.export`（成功：`metric`/`sql_fp`/`rows`；校验失败：`metric`/`outcome=error`/`error_code`/`request_fp`；执行失败：`metric`/`outcome=error`）。
+- **当前不做二次审批与水印**（PRD Q7 待定）；导出仅限单指标（批量导出未实现，记 §13.3）。
+- 依赖：`org.apache.poi:poi-ooxml:6.0.1`（仅 `lake-service`）。
 
 ## 6. 交互与状态
 
@@ -284,7 +338,7 @@ GROUP BY `dt` ORDER BY `dt` DESC LIMIT 1000
 
 - 首次进入：`onMounted` 调 `GET /api/semantics`，默认选中列表第一个指标（`gmv`）；维度、过滤、SQL、结果均为空。
 - 切换指标：清空已选维度、过滤条件、已预览 SQL 与上次结果（避免旧指标选项残留）。
-- 维度：`el-checkbox-group` 按 `metric.dimensions` 渲染，可多选、可不选（不选＝不分组，聚合返回 1 行）。
+- 维度：`el-checkbox-group` 按 `metric.dimensions` 渲染（当前为 `dt` / `merchant_id` / `category` / `channel`），可多选、可不选（不选＝不分组，聚合返回 1 行）。页面目前只调用单指标 `render`/`query`；批量查询与 Excel 导出为接口能力，未加页面入口（见 §13.3）。
 - 过滤：`+ 加条件` 追加一行（字段默认取 `metric.dimensions[0]`，操作符默认 `eq`，值空）；值在发送前 `trim`，为空的行**不发送**；同字段多条过滤之间 `AND`。
 - 执行指标查询：请求体 `{metric, dimensions, filters, limit: 500}`（页面固定 `limit=500`，**不带 `engine`**）；`running` 期间按钮 loading 且 `run()` 早返回，防重复提交；成功后展示结果卡片（行数、耗时、结果表），失败时清空旧结果并展示 `ErrorNotice`（重试按钮调用 `run`）。
 - 预览 SQL：发送 `{...payload, engine}`，`engine` 由方言下拉决定（`Trino SQL` / `Spark SQL`）；仅把返回 SQL 展示在「生成的 SQL」卡片，不执行、不占配额；切换方言不会自动重新预览，需要再点一次。卡片标题的方言取自**预览成功时的快照**（`sqlEngine`，来自响应 `engine` 或请求 `engine`），因此只切下拉不重新预览时，标题仍与卡片内旧 SQL 一致。
@@ -318,18 +372,20 @@ GROUP BY `dt` ORDER BY `dt` DESC LIMIT 1000
 - **渲染安全**：SQL 仅以纯文本 `<pre>` 展示，不使用 `v-html`；页面不拼接 SQL。
 - **可访问性**：表单项均有 `label`，按钮文案明确；错误区提供重试操作。
 - **响应式**：表单纵向排列，窄屏自然换行；1280px 下表宽可容纳结果列（结果表列 `min-width`：数值列 112、其它列 152，超宽时表格内部横向滚动）。
-- **性能**：目录与渲染无 I/O 不切线程；`query` 阻塞 JDBC 在 blocking 调度器执行；结果行数/字符双重上限（默认 1000 行 / 16 MiB）。
+- **性能**：目录与渲染无 I/O 不切线程；`query` / `query/batch` / `export` 阻塞 JDBC 在 blocking 调度器执行；结果行数/字符双重上限（默认 1000 行 / 16 MiB）。
+- **导出实现**：`lake-service` 引入 Apache POI 6.0.1（`poi-ooxml`）在服务端写 `.xlsx`；不新增前端表格/导出库依赖。
 
 ## 8. 权限、审计与非功能要求
 
 ### 8.1 权限
 
-- `/api/semantics`、`/api/semantics/{metric}`、`/api/semantics/render`、`/api/semantics/query` 全部要求 `QUERY` 角色（`ApiAuthWebFilter.requiredRoles` 只读分支）；无角色 403 `AUTH_INSUFFICIENT_ROLE`，未认证 401 `AUTH_MISSING_CREDENTIALS`。
+- `/api/semantics`、`/api/semantics/{metric}`、`/api/semantics/render`、`/api/semantics/query`、`/api/semantics/query/batch`、`/api/semantics/export` 全部要求 `QUERY` 角色（`ApiAuthWebFilter.requiredRoles` 对 `/api/semantics*` 只读分支映射为 `QUERY`）；无角色 403 `AUTH_INSUFFICIENT_ROLE`，未认证 401 `AUTH_MISSING_CREDENTIALS`。
 - 不提供写接口；`AUDITOR` 不能访问语义接口（实测 403），但可读审计列表（`/api/audit` 同时放行 `QUERY`/`AUDITOR`）与 SQL 原文保险箱（`/api/audit/sql/{eventId}` 仅 `AUDITOR`，且每次读取再记 `audit.text_access`）。
+- 导出（`export`）复用 `QUERY` 角色，**当前不做二次审批/水印/独立权限**（PRD Q7 待定，见 §13.3）；若后续 Q7 要求审批或水印，在控制器前加门控即可，审计已经记 `semantic.export`。
 
-### 8.2 审计口径（`semantic.query`）
+### 8.2 审计口径（`semantic.query` / `semantic.export`）
 
-- 事件来源：仅 `POST /api/semantics/query`；目录、单指标、`render` 不写审计。
+- 事件来源：`POST /api/semantics/query` 与 `POST /api/semantics/query/batch` 写 `semantic.query`；`POST /api/semantics/export` 写独立的 `semantic.export`；目录、单指标、`render` 不写审计。
 - 非高价值事件（不在 `AuditEventWriter` 高价值清单），走异步 `AuditEventWriter.append` 队列，不阻塞响应；队列满时沿用现有丢弃计数 + `audit.dropped` 告警。
 
 | 结局 | 事件字段（除 `AuditService` 自动注入的 `event_id`/`roles`/`client_ip`/`client_ip_source`/`request_id`/`gateway`/`instance_id`） | 原文保险箱 | 配额 |
@@ -337,6 +393,8 @@ GROUP BY `dt` ORDER BY `dt` DESC LIMIT 1000
 | 校验失败（`InvalidSemanticQueryException`） | `metric`（顶层字段 `null` → 空串 `""`，与 `request_fp` 归一规则一致）、`outcome=error`、`error_code=SEMANTIC_QUERY_INVALID`、`request_fp` | 不调用 `save` | 不占 |
 | 执行成功 | `metric`、`sql_fp`（渲染后 SQL 的 SHA-256 前 16 hex）、`rows`（字符串化行数）；**无显式 `outcome` 字段**（与 `query.execute` 带 `outcome=success` 存在差异，见 §13.3） | 调用 `AuditTextStore.save(eventId, actor, ip, sql)`（保险箱开启才落库；`redact=true` 时字符串字面量掩码） | 占 1 个名额 |
 | 执行失败（429/503/400 SQL 失败等） | `metric`、`outcome=error`（**不含 `error_code`/`request_fp`/`sql_fp`**，见 §13.3） | 不调用 `save` | 已尝试占名额，失败后归还 |
+| 批量查询（`semantic.query`） | 成功：`metrics`、`sql_fp`、`rows`；校验失败：`metrics`、`outcome=error`、`error_code`、`request_fp`；执行失败：`metrics`、`outcome=error` | 同单指标 | 同单指标（1 个名额） |
+| 导出成功/失败（`semantic.export`） | 成功：`metric`、`sql_fp`、`rows`（无显式 `outcome`）；校验失败：`metric`、`outcome=error`、`error_code=SEMANTIC_QUERY_INVALID`、`request_fp`；执行失败：`metric`、`outcome=error` | 成功调用 `save`（若保险箱开启）；失败不存 | 同单指标 |
 
 - `request_fp` 规范化规则（校验失败路径，`SemanticController.requestFingerprint`）：
   - 拼接串 = `metric + "\n" + dimensions + "\n" + filters + "\n" + limit + "\n" + engine`，`AuditService.fingerprint`（SHA-256 前 16 hex）。
@@ -345,7 +403,9 @@ GROUP BY `dt` ORDER BY `dt` DESC LIMIT 1000
   - `filters`：每项序列化为 `field=op:value`（三者 `null` → `""`；filter 项为 `null` → `""`），去重 + 字典序排序，`,` 连接；`null` 列表 → `""`。（注意：filter 项为 `null` 在指纹里归一为 `""` 只是指纹规则，校验仍拒绝并返回 400 `过滤条件不能为空`。）
   - `limit`：`null` → `""`，否则十进制字符串（不替换成默认 1000）。
   - 五个字段全 `null`（或请求对象本身为 `null`）时拼接串为 `"\n\n\n\n"`，指纹为 `AuditService.fingerprint("\n\n\n\n")`；这里说的是**请求对象为 `null` 或五个顶层字段全为 `null`**，不是「`limit` 为 `null`」这类单字段为空。
-- 指标：`LakeMetrics.queryExecuted` 同时为语义查询记录 `lake.query.executed{outcome}`、`lake.query.duration`、`lake.query.rows`（与 `/api/query` 共用指标）。
+- 批量查询 `request_fp` 规则（`SemanticController.batchRequestFingerprint`）：拼接串 = `metrics + "\n" + dimensions + "\n" + filters + "\n" + limit`，其中 `metrics` 保序去重（顺序影响 SELECT 列顺序）、`dimensions` 去重排序、`filters` 同单指标规则、`limit` `null` → `""`；`null` → 空串；请求对象 `null` 或字段全空时为 `"\n\n\n"`。
+- 导出校验失败的 `request_fp` 与单指标 `query` 校验失败完全相同（`requestFingerprint`，含 `engine` 段）。
+- 指标：`LakeMetrics.queryExecuted` 同时为语义查询/批量/导出记录 `lake.query.executed{outcome}`、`lake.query.duration`、`lake.query.rows`（与 `/api/query` 共用指标）。
 - 原文保险箱细则与开关见 §1.2 #12；读取接口与保留期由 `AuditTextStore` / 审计保留期作业管理。
 
 ### 8.3 查询配额与资源
@@ -354,7 +414,7 @@ GROUP BY `dt` ORDER BY `dt` DESC LIMIT 1000
 - 执行使用现有 `trinoJdbc` 池（`pool-size` 默认 8）；超时 `timeout-seconds` 默认 60；只读守卫 `SqlGuard.requireReadOnly`（单条 `select/with/show/describe/explain`，`allow-writes=false` 时拒绝写语句）。
 - 结果截断：`max-rows`（默认 1000）与 `max-result-chars`（默认 16 MiB）任一触顶即 `truncated=true` 并提前停止读取。
 
-### 8.4 新增指标/维度流程（P0 扩展准备，未在本迭代新增）
+### 8.4 新增指标/维度流程（P0；渠道维度已按此落地，其他维度/指标待 Q4 评审）
 
 1. 在 `platform-common/.../common/semantic/SemanticCatalog.java` 的 `METRICS` 增加/修改 `MetricDefinition`（`name`/`label`/`description`/`source`/`measure`/`dimensions`）。
 2. 同步 `SemanticCatalogTest`（来源表白名单、中文名、描述、维度）与 `SemanticSqlRendererTest`（口径表达式、过滤示例）；若口径与 `sql/adhoc/*.sql` 有重叠（如 `refund_rate` ↔ `01_daily_revenue.sql`），同步外部脚本注释与表达式。
@@ -382,10 +442,13 @@ GROUP BY `dt` ORDER BY `dt` DESC LIMIT 1000
 - [x] **I10** 语义查询成功/校验失败/执行失败都尽力写 `semantic.query` 审计：成功含 `metric`、`sql_fp`、`rows`；校验失败含 `metric`、`outcome=error`、`error_code=SEMANTIC_QUERY_INVALID`、`request_fp` 且无 `sql_fp`；执行失败含 `metric`、`outcome=error`。事件为非高价值异步队列（队列满丢弃计数告警）。
 - [x] **I11** 校验失败 `request_fp` 按 §8.2 固定拼接规则归一（维度/过滤去重排序、`null` → 空串、`limit` 不套默认值）；请求对象为 `null` 或五个顶层字段全为 `null` 时为 `"\n\n\n\n"` 的指纹；校验失败事件的 `metric` 字段 `null` 归一为空串；同请求多次访问指纹稳定。
 - [x] **I12** SQL 原文保险箱：成功查询在 `lake.audit.sql-capture-enabled=true` 且配好 `LAKE_AUDIT_KEY` 时按 `eventId` 保存加密原文（`redacted=true` 掩码字符串字面量），`AUDITOR` 通过 `GET /api/audit/sql/{eventId}` 可读且每次读取再记 `audit.text_access`；保险箱关闭或记录过期返回 404 `AUDIT_SQL_TEXT_NOT_FOUND`，校验失败/执行失败不保存原文。
-- [x] **I13** 鉴权：四个 `/api/semantics*` 接口需要 `QUERY` 角色；`auditor`（无 `QUERY`）→ 403 `AUTH_INSUFFICIENT_ROLE`，未认证 → 401 `AUTH_MISSING_CREDENTIALS`；`viewer`/`operator` → 200。
+- [x] **I13** 鉴权：六个 `/api/semantics*` 接口（目录、单指标、render、query、query/batch、export）都需要 `QUERY` 角色；`auditor`（无 `QUERY`）→ 403 `AUTH_INSUFFICIENT_ROLE`，未认证 → 401 `AUTH_MISSING_CREDENTIALS`；`viewer`/`operator` → 200。
 - [x] **I14** 指标字典单一事实源由测试锁死：`SemanticCatalogTest` 断言 5 个指标来源均为 `gold_daily_revenue`、名称集合、中文名与描述（含 `buyers` 文案与维度）。
 - [x] **I15** `refund_rate` 口径与 `sql/adhoc/01_daily_revenue.sql` 一致（`SUM(refund_amount) / NULLIF(SUM(gmv), 0)`，0~1 比例，防除零），口径注释互相指向（人工核对，无跨文件自动测试）。
 - [x] **I16** 指标来源均为聚合表 `gold_daily_revenue`（无明细敏感列）；任何明细来源扩展须经 `MaskingCatalog` 按角色解析并补测试（当前由 `SemanticCatalogTest` + 代码结构保证）。
+- [x] **I17** 渠道维度（T7 P0）：`gold_daily_revenue` 粒度含 `channel`（由 silver 的 `user_id` 哈希派生：`APP`/`MINI_APP`/`WEB`）；5 个指标维度白名单含 `channel`；`render`/`query` 按 `channel` 分组与 `channel=APP` 过滤可用；存量 gold 表由 InitJob 跑 V14 补列（历史分区需重跑 transform 重算，见 §13.3）。单元测试：`SemanticCatalogTest`（维度锁定）、`SemanticSqlRendererTest.渠道维度可分组可过滤`、`TransformSqlTest`、`IcebergLocalRoundTripTest`（gold channel 非 NULL）。
+- [x] **I18** 批量指标查询（T7 P1）：`POST /api/semantics/query/batch` 接受 1~5 个指标（不重复、同来源表），与单指标共用白名单与 limit，合成一条 Trino SQL 且只占 1 个配额；审计写 `semantic.query`（`metrics` 字段 + `sql_fp`/`rows`，校验失败 `outcome=error`/`error_code`/`request_fp`）；单测：`SemanticSqlRendererTest` 2 例 + `SemanticControllerTest` 2 例。
+- [x] **I19** Excel 导出（T7 P1）：`POST /api/semantics/export` 用 POI 6.0.1 生成 `.xlsx`（表头 + 行，字符串原样写入、null 留空），响应 xlsx MIME + attachment 文件名（UTC 时间戳）；走同一配额/校验/原文保险箱，写 `semantic.export` 审计；无审批/水印（Q7 待定）；单测：`SemanticExportWriterTest` + `SemanticControllerTest` 2 例（校验失败审计、文件名安全字符）。
 
 **页面级**（编号 `P*`）
 
@@ -407,20 +470,23 @@ GROUP BY `dt` ORDER BY `dt` DESC LIMIT 1000
 | 执行引擎 | `/api/semantics/query` 固定 Trino；`engine=spark` 仅 `render` 产出 SQL 供跨引擎下推 | 已确认 |
 | 白名单校验 | 维度/过滤字段/操作符/表名/值类型全部由 `SemanticSqlRenderer` 校验；Controller 把 `IllegalArgumentException` 翻成 400 `SEMANTIC_QUERY_INVALID` | 已确认 |
 | `limit` 上限 | 未传/≤0 用 `max-rows`（默认 1000）；渲染器硬上限 1000；执行侧再按 `max-rows` 与字符预算截断（已知边界：即使配置 `max-rows > 1000`，渲染器仍夹到 1000） | 已确认（配置上限边界见 §13.3） |
-| 审计事件 | 只有 `/api/semantics/query` 写 `semantic.query`（非高价值、异步）；校验失败也写（`outcome=error`/`error_code`/`request_fp`）；目录与 render 不写 | 已确认 |
-| 原文保险箱 | 默认关闭（`lake.audit.sql-capture-enabled=false`）；开启需 `LAKE_AUDIT_KEY`；`AUDITOR` 可读且读取再记 `audit.text_access` | 已确认 |
-| 角色 | `/api/semantics*` 需 `QUERY`；`AUDITOR` 不开放语义接口 | 已确认 |
-| 指标/维度扩展（P0） | 流程见 §8.4；本迭代未新增，待口径评审后按流程排期 | 待排期（P0，未新增） |
-| 批量指标查询（P1） | 一次请求多指标共享维度与过滤，避免多次往返；涉及配额口径与审计字段扩展 | 待排期（P1） |
-| Excel 导出（P1） | 导出行为需独立审计事件与权限边界（PRD Q7） | 待排期（P1） |
+| 审计事件 | `query` / `query/batch` 写 `semantic.query`（非高价值、异步）；校验失败也写（`outcome=error`/`error_code`/`request_fp`）；`export` 写独立 `semantic.export`；目录与 render 不写 | 已确认 |
+| 原文保险箱 | 默认关闭（`lake.audit.sql-capture-enabled=false`）；开启需 `LAKE_AUDIT_KEY`；`AUDITOR` 可读且读取再记 `audit.text_access`；`query` / `query/batch` / `export` 成功都调用 `save` | 已确认 |
+| 角色 | `/api/semantics*`（六个接口）需 `QUERY`；`AUDITOR` 不开放语义接口；导出不另设高门槛 | 已确认 |
+| 渠道来源（T7 P0） | **按 `user_id` 哈希派生（demo 口径）**：`PMOD(HASH(user_id),3)` → `APP`/`MINI_APP`/`WEB`（同 V2b）；gold 粒度扩为 `(dt, merchant_id, category, channel)`，buyers 人次按更细粒度求和 | 已确认（2026-12-22） |
+| 批量指标查询（P1） | 已实现：`POST /api/semantics/query/batch`，1~5 个不重复同源指标合成一条 SQL，占 1 个配额，审计 `semantic.query` + `metrics` | **已完成（T7）** |
+| Excel 导出（P1） | 已实现：`POST /api/semantics/export`（POI 6.0.1 服务端生成 `.xlsx`）；**不做二次审批与水印**；写 `semantic.export` 审计；仅单指标导出 | **已完成（T7；审批/水印待 Q7）** |
+| 指标/维度扩展（P0） | 渠道维度已落地（流程见 §8.4）；其他指标/维度待口径评审 Q4 后按流程新增 | 已实现渠道维度（其余待排期） |
 | 敏感明细来源 | 若指标来源改为明细表，必须经 `MaskingCatalog` + 角色解析并补测试 | 约束已定（未触发） |
 
 ## 11. 参考文件
 
 - PRD：`docs/应用场景产品需求文档.md` §3.2
 - 指标目录（单一事实源）：`platform-common/src/main/java/com/demo/lake/common/semantic/SemanticCatalog.java`、`MetricDefinition.java`、`SemanticFilter.java`
-- SQL 渲染器：`platform-common/src/main/java/com/demo/lake/common/semantic/SemanticSqlRenderer.java`
-- 三层表定义：`platform-common/src/main/resources/sql/ddl/30_gold_daily_revenue.sql`
+- SQL 渲染器：`platform-common/src/main/java/com/demo/lake/common/semantic/SemanticSqlRenderer.java`（含 `renderBatch`）
+- 三层表定义：`platform-common/src/main/resources/sql/ddl/30_gold_daily_revenue.sql`、`20_silver_orders.sql`
+- 渠道迁移与转换：`platform-common/src/main/resources/sql/migrate/V14__gold_add_channel.sql`、`sql/transform/silver_to_gold.sql`、`platform-common/src/main/java/com/demo/lake/common/catalog/{Migrations,TransformSql}.java`、`spark-batch/.../job/InitJob.java`（`prepareGold`）
+- Excel 导出：`lake-service/src/main/java/com/demo/lake/server/query/service/SemanticExportWriter.java`、`lake-service/pom.xml`（`org.apache.poi:poi-ooxml:6.0.1`）
 - 口径对齐脚本：`sql/adhoc/01_daily_revenue.sql`
 - 语义接口：`lake-service/src/main/java/com/demo/lake/server/controller/SemanticController.java`
 - 查询执行与配额：`lake-service/src/main/java/com/demo/lake/server/query/service/{QueryService,QueryQuotaService,SqlGuard,InvalidSemanticQueryException}.java`、`query/model/QueryResult.java`
@@ -429,7 +495,7 @@ GROUP BY `dt` ORDER BY `dt` DESC LIMIT 1000
 - 错误码：`lake-service/src/main/java/com/demo/lake/server/exception/{ErrorCode,ApiExceptionHandler,ErrorMapper}.java`、`docs/ERROR_CODES.md`（由 `ErrorCodeDocsTest` 生成，不要手改）
 - 脱敏目录：`platform-common/src/main/java/com/demo/lake/common/governance/MaskingCatalog.java`、`docs/SECURITY.md`
 - 前端页面与路由：`lake-ui/src/views/SemanticView.vue`、`lake-ui/src/router.js`、`lake-ui/src/components/AppShell.vue`、`lake-ui/src/api.js`、`lake-ui/src/components/{ResultTable,ErrorNotice}.vue`
-- 测试：`platform-common/src/test/java/com/demo/lake/common/semantic/{SemanticCatalogTest,SemanticSqlRendererTest}.java`、`lake-service/src/test/java/com/demo/lake/server/controller/SemanticControllerTest.java`、`query/service/{QueryQuotaServiceTest,QueryServiceTest,SqlGuardTest}.java`、`security/ApiAuthWebFilterTest.java`、`observability/**`
+- 测试：`platform-common/src/test/java/com/demo/lake/common/semantic/{SemanticCatalogTest,SemanticSqlRendererTest}.java`、`lake-service/src/test/java/com/demo/lake/server/controller/SemanticControllerTest.java`、`query/service/{QueryQuotaServiceTest,QueryServiceTest,SqlGuardTest,SemanticExportWriterTest}.java`、`security/ApiAuthWebFilterTest.java`、`observability/**`、`spark-batch/.../IcebergLocalRoundTripTest.java`
 - 验收留档截图：`.freepi/screenshots/semantics-1280.png`（真实服务 1280×900）
 - 相关交接说明：`docs/经营报表看板开发交接说明.md`（§3.1，T1/T3 与本文件衔接）
 - 规范：`AGENTS.md`、`docs/CODING_STANDARDS.md`、`docs/NAMING.md`、`docs/TIME_SEMANTICS.md`、`docs/REACTIVE.md`
@@ -439,12 +505,14 @@ GROUP BY `dt` ORDER BY `dt` DESC LIMIT 1000
 | 任务 | 范围 | 涉及文件/测试 | 门禁 | 状态 |
 |---|---|---|---|---|
 | T1 语义查询校验失败审计补齐（P0，已并入报表迭代） | `SemanticController.query()` 中 `sql(request, TRINO)` 同步抛 `InvalidSemanticQueryException` 时也要留痕：`metric`、`outcome=error`、`error_code=SEMANTIC_QUERY_INVALID`、归一化 `request_fp`；不占配额、不发 Trino、不存原文；`request_fp = fingerprint(metric + "\n" + sorted(distinct dimensions, ",") + "\n" + sorted(distinct filters "field=op:value", ",") + "\n" + limit + "\n" + engine)`（`null` → `""`）；评审补丁：`filters` 含 `null` 项在 `sql()` 内判空抛 `InvalidSemanticQueryException`（`过滤条件不能为空`，避免 NPE/500 且保证留痕）、校验失败事件 `metric` 为 `null` 时归一为空串 | `SemanticController`、`SemanticControllerTest`（新增 5 例：失败留痕、指纹规范化、空字段归一、过滤条件含 `null`、校验失败 `metric` 空值归一） | `bin/test.sh -pl lake-service -Dtest=SemanticControllerTest` | **已完成** |
-| T2 指标文案与来源锁死（P0，已并入报表迭代） | `buyers` 中文名改「下单人次」、描述改「按 (dt, merchant_id, category) 分组的下单用户数之和（跨分组为下单人次，非去重人数）」；新增 `SemanticCatalogTest` 锁死 5 个指标来源均为 `gold_daily_revenue`、中文名与描述 | `SemanticCatalog`、`SemanticCatalogTest` | `bin/test.sh -pl platform-common -Dtest=SemanticCatalogTest` | **已完成** |
+| T2 指标文案与来源锁死（P0，已并入报表迭代） | `buyers` 中文名改「下单人次」、描述改「按 (dt, merchant_id, category, channel) 分组的下单用户数之和（跨分组为下单人次，非去重人数）」（T7 渠道维度后含 `channel`）；新增 `SemanticCatalogTest` 锁死 5 个指标来源均为 `gold_daily_revenue`、中文名与描述 | `SemanticCatalog`、`SemanticCatalogTest` | `bin/test.sh -pl platform-common -Dtest=SemanticCatalogTest` | **已完成** |
 | T3 指标目录与双方言渲染（既有基线） | `GET /api/semantics`、`GET /api/semantics/{metric}`、`POST /api/semantics/render`；白名单校验、Trino/Spark 引号差异、`limit` 夹取 | `SemanticController`、`SemanticSqlRenderer`、`SemanticSqlRendererTest`、`SemanticControllerTest` | 共同门禁 | **已完成（既有）** |
 | T4 受控查询与配额/审计/保险箱（既有基线） | `POST /api/semantics/query` 固定 Trino，走 `queryWithQuota` + `SqlGuard` + 截断 + `semantic.query` 审计 + 原文保险箱 | `SemanticController`、`QueryService`、`QueryQuotaService`、`AuditService`、`AuditTextStore`、`QueryQuotaServiceTest`、`QueryServiceTest` | 共同门禁 + `bin/smoke.sh` | **已完成（既有）** |
 | T5 控制台「指标」页（既有基线） | `#/semantics`：指标下拉/描述、维度复选、过滤行、执行查询、方言下拉 + 预览 SQL、结果表与错误态 | `lake-ui/src/views/SemanticView.vue`、`router.js`、`AppShell.vue`、`api.js` | `npm --prefix lake-ui run lint && typecheck && test && build` + 1280px 目视 | **已完成（既有）** |
 | T6 交接说明核对与实测（本次） | 核对代码/接口/页面与 PRD §3.2，补真实服务联调、原文保险箱开关实测、1280px 目视与门禁记录（§13） | 本文件 | 评审 | **已完成（本文档）** |
-| T7 指标/维度扩展（P0）；批量查询、Excel 导出（P1） | 按 §8.4 流程新增评审通过的指标/维度；批量指标返回、导出与独立审计事件需单独设计（配额口径、错误码、权限边界 PRD Q7） | 新增模型/接口/测试；`docs/ERROR_CODES.md` 若加错误码需重新生成 | 对应 PR 门禁 | **待排期** |
+| T7a 渠道维度扩展（P0） | 渠道来源按 `user_id` 哈希派生（demo 口径）；`gold_daily_revenue` 加 `channel` 并扩粒度；5 个指标维度加 `channel`；V14 迁移 + InitJob `prepareGold`；gold 粒度变化同步文档与测试 | `30_gold_daily_revenue.sql`、`silver_to_gold.sql`、`TransformSql`、`Migrations`、`V14__gold_add_channel.sql`、`InitJob`、`SemanticCatalog`、`SemanticCatalogTest`、`SemanticSqlRendererTest`、`TransformSqlTest`、`IcebergLocalRoundTripTest` | `bin/test.sh -pl platform-common` + `bin/test.sh -pl spark-batch` | **已完成（2026-12-22）** |
+| T7b 批量指标查询（P1） | `SemanticSqlRenderer.renderBatch`；`POST /api/semantics/query/batch`（`metrics` 1~5 不重复同源；占 1 个配额；审计 `semantic.query` + `metrics` + `request_fp`） | `SemanticSqlRenderer`、`SemanticController`、`SemanticSqlRendererTest`、`SemanticControllerTest` | `bin/test.sh -pl platform-common` + `bin/test.sh -pl lake-service` | **已完成（2026-12-22）** |
+| T7c Excel 导出（P1） | 引入 POI 6.0.1；`SemanticExportWriter`；`POST /api/semantics/export`（单指标，写 `semantic.export` 审计；不做审批/水印，Q7 待定） | `lake-service/pom.xml`、`SemanticExportWriter`、`SemanticController`、`SemanticExportWriterTest`、`SemanticControllerTest` | `bin/test.sh -pl lake-service` + `mvn -B -ntp validate` | **已完成（2026-12-22；审批/水印待 Q7）** |
 
 > 合并前总门禁（每个 PR 都跑）：`mvn -B -ntp validate`、`bin/test.sh -pl lake-service`、`bin/test.sh -pl platform-common -Dtest=TimeSemanticsGuardTest,SemanticCatalogTest`；前端任务另跑 `npm --prefix lake-ui run lint && typecheck && test && build`。
 
@@ -458,11 +526,13 @@ GROUP BY `dt` ORDER BY `dt` DESC LIMIT 1000
 | 评审补丁（2026-12-22） | ① `filters` 含 `null` 元素 → 400 `过滤条件不能为空` + 校验失败审计（不再 NPE/500）；② 校验失败审计 `metric` 的 `null` 归一为空串，与 `request_fp` 一致；③ 前端 SQL 卡片标题改用预览时的方言快照（切换下拉不再与卡片内 SQL 不一致）；④ 目录加载失败时 `ErrorNotice` 重试重新拉取目录；新增 `SemanticView.test.js`（2 例）。 | I6, I10, I11, P5, P8 |
 | 指标文案与来源锁死（报表迭代 T3） | `buyers` 中文名/描述统一「下单人次」口径；新增 `SemanticCatalogTest` 锁死 5 指标来源/中文名/描述/维度。 | I1, I14, I15 |
 | 目录/渲染/查询/页面（既有基线） | 4 个 `/api/semantics*` 接口 + `#/semantics` 页面 + 配额/只读守卫/截断/审计/原文保险箱链路均已在库；本次核对无功能缺口需补代码（除经营报表迭代已完成的 T1/T3）。 | I2–I9, I12, I13, I16, P1–P8 |
+| T7 交付（2026-12-22） | ① **渠道维度（P0）**：gold 加 `channel` 并扩粒度为 `(dt, merchant_id, category, channel)`，由 silver `user_id` 哈希派生（demo 口径：APP/MINI_APP/WEB），V14 迁移 + InitJob `prepareGold`，`SemanticCatalog` 5 指标维度加 `channel`；② **批量指标查询（P1）**：`POST /api/semantics/query/batch`（1~5 个不重复同源指标，合成一条 SQL，占 1 个配额，`semantic.query` + `metrics` 审计）；③ **Excel 导出（P1）**：POI 6.0.1 + `SemanticExportWriter` + `POST /api/semantics/export`（单指标 xlsx，`semantic.export` 审计，无审批/水印待 Q7）。测试：platform-common 110（含新增 3 例 renderer）、spark-batch 136、lake-service 501（含新增 `SemanticControllerTest` 4 例与 `SemanticExportWriterTest` 1 例）。 | I17, I18, I19 |
 
 ### 13.2 本次核对与实测（2026-12-22）
 
 - **自动化门禁**（本次会话复跑）：`mvn -B -ntp validate` 通过；`bin/test.sh -pl lake-service` 全量 **496/496** 通过（含 ArchUnit、`SemanticControllerTest`、`QueryQuotaServiceTest`、`QueryServiceTest`、`SqlGuardTest`；补丁前 494 + 评审补丁新增 2 个 `SemanticControllerTest` 用例 = 496）；`bin/test.sh -pl platform-common -Dtest=TimeSemanticsGuardTest,SemanticCatalogTest` 5/5 通过；`npm --prefix lake-ui run lint && typecheck && test`（36/36）与 `build` 通过。
 - **评审补丁复跑**：`bin/test.sh -pl lake-service -Dtest=SemanticControllerTest` → 8/8 通过；`bin/test.sh -pl lake-service` 全量 → **496/496** 通过；`npm --prefix lake-ui run test` → 38/38 通过（含新增 `SemanticView.test.js` 2 例：目录加载失败重试重新拉目录、`limit=500` 无 `engine` 查询 + 预览方言快照标题）。
+- **T7 复跑（2026-12-22）**：`mvn -B -ntp validate` 通过；`bin/test.sh -pl platform-common` → **110/110**（含 `SemanticCatalogTest` 3、`SemanticSqlRendererTest` 7、`TransformSqlTest` 6）；`bin/test.sh -pl spark-batch` → **136/136**（含 `IcebergLocalRoundTripTest` 验证 gold `channel` 非 NULL）；`bin/test.sh -pl lake-service` → **501/501**（含 `SemanticControllerTest` 12、`SemanticExportWriterTest` 1）。注：渠道维度与批量/导出未重跑真实 Trino/服务联调与导出下载验收（仅单测 + 真实 Spark/Iceberg 集成测试）。
 - **真实服务联调**（`bin/lake-service.sh start`，`/actuator/health` UP，Trino 在 `http://localhost:8080`，`iceberg.lake.gold_daily_revenue` 最大 `dt=2026-12-22`）：
   - `GET /api/semantics`（`viewer`）→ 200，5 个指标；`buyers` 为「下单人次」+ 跨分组人次描述，5 个指标 `source=gold_daily_revenue`、`measure` 与 `dimensions=[dt,merchant_id,category]` 与 §4.2 一致。
   - `GET /api/semantics/gmv` → 200；`GET /api/semantics/nope` → 400 `SEMANTIC_QUERY_INVALID`（`没有这个指标: nope`）。
@@ -479,8 +549,11 @@ GROUP BY `dt` ORDER BY `dt` DESC LIMIT 1000
 - **原文可能留孤儿**：`SemanticController` 成功路径用 `auditService.record(...)`（非 `recordIfEnqueued`），队列满时事件被丢弃但 `return eventId` 仍会调 `AuditTextStore.save`，保险箱开启时可能留下没有事件的原文；与 `query.execute` 同口径（`report.query` 已改用 `recordIfEnqueued`），第一版接受，后续建议对齐。
 - **`limit` 硬上限 1000**：`SemanticSqlRenderer` 把 `limit` 夹在 `[1, 1000]`，不读 `lake.query.max-rows`；即使把 `max-rows` 调到 >1000，语义查询 SQL 仍最多 1000 行。若需支持更高上限需同步改渲染器与单测。
 - **`dt` 只校验格式**：`yyyy-MM-dd` 正则不校验日历合法性（如 `2026-13-99` 会发到 Trino 报 400 `QUERY_SQL_FAILED`，而非语义层 400 `SEMANTIC_QUERY_INVALID`）；第一版接受。
-- **测试覆盖缺口**：`SemanticControllerTest` 未覆盖查询成功路径（`queryWithQuota`/指标/原文保存）与执行失败审计；`ApiAuthWebFilterTest` 没有 `/api/semantics*` → `QUERY` 的独立断言（依赖与 `/api/query` 共用的 `if` 分支，已用真实服务 401/403 实测补证）；`SemanticView.vue` 目前有 `SemanticView.test.js` 2 例（目录加载失败重试、查询 payload + 预览方言快照），其余页面状态（错误码分支、切换指标清空等）仍以真实页面目视核对为主；`refund_rate` 与 `sql/adhoc/01_daily_revenue.sql` 的一致性靠注释与人工核对，无跨文件自动测试。
+- **测试覆盖缺口**：`SemanticControllerTest` 未覆盖单指标/批量/导出的成功路径（`queryWithQuota`/指标/原文保存/xlsx 响应）与执行失败审计；`ApiAuthWebFilterTest` 没有 `/api/semantics*` → `QUERY` 的独立断言（依赖与 `/api/query` 共用的 `if` 分支，已用真实服务 401/403 实测补证）；`SemanticView.vue` 目前有 `SemanticView.test.js` 2 例（目录加载失败重试、查询 payload + 预览方言快照），其余页面状态（错误码分支、切换指标清空等）仍以真实页面目视核对为主；`refund_rate` 与 `sql/adhoc/01_daily_revenue.sql` 的一致性靠注释与人工核对，无跨文件自动测试。
 - **页面小瑕疵（共用组件，非本页专属）**：`ResultTable` 序号列 `width=52` 但表头内容宽 62，表头出现 10px 内部滚动；结果卡片头与 `ResultTable` 头部都显示「行数 · 耗时」（元信息重复）。属既有 `ResultTable` 共用样式，可在统一整表样式时一并处理。
 - **页面行为细节**：页面请求固定 `limit=500`、不带 `engine`（`engine` 仅预览发送）；预览失败时 `ErrorNotice` 的重试按钮调用 `run()` 执行查询而非重新预览（200 后不补齐预览，需再点「预览 SQL」）；无 URL 持久化与自动轮询。
 - **已修复（评审补丁，2026-12-22）**：`filters` 含 `null` 元素曾触发 NPE/500 且漏写校验失败审计（现 400 + 留痕）；校验失败审计 `metric=null` 曾存字符串 `"null"`（现归一空串）；切换方言下拉后 SQL 卡片标题曾跟下拉变化而与卡片内 SQL 不一致（现用预览时方言快照）；目录加载失败时重试按钮曾因 `metricName` 为空早返回而无效（现重新拉取目录）。
-- **未实现的 PRD 项**：指标/维度扩展（P0，未新增任何指标维度）、批量指标查询（P1）、Excel 导出（P1）均待排期，见 §10。
+- **渠道维度为 demo 口径**：`channel` 由 `user_id` 哈希派生（APP/MINI_APP/WEB），不是真实上游渠道数据；gold 粒度由 `(dt, merchant_id, category)` 扩为四维后：`buyers`（下单人次）会因同一用户跨渠道分别计入而变大，`06_gold_row_count`（相邻日行数比 >2 倍告警）在粒度切换当天可能命中 WARN（新环境两侧都是新粒度不会触发）。
+- **存量 gold 表历史分区需重算**：老表经 InitJob V14 `ADD COLUMNS` 后历史分区 `channel=NULL`；gold 是聚合表无法靠 UPDATE 拆分渠道，需重跑 transform（覆盖对应日期窗口，如 `bin/dev-batch.sh --job transform --days <覆盖天数>` 或逐日回填）重算，否则旧分区按 channel 分组/过滤看不到数据。
+- **批量/导出的残余**：① 前端未加批量指标选择与导出按钮（PRD 功能 5/6 只要求接口）；② 导出仅支持单指标 `SemanticRequest`，不支持批量导出；③ 导出无二次审批、水印与独立角色/权限（PRD Q7 待定），每次导出只写 `semantic.export` 审计；④ 导出与 `/query` 共用 1000 行硬上限，无异步大导出；⑤ `semantic.export` 成功事件与 `semantic.query` 一样无显式 `outcome=success`，执行失败事件只有 `metric`+`outcome=error`。
+- **T7 未做真实联调项**：渠道维度仅经单测 + Spark/Iceberg 集成测试验证，未在真实服务上跑 `channel` 分组/过滤；批量查询与导出未做真实 Trino/端点实测（导出 xlsx 仅单测读回验证）；`SemanticControllerTest` / `SemanticExportWriterTest` 未覆盖批量与导出的成功路径（依赖 `QueryService` 难以单测）。

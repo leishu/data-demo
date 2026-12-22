@@ -52,6 +52,7 @@ public final class SqlResources {
     public static final String MIGRATE_COL_FINISHED_MS = "sql/migrate/_col_finished_ms.sql";
     public static final String MIGRATE_SILVER_ADD_CHANNEL = "sql/migrate/V2a__silver_add_channel.sql";
     public static final String MIGRATE_SILVER_BACKFILL_CHANNEL = "sql/migrate/V2b__silver_backfill_channel.sql";
+    public static final String MIGRATE_GOLD_ADD_CHANNEL = "sql/migrate/V14__gold_add_channel.sql";
     public static final String MIGRATE_BRONZE_ADD_RUN_ID = "sql/migrate/V3__bronze_add_run_id.sql";
     public static final String MIGRATE_BRONZE_ADD_COLUMNS = "sql/migrate/V4__bronze_add_columns.sql";
     public static final String MIGRATE_BATCH_RUNS_ADD_RUN_META = "sql/migrate/V5__ops_batch_runs_add_run_meta.sql";
@@ -107,7 +108,7 @@ public final class SqlResources {
             QUALITY_SILVER_STATUS_DOMAIN, QUALITY_SILVER_LOOKUP_DOMAIN, QUALITY_GOLD_SHARE_ANOMALY,
             MIGRATE_BATCH_RUNS_ADD, MIGRATE_BATCH_RUNS_BACKFILL,
             MIGRATE_COL_STARTED_MS, MIGRATE_COL_FINISHED_MS,
-            MIGRATE_SILVER_ADD_CHANNEL, MIGRATE_SILVER_BACKFILL_CHANNEL,
+            MIGRATE_SILVER_ADD_CHANNEL, MIGRATE_SILVER_BACKFILL_CHANNEL, MIGRATE_GOLD_ADD_CHANNEL,
             MIGRATE_BRONZE_ADD_RUN_ID, MIGRATE_BRONZE_ADD_COLUMNS,
             MIGRATE_BRONZE_ADD_SOURCE_DT, MIGRATE_BRONZE_BACKFILL_SOURCE_DT,
             MIGRATE_DATA_READINESS_ADD_SCAN_COLUMNS,

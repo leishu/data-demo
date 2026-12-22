@@ -73,9 +73,9 @@ public final class TransformSql {
     }
 
     private static final String GOLD_COLUMNS =
-            "  dt, merchant_id, category, order_cnt, buyer_cnt, gmv, refund_amount, net_revenue, updated_at";
+            "  dt, merchant_id, category, channel, order_cnt, buyer_cnt, gmv, refund_amount, net_revenue, updated_at";
     private static final String GOLD_COLUMNS_DAY =
-            "  merchant_id, category, order_cnt, buyer_cnt, gmv, refund_amount, net_revenue, updated_at";
+            "  merchant_id, category, channel, order_cnt, buyer_cnt, gmv, refund_amount, net_revenue, updated_at";
 
     /**
      * DWD -&gt; ADS 日常：按天/商户/品类重算汇总。
@@ -88,8 +88,8 @@ public final class TransformSql {
      * 「耗时＝完成−到达」对历史日被放大成重算时间。收窄到同一个 {@code days} 窗口后，
      * 窗口外的分区不再被触碰，其 {@code updated_at} 才真的是「这一天最后一次被处理」。</p>
      *
-     * <p>注意：buyer_cnt 是 (dt, 商户, 品类) 粒度下的去重用户数，跨行相加得到的是“人次”，
-     * 不是全站去重买家数。</p>
+     * <p>注意：buyer_cnt 是 (dt, 商户, 品类, 渠道) 粒度下的去重用户数，跨行相加得到的是“人次”，
+     * 不是全站去重买家数。渠道由 silver 的 user_id 哈希派生（demo 口径，见 silver_to_gold.sql）。</p>
      */
     public static String rebuildGold(PlatformConfig platformConfig, int days) {
         if (days <= 0) {

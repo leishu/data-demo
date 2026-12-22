@@ -97,7 +97,7 @@ class TransformSqlTest {
         assertTrue(daily.contains("event_time >= CURRENT_DATE() - INTERVAL 6 DAYS "
                 + "AND event_time < CURRENT_DATE() + INTERVAL 1 DAY AND status <> 'CANCELLED'"), daily);
         assertFalse(daily.contains("PARTITION ("), "日常不应该写死分区");
-        assertTrue(daily.contains("  dt, merchant_id, category, order_cnt"), daily);
+        assertTrue(daily.contains("  dt, merchant_id, category, channel, order_cnt"), daily);
         assertFalse(daily.contains("TIMESTAMP '"), "日常不能带回填谓词");
 
         // 全量入口只给一次性重建与夹具用：它没有窗口，会把所有 dt 的 updated_at 刷成同一时刻

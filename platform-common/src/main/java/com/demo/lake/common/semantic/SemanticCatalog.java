@@ -9,7 +9,7 @@ import java.util.List;
 @UtilityClass
 public final class SemanticCatalog {
 
-    private static final List<String> GOLD_DIMENSIONS = List.of("dt", "merchant_id", "category");
+    private static final List<String> GOLD_DIMENSIONS = List.of("dt", "merchant_id", "category", "channel");
 
     public static final List<MetricDefinition> METRICS = List.of(
             new MetricDefinition("gmv", "成交总额", "有效订单的 GMV 之和",
@@ -17,7 +17,7 @@ public final class SemanticCatalog {
             new MetricDefinition("orders", "有效订单数", "计入口径的订单数之和",
                     LakeTables.GOLD_DAILY_REVENUE, "SUM(order_cnt)", GOLD_DIMENSIONS),
             new MetricDefinition("buyers", "下单人次",
-                    "按 (dt, merchant_id, category) 分组的下单用户数之和（跨分组为下单人次，非去重人数）",
+                    "按 (dt, merchant_id, category, channel) 分组的下单用户数之和（跨分组为下单人次，非去重人数）",
                     LakeTables.GOLD_DAILY_REVENUE, "SUM(buyer_cnt)", GOLD_DIMENSIONS),
             new MetricDefinition("net_revenue", "净收入", "GMV 扣掉退款后的金额之和",
                     LakeTables.GOLD_DAILY_REVENUE, "SUM(net_revenue)", GOLD_DIMENSIONS),
