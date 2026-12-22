@@ -24,6 +24,7 @@ JSON 异常、鉴权短路、静态资源 404、SSE 首帧前失败都走同一�
 | `QUERY_SQL_INVALID` | 400 | SQL 不合法 | 只允许单条只读语句（select / with / show / describe / explain） | SqlGuard 拒绝：空语句、多语句或非只读关键字 |
 | `QUERY_SQL_FAILED` | 400 | SQL 执行失败 | 按返回的报错信息修正 SQL | Trino 拒绝执行；sqlState / errorCode 见 details |
 | `SEMANTIC_QUERY_INVALID` | 400 | 语义层请求不合法 | 检查 metric / dimensions / filters 是否在指标目录的白名单内 | SemanticCatalog 白名单校验未通过 |
+| `REPORT_RANGE_INVALID` | 400 | 报表查询区间不合法 | from 不能晚于 to，跨度不超过 366 天；rangeDays 只能是 7 或 30 | 报表参数/范围校验未通过：from/to 冲突、跨度超限或 rangeDays 非法 |
 | `QUERY_ENGINE_UNAVAILABLE` | 503 | 查询引擎暂不可用 | 稍后重试；持续失败请联系运维并提供 traceId | 先起 Trino：bin/infra.sh up trino；或改用 bin/trino-query.sh 的本地模式校验 SQL |
 | `QUOTA_EXCEEDED` | 429 | 查询配额已用尽 | 稍后重试，或联系管理员调整配额 | 调大 lake.query 下的 max-concurrent-queries / max-queries-per-minute |
 | `AUTH_MISSING_CREDENTIALS` | 401 | 需要登录 | 提供有效的账号凭据后重试 | 未收到 Basic 凭据；缺失凭据才发 WWW-Authenticate 挑战 |

@@ -172,6 +172,26 @@ export const api = {
   semanticRender: (payload) => request('/api/semantics/render', { method: 'POST', body: payload }),
   semanticQuery: (payload) => request('/api/semantics/query', { method: 'POST', body: payload }),
 
+  /** 经营报表聚合：一次页面加载只发一次请求；payload 为 {rangeDays} 或 {from,to} + 可选筛选 */
+  reportOverview: (payload, signal) =>
+    request('/api/reports/overview', { method: 'POST', body: payload, signal }),
+  /** 商户下拉：最近 90 天窗口 distinct，keyword/limit/offset 分页；不占查询配额 */
+  reportMerchants: ({ keyword = '', limit = 50, offset = 0 } = {}, signal) => {
+    const query = new URLSearchParams()
+    if (keyword) query.set('keyword', keyword)
+    query.set('limit', String(limit))
+    query.set('offset', String(offset))
+    return request(`/api/reports/merchants?${query.toString()}`, { signal })
+  },
+  /** 品类下拉：默认 100/上限 200，与商户同一窗口 */
+  reportCategories: ({ keyword = '', limit = 100, offset = 0 } = {}, signal) => {
+    const query = new URLSearchParams()
+    if (keyword) query.set('keyword', keyword)
+    query.set('limit', String(limit))
+    query.set('offset', String(offset))
+    return request(`/api/reports/categories?${query.toString()}`, { signal })
+  },
+
   runs: (limit = 20) => request('/api/batch/runs', { method: 'POST', body: { limit }, etag: true }),
   run: (id, tail = 40) =>
     request(`/api/batch/runs/${encodeURIComponent(id)}?tail=${tail}`),

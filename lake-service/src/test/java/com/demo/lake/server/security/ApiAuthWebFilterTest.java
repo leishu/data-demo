@@ -39,6 +39,10 @@ class ApiAuthWebFilterTest {
         assertEquals(List.of("QUERY"), ApiAuthWebFilter.requiredRoles("/api/query/stream", HttpMethod.POST));
         assertEquals(List.of("QUERY"), ApiAuthWebFilter.requiredRoles("/api/config", HttpMethod.GET));
         assertEquals(List.of("QUERY"), ApiAuthWebFilter.requiredRoles("/api/governance/assets", HttpMethod.GET));
+        // 经营报表三个入口都要求 QUERY 角色
+        assertEquals(List.of("QUERY"), ApiAuthWebFilter.requiredRoles("/api/reports/overview", HttpMethod.POST));
+        assertEquals(List.of("QUERY"), ApiAuthWebFilter.requiredRoles("/api/reports/merchants", HttpMethod.GET));
+        assertEquals(List.of("QUERY"), ApiAuthWebFilter.requiredRoles("/api/reports/categories", HttpMethod.GET));
         // 采样按角色切脱敏视图：auditor 读基础表明文，必须能进这个端点
         assertEquals(List.of("QUERY", "AUDITOR"),
                 ApiAuthWebFilter.requiredRoles("/api/tables/silver_orders/sample", HttpMethod.GET));

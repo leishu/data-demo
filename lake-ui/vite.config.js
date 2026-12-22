@@ -92,6 +92,8 @@ export default defineConfig({
         // 把 Vue 运行时和单独拆开：升级业务代码时这两个大块还能命中缓存
         manualChunks(id) {
           if (!id.includes('node_modules')) return
+          // ECharts / zrender 体积大且只在经营报表页用：单独成块，不拖慢控制台首屏
+          if (id.includes('echarts') || id.includes('zrender')) return 'echarts'
           if (id.includes('element-plus') || id.includes('@element-plus')) return 'element-plus'
           if (id.includes('/vue/') || id.includes('vue-router') || id.includes('@vue/')) return 'vue'
         }

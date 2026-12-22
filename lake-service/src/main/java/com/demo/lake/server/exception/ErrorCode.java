@@ -31,6 +31,11 @@ public enum ErrorCode {
             "语义层请求不合法",
             "检查 metric / dimensions / filters 是否在指标目录的白名单内",
             "SemanticCatalog 白名单校验未通过"),
+    REPORT_RANGE_INVALID(
+            HttpStatus.BAD_REQUEST,
+            "报表查询区间不合法",
+            "from 不能晚于 to，跨度不超过 366 天；rangeDays 只能是 7 或 30",
+            "报表参数/范围校验未通过：from/to 冲突、跨度超限或 rangeDays 非法"),
     QUERY_ENGINE_UNAVAILABLE(
             HttpStatus.SERVICE_UNAVAILABLE,
             "查询引擎暂不可用",

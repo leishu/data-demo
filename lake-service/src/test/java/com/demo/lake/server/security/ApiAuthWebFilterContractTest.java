@@ -253,6 +253,18 @@ class ApiAuthWebFilterContractTest {
     }
 
     @Test
+    void 报表接口需要QUERY角色无角色返回403() {
+        assertEquals(HttpStatus.FORBIDDEN, status(exchange(MockServerHttpRequest.post("/api/reports/overview")
+                .header("Authorization", basic("auditor", "auditor")))));
+        assertEquals(HttpStatus.FORBIDDEN, status(exchange(MockServerHttpRequest.get("/api/reports/merchants")
+                .header("Authorization", basic("auditor", "auditor")))));
+        assertEquals(HttpStatus.FORBIDDEN, status(exchange(MockServerHttpRequest.get("/api/reports/categories")
+                .header("Authorization", basic("auditor", "auditor")))));
+        assertEquals(HttpStatus.OK, status(exchange(MockServerHttpRequest.post("/api/reports/overview")
+                .header("Authorization", basic("viewer", "viewer")))));
+    }
+
+    @Test
     void 链校验端点只给AUDITOR() {
         assertEquals(List.of("AUDITOR"), ApiAuthWebFilter.requiredRoles("/api/audit/verify", null));
         assertEquals(List.of("QUERY", "AUDITOR"), ApiAuthWebFilter.requiredRoles("/api/audit", null));

@@ -4,6 +4,7 @@ import QueryView from './views/QueryView.vue'
 import TablesView from './views/TablesView.vue'
 import JobsView from './views/JobsView.vue'
 import SemanticView from './views/SemanticView.vue'
+import ReportView from './views/ReportView.vue'
 import AuditView from './views/AuditView.vue'
 import PipelineView from './views/PipelineView.vue'
 import GovernanceView from './views/GovernanceView.vue'
@@ -37,6 +38,12 @@ const router = createRouter({
       name: 'semantics',
       component: SemanticView,
       meta: { title: '指标语义', subtitle: '受控口径查询，可预览 Trino / Spark 两种方言 SQL' }
+    },
+    {
+      path: '/reports',
+      name: 'reports',
+      component: ReportView,
+      meta: { title: '经营报表', subtitle: '按业务日看 GMV / 净收入 / 退款率趋势、商户与品类排行' }
     },
     {
       path: '/audit',

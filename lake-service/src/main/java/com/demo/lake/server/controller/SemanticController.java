@@ -35,6 +35,7 @@ import java.security.Principal;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.stream.Collectors;
 
 /**
  * 语义层接口：调用方选指标/维度/过滤，服务端按统一口径生成 SQL 并执行。
@@ -123,10 +124,20 @@ public class SemanticController {
                                    ServerHttpRequest http,
                                    @Parameter(hidden = true)
                                    ServerWebExchange exchange) {
-        String sql = sql(request, SemanticSqlRenderer.Dialect.TRINO);
         String actor = ClientIdentity.actor(principal);
         AuditContext auditContext = AuditContext.of(exchange);
         String ip = auditContext.clientIp() != null ? auditContext.clientIp() : ClientIdentity.clientIp(http);
+        String sql;
+        try {
+            sql = sql(request, SemanticSqlRenderer.Dialect.TRINO);
+        } catch (InvalidSemanticQueryException e) {
+            auditService.record("semantic.query", actor, Map.of(
+                    "metric", String.valueOf(request == null ? null : request.metric()),
+                    "outcome", "error",
+                    "error_code", e.code().name(),
+                    "request_fp", requestFingerprint(request)), auditContext);
+            throw e;
+        }
         return queryService.queryWithQuota(actor, sql, request.limit())
                 .doOnSuccess(result -> {
                     metrics.queryExecuted(true, result.elapsedMs(), result.rows().size());
@@ -141,6 +152,43 @@ public class SemanticController {
                     auditService.record("semantic.query", actor, Map.of(
                             "metric", String.valueOf(request.metric()), "outcome", "error"), auditContext);
                 });
+    }
+
+    /**
+     * 请求指纹：失败留痕用，规范化 metric/dimensions/filters/limit/engine 后取 SHA-256 前 16 hex。
+     * 维度与过滤排序去重；过滤按 field=op:value 序列化；null 统一成空串。
+     */
+    static String requestFingerprint(SemanticRequest request) {
+        if (request == null) {
+            return AuditService.fingerprint("\n\n\n\n");
+        }
+        String metric = nullToEmpty(request.metric());
+        String dimensions = request.dimensions() == null ? ""
+                : request.dimensions().stream()
+                        .map(SemanticController::nullToEmpty)
+                        .distinct()
+                        .sorted()
+                        .collect(Collectors.joining(","));
+        String filters = request.filters() == null ? ""
+                : request.filters().stream()
+                        .map(SemanticController::filterCanonical)
+                        .distinct()
+                        .sorted()
+                        .collect(Collectors.joining(","));
+        String limit = request.limit() == null ? "" : String.valueOf(request.limit());
+        String engine = nullToEmpty(request.engine());
+        return AuditService.fingerprint(metric + "\n" + dimensions + "\n" + filters + "\n" + limit + "\n" + engine);
+    }
+
+    private static String filterCanonical(FilterItem filter) {
+        if (filter == null) {
+            return "";
+        }
+        return nullToEmpty(filter.field()) + "=" + nullToEmpty(filter.op()) + ":" + nullToEmpty(filter.value());
+    }
+
+    private static String nullToEmpty(String value) {
+        return value == null ? "" : value;
     }
 
     private static SemanticSqlRenderer.Dialect dialect(String engine) {

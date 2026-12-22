@@ -67,6 +67,7 @@ class AuditEventWriterTest {
             assertTrue(AuditEventWriter.isHighValue("table.sample"));
             assertTrue(AuditEventWriter.isHighValue("dsar.erased"));
             assertFalse(AuditEventWriter.isHighValue("query.execute"));
+            assertFalse(AuditEventWriter.isHighValue("report.query"));
 
             assertTrue(writer.appendSync(row("e1", "auth.denied")));
             assertTrue(store.findById("e1").isPresent());

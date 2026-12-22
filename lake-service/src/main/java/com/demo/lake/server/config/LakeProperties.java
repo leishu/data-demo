@@ -1,6 +1,7 @@
 package com.demo.lake.server.config;
 
 import com.demo.lake.common.batch.LakeJobs;
+import jakarta.annotation.PostConstruct;
 import lombok.Getter;
 import lombok.Setter;
 import org.springframework.boot.context.properties.ConfigurationProperties;
@@ -35,6 +36,15 @@ public class LakeProperties {
     private final Views views = new Views();
     private final Pipeline pipeline = new Pipeline();
 
+    /** 启动自检：报表总预算与配额租约依赖 timeout-seconds >= 5，非法配置直接拒绝启动 */
+    @PostConstruct
+    public void validate() {
+        if (query.getTimeoutSeconds() < 5) {
+            throw new IllegalStateException(
+                    "lake.query.timeout-seconds 不能小于 5（当前 " + query.getTimeoutSeconds() + "）");
+        }
+    }
+
     @Getter
     @Setter
     public static class Query {
@@ -53,6 +63,13 @@ public class LakeProperties {
         private int poolSize = 8;
         /** 内部轮询（运行历史/治理目录）专用 Trino 连接数：与用户查询池隔离，避免互相挤占 */
         private int internalPoolSize = 2;
+        /** 报表元数据（M1/M2）专用 Trino 连接数，只给 ReportQueryExecutor 的元数据加载使用 */
+        private int reportMetaPoolSize = 1;
+        /** 报表商户/品类下拉专用 Trino 连接数，与元数据池、用户池、后台轮询池隔离 */
+        private int reportOptionPoolSize = 3;
+        /** 报表下拉轻量限流：每账号每秒令牌数与突发容量 */
+        private int reportOptionRatePerSecond = 10;
+        private int reportOptionBurst = 20;
         private int connectionTimeoutMs = 5000;
         /** 是否允许执行 DDL/DML —— 即席查询场景默认只读 */
         private boolean allowWrites = false;

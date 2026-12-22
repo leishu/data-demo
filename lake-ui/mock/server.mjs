@@ -803,6 +803,194 @@ function mockIdentity(auth) {
   return account ? { user: account.username, roles: account.roles } : null
 }
 
+/* ---------- 经营报表 mock：响应形状对齐 ReportOverviewView / MerchantListView / CategoryListView ---------- */
+const REPORT_CATEGORIES = ['3C', 'HOME', 'APPAREL', 'GROCERY', 'BEAUTY', 'FOOD', 'DIGITAL', 'SPORTS', 'BABY', 'BOOKS', 'TOYS', 'OUTDOOR']
+const REPORT_DAILY = DAILY
+  .map((row) => ({
+    dt: row[0],
+    orders: row[1],
+    gmv: row[2],
+    refund: row[3],
+    net: row[4]
+  }))
+  .sort((a, b) => a.dt.localeCompare(b.dt))
+const REPORT_LATEST = REPORT_DAILY[REPORT_DAILY.length - 1]?.dt || null
+
+function dayString(start, offset) {
+  const date = new Date(`${start}T00:00:00Z`)
+  date.setUTCDate(date.getUTCDate() + offset)
+  return date.toISOString().slice(0, 10)
+}
+
+function roundNumber(value, digits) {
+  return Number(value).toFixed(digits)
+}
+
+function reportMoney(value) {
+  return value === null || value === undefined ? null : roundNumber(value, 2)
+}
+
+function reportRatio(numerator, denominator) {
+  if (numerator === null || numerator === undefined || !denominator) return null
+  return Number(roundNumber(numerator / denominator, 4))
+}
+
+function reportDelta(current, previous) {
+  if (current === null || previous === null || previous === undefined || Number(previous) === 0) return null
+  return Number(roundNumber((current - previous) / Math.abs(previous), 4))
+}
+
+function buildReportOverview(body) {
+  const hasCustom = Boolean(body.from && body.to)
+  const rangeDays = hasCustom ? null : ([7, 30].includes(Number(body.rangeDays)) ? Number(body.rangeDays) : 7)
+  const to = hasCustom ? body.to : REPORT_LATEST
+  const from = hasCustom ? body.from : dayString(to, -(rangeDays - 1))
+  const span = Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86400000) + 1
+  const previousTo = dayString(from, -1)
+  const previousFrom = dayString(from, -span)
+  const merchantId = String(body.merchantId || '').trim()
+  const category = String(body.category || '').trim()
+  const scale = (merchantId ? 0.42 : 1) * (category ? 0.55 : 1)
+  const dayMap = new Map(REPORT_DAILY.map((item) => [item.dt, item]))
+
+  const rawRange = (start, end) => {
+    const rows = []
+    const total = Math.round((Date.parse(`${end}T00:00:00Z`) - Date.parse(`${start}T00:00:00Z`)) / 86400000) + 1
+    for (let i = 0; i < total; i++) {
+      const dt = dayString(start, i)
+      const raw = dayMap.get(dt)
+      if (!raw) {
+        rows.push({ dt, gmv: null, netRevenue: null, orders: null, buyerVisits: null, refundRate: null })
+        continue
+      }
+      const gmv = raw.gmv * scale
+      const refund = raw.refund * scale
+      const net = raw.net * scale
+      const orders = Math.max(0, Math.round(raw.orders * scale))
+      const buyerVisits = Math.max(0, Math.round(raw.orders * 0.62 * scale))
+      rows.push({
+        dt,
+        gmv: reportMoney(gmv),
+        netRevenue: reportMoney(net),
+        orders,
+        buyerVisits,
+        refundAmount: refund,
+        refundRate: reportRatio(refund, gmv)
+      })
+    }
+    return rows
+  }
+
+  const currentRows = rawRange(from, to)
+  const previousRows = rawRange(previousFrom, previousTo)
+  const sum = (rows, key) => {
+    const values = rows.map((row) => row[key]).filter((value) => value !== null && value !== undefined)
+    return values.length ? values.reduce((acc, value) => acc + Number(value), 0) : null
+  }
+  const curGmv = sum(currentRows, 'gmv')
+  const curNet = sum(currentRows, 'netRevenue')
+  const curOrders = sum(currentRows, 'orders')
+  const curBuyers = sum(currentRows, 'buyerVisits')
+  const curRefund = currentRows.reduce((acc, row) => acc + (row.refundAmount || 0), 0)
+  const prevGmv = sum(previousRows, 'gmv')
+  const prevNet = sum(previousRows, 'netRevenue')
+  const prevOrders = sum(previousRows, 'orders')
+  const prevRefund = previousRows.reduce((acc, row) => acc + (row.refundAmount || 0), 0)
+  const days = Math.max(1, span)
+  const curRefundRate = reportRatio(curRefund, curGmv)
+  const prevRefundRate = reportRatio(prevRefund, prevGmv)
+  const deltaPp = curRefundRate === null || prevRefundRate === null
+    ? null
+    : Number(((curRefundRate - prevRefundRate) * 100).toFixed(2))
+  const kpis = {
+    gmv: {
+      value: reportMoney(curGmv),
+      dailyAvg: reportMoney(curGmv === null ? null : curGmv / days),
+      previous: reportMoney(prevGmv),
+      deltaRatio: reportDelta(curGmv, prevGmv)
+    },
+    netRevenue: {
+      value: reportMoney(curNet),
+      dailyAvg: reportMoney(curNet === null ? null : curNet / days),
+      previous: reportMoney(prevNet),
+      deltaRatio: reportDelta(curNet, prevNet)
+    },
+    orders: {
+      value: curOrders === null ? null : Math.round(curOrders),
+      dailyAvg: reportMoney(curOrders === null ? null : curOrders / days),
+      previous: prevOrders === null ? null : Math.round(prevOrders),
+      deltaRatio: reportDelta(curOrders, prevOrders),
+      buyerVisits: curBuyers === null ? null : Math.round(curBuyers),
+      buyerVisitsDailyAvg: reportMoney(curBuyers === null ? null : curBuyers / days)
+    },
+    refundRate: {
+      value: curRefundRate,
+      previous: prevRefundRate,
+      deltaPp
+    }
+  }
+  const merchantPool = merchantId ? [merchantId] : MERCHANTS.slice(0, 5).map((item) => item[0])
+  const categoryPool = category ? [category] : REPORT_CATEGORIES.slice(0, 10)
+  const merchantTotal = curGmv || 1
+  const categoryTotal = curGmv || 1
+  const topMerchants = merchantPool.map((id, index) => {
+    const gmv = (curGmv || 0) * (0.34 / (index + 1))
+    return { merchantId: id, gmv: reportMoney(gmv), share: reportRatio(gmv, merchantTotal) }
+  }).slice(0, 5)
+  const categories = categoryPool.map((name, index) => {
+    const gmv = (curGmv || 0) * (0.16 / (index + 1))
+    return { category: name, gmv: reportMoney(gmv), share: reportRatio(gmv, categoryTotal) }
+  })
+  const hasOther = !category && REPORT_CATEGORIES.length > 10
+  const top10Sum = categories.slice(0, 10).reduce((acc, item) => acc + Number(item.gmv || 0), 0)
+  const categoryOther = hasOther
+    ? {
+        gmv: reportMoney(Math.max(0, (curGmv || 0) - top10Sum)),
+        share: reportRatio(Math.max(0, (curGmv || 0) - top10Sum), categoryTotal)
+      }
+    : null
+  return {
+    from,
+    to,
+    previousFrom,
+    previousTo,
+    rangeDays,
+    latestDt: REPORT_LATEST,
+    dataUpdatedAt: '2026-11-16T02:31:00Z',
+    dataLagDays: 0,
+    currency: 'CNY',
+    kpis,
+    trend: currentRows.map((row) => ({
+      dt: row.dt,
+      gmv: row.gmv,
+      netRevenue: row.netRevenue,
+      refundRate: row.refundRate
+    })),
+    topMerchants,
+    categories,
+    categoryOther,
+    daily: currentRows.slice().reverse().map((row) => ({
+      dt: row.dt,
+      gmv: row.gmv,
+      netRevenue: row.netRevenue,
+      orders: row.orders,
+      buyerVisits: row.buyerVisits,
+      refundRate: row.refundRate
+    }))
+  }
+}
+
+function buildReportOptionPage(list, params, defaultLimit) {
+  const keyword = String(params.get('keyword') || '').trim().toLowerCase()
+  const rawLimit = Number(params.get('limit'))
+  const rawOffset = Number(params.get('offset'))
+  const limit = Math.min(200, rawLimit > 0 ? rawLimit : defaultLimit)
+  const offset = rawOffset > 0 ? rawOffset : 0
+  const filtered = keyword ? list.filter((item) => item.toLowerCase().includes(keyword)) : list
+  const slice = filtered.slice(offset, offset + limit)
+  return { items: slice, hasMore: offset + limit < filtered.length }
+}
+
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, `http://${req.headers.host}`)
   const p = url.pathname
@@ -816,6 +1004,32 @@ const server = http.createServer(async (req, res) => {
   }
 
   if (p === '/api/config') return send(res, 200, config)
+
+  if (p === '/api/reports/overview' && method === 'POST') {
+    let body = {}
+    try {
+      body = JSON.parse((await readBody(req)) || '{}')
+    } catch {
+      body = {}
+    }
+    return send(res, 200, buildReportOverview(body))
+  }
+
+  if (p === '/api/reports/merchants' && method === 'GET') {
+    const page = buildReportOptionPage(MERCHANTS.map((item) => item[0]), url.searchParams, 50)
+    return send(res, 200, {
+      items: page.items.map((merchantId) => ({ merchantId })),
+      hasMore: page.hasMore
+    })
+  }
+
+  if (p === '/api/reports/categories' && method === 'GET') {
+    const page = buildReportOptionPage(REPORT_CATEGORIES, url.searchParams, 100)
+    return send(res, 200, {
+      items: page.items.map((category) => ({ category })),
+      hasMore: page.hasMore
+    })
+  }
 
   if (p === '/api/pipeline/calendar' && method === 'POST') {
     // 与真实服务一致：参数走 body（CalendarRequest），空值忽略，交给默认口径

@@ -3,13 +3,14 @@ package com.demo.lake.server.query.service;
 import com.demo.lake.common.config.PlatformConfig;
 import com.demo.lake.common.governance.MaskingCatalog;
 import com.demo.lake.server.config.LakeProperties;
+import com.demo.lake.server.exception.CodedException;
 import com.demo.lake.server.query.model.Column;
 import com.demo.lake.server.query.model.QueryEvent;
 import com.demo.lake.server.query.model.QueryResult;
 import com.demo.lake.server.query.model.TableInfo;
 import com.demo.lake.server.observability.service.AuditService;
 import io.trino.jdbc.TrinoResultSet;
-import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.jdbc.core.ConnectionCallback;
@@ -37,8 +38,11 @@ import java.time.ZonedDateTime;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.LongSupplier;
+import java.util.function.Supplier;
 import java.util.regex.Pattern;
 
 /**
@@ -55,7 +59,6 @@ import java.util.regex.Pattern;
  */
 @Service
 @Slf4j
-@RequiredArgsConstructor
 public class QueryService {
 
     private static final Pattern IDENTIFIER = Pattern.compile("[A-Za-z_][A-Za-z0-9_]*");
@@ -73,15 +76,69 @@ public class QueryService {
             """;
     private static final String SAMPLE_SQL = "SELECT * FROM %s.%s.%s LIMIT %d";
 
-    @Qualifier("trinoJdbc")
     private final JdbcTemplate jdbc;
     /** 内部轮询（运行历史/治理目录）走独立小连接池，不占用户查询名额与连接 */
-    @Qualifier("internalTrinoJdbc")
     private final JdbcTemplate internalJdbc;
+    /** 报表元数据 M1/M2 专用连接池 */
+    private final JdbcTemplate reportMetaJdbc;
+    /** 报表商户/品类下拉专用连接池 */
+    private final JdbcTemplate reportOptionJdbc;
     private final LakeProperties properties;
     private final PlatformConfig platformConfig;
     private final Scheduler blocking;
     private final QueryQuotaService quotas;
+    private final LongSupplier clockNanos;
+
+    @Autowired
+    public QueryService(
+            @Qualifier("trinoJdbc")
+            JdbcTemplate jdbc,
+            @Qualifier("internalTrinoJdbc")
+            JdbcTemplate internalJdbc,
+            @Qualifier("reportMetaJdbc")
+            JdbcTemplate reportMetaJdbc,
+            @Qualifier("reportOptionJdbc")
+            JdbcTemplate reportOptionJdbc,
+            LakeProperties properties,
+            PlatformConfig platformConfig,
+            Scheduler blocking,
+            QueryQuotaService quotas) {
+        this(jdbc, internalJdbc, reportMetaJdbc, reportOptionJdbc, properties, platformConfig,
+                blocking, quotas, System::nanoTime);
+    }
+
+    /** 包内测试构造器：额外接收可控时钟，预算/截止时间不真睡 */
+    QueryService(
+            JdbcTemplate jdbc,
+            JdbcTemplate internalJdbc,
+            JdbcTemplate reportMetaJdbc,
+            JdbcTemplate reportOptionJdbc,
+            LakeProperties properties,
+            PlatformConfig platformConfig,
+            Scheduler blocking,
+            QueryQuotaService quotas,
+            LongSupplier clockNanos) {
+        this.jdbc = jdbc;
+        this.internalJdbc = internalJdbc;
+        this.reportMetaJdbc = reportMetaJdbc;
+        this.reportOptionJdbc = reportOptionJdbc;
+        this.properties = properties;
+        this.platformConfig = platformConfig;
+        this.blocking = blocking;
+        this.quotas = quotas;
+        this.clockNanos = clockNanos;
+    }
+
+    /** 兼容旧调用的构造（报表旁路池退回用户池）；Spring 用带 @Autowired 的 8 参主构造器 */
+    public QueryService(
+            JdbcTemplate jdbc,
+            JdbcTemplate internalJdbc,
+            LakeProperties properties,
+            PlatformConfig platformConfig,
+            Scheduler blocking,
+            QueryQuotaService quotas) {
+        this(jdbc, internalJdbc, jdbc, jdbc, properties, platformConfig, blocking, quotas, System::nanoTime);
+    }
 
     /**
      * 用户发起的查询：先占配额再执行，HTTP 入口统一走这条。
@@ -94,6 +151,13 @@ public class QueryService {
             String sql,
             Integer maxRows) {
         return Mono.usingWhen(quotas.acquire(client), permit -> query(sql, maxRows), quotas::release);
+    }
+
+    /** 报表包内配额包装：只操作状态库配额表，不占 Trino 连接；不对外 public，避免绕过配额 */
+    <T> Mono<T> withQuota(
+            String client,
+            Supplier<Mono<T>> work) {
+        return Mono.usingWhen(quotas.acquire(client), permit -> work.get(), quotas::release);
     }
 
     /**
@@ -137,6 +201,82 @@ public class QueryService {
             Integer maxRows,
             Object... params) {
         return executeInternal(sql, maxRows, false, params);
+    }
+
+    /**
+     * 报表业务 SQL：在拿到连接后按语句绝对截止时刻重算剩余时间并设 JDBC query timeout；
+     * 借连接等待由同一个 deadline 吸收，超时统一映射 503（不落成 400）。
+     */
+    QueryResult executeWithTimeout(
+            String sql,
+            Integer maxRows,
+            long deadlineNanos,
+            Object... params) {
+        return executeReportSql(jdbc, sql, maxRows, deadlineNanos, true, params);
+    }
+
+    /** 报表元数据 M1/M2：走独立 reportMetaJdbc 池，共享短 deadline */
+    QueryResult executeReportMeta(
+            String sql,
+            Integer maxRows,
+            long deadlineNanos,
+            Object... params) {
+        return executeReportSql(reportMetaJdbc, sql, maxRows, deadlineNanos, true, params);
+    }
+
+    /** 报表下拉 distinct：走独立 reportOptionJdbc 池，按配置 timeout-seconds 设语句超时 */
+    QueryResult executeReportOption(
+            String sql,
+            Integer maxRows,
+            Object... params) {
+        return executeReportSql(reportOptionJdbc, sql, maxRows, 0L, false, params);
+    }
+
+    private QueryResult executeReportSql(
+            JdbcTemplate template,
+            String sql,
+            Integer maxRows,
+            long deadlineNanos,
+            boolean useDeadline,
+            Object[] params) {
+        String safeSql = SqlGuard.requireReadOnly(sql, properties.getQuery().isAllowWrites());
+        int cap = properties.getQuery().getMaxRows();
+        int limit = (maxRows == null || maxRows <= 0) ? cap : Math.min(maxRows, cap);
+        long start = System.nanoTime();
+        try {
+            return template.execute((ConnectionCallback<QueryResult>) conn -> {
+                int queryTimeoutSeconds;
+                if (useDeadline) {
+                    long remaining = deadlineNanos - clockNanos.getAsLong();
+                    if (remaining <= 0) {
+                        throw new TrinoUnavailableException("报表查询超出时间预算，未发往 Trino");
+                    }
+                    queryTimeoutSeconds = (int) Math.max(1,
+                            (remaining + 999_999_999L) / 1_000_000_000L);
+                } else {
+                    queryTimeoutSeconds = Math.max(1, properties.getQuery().getTimeoutSeconds());
+                }
+                if (params.length == 0) {
+                    try (Statement stmt = conn.createStatement()) {
+                        stmt.setQueryTimeout(queryTimeoutSeconds);
+                        try (ResultSet rs = stmt.executeQuery(safeSql)) {
+                            return read(rs, limit, start, safeSql, false);
+                        }
+                    }
+                }
+                try (PreparedStatement stmt = conn.prepareStatement(safeSql)) {
+                    stmt.setQueryTimeout(queryTimeoutSeconds);
+                    for (int i = 0; i < params.length; i++) {
+                        stmt.setObject(i + 1, jdbcParam(params[i]));
+                    }
+                    try (ResultSet rs = stmt.executeQuery()) {
+                        return read(rs, limit, start, safeSql, false);
+                    }
+                }
+            });
+        } catch (RuntimeException e) {
+            throw translateReport(e);
+        }
     }
 
     private QueryResult executeInternal(
@@ -459,6 +599,36 @@ public class QueryService {
             throw new InvalidQueryException("非法标识符: " + raw);
         }
         return raw;
+    }
+
+    /** 报表路径专用翻译：已有业务异常原样放行，语句/deadline 超时显式映射 503，其余才走 translate */
+    private static RuntimeException translateReport(Throwable e) {
+        if (e instanceof CodedException && e instanceof RuntimeException runtime) {
+            return runtime;
+        }
+        if (isTrinoQueryTimeout(e)) {
+            return new TrinoUnavailableException("Trino 查询执行超时", e);
+        }
+        return translate(e);
+    }
+
+    /**
+     * Trino JDBC 476 的 setQueryTimeout 下发会话属性 query_max_run_time，服务端超时返回
+     * EXCEEDED_TIME_LIMIT（错误码 131075）的普通 SQLException，而不是 SQLTimeoutException；
+     * 只认错误码或消息兵底，不把任意 SQL 异常都当 503。
+     */
+    private static boolean isTrinoQueryTimeout(Throwable error) {
+        final int exceededTimeLimit = 131075;
+        for (Throwable cause = error; cause != null; cause = cause.getCause() == cause ? null : cause.getCause()) {
+            if (cause instanceof SQLException sqlException && sqlException.getErrorCode() == exceededTimeLimit) {
+                return true;
+            }
+            String message = cause.getMessage();
+            if (message != null && message.toLowerCase(Locale.ROOT).contains("exceeded maximum time limit")) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static RuntimeException translate(Throwable e) {

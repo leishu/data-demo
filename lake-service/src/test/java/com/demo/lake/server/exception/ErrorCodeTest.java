@@ -47,6 +47,11 @@ class ErrorCodeTest {
     }
 
     @Test
+    void 报表区间非法码是400() {
+        assertEquals(400, ErrorCode.REPORT_RANGE_INVALID.status().value());
+    }
+
+    @Test
     void 对外提示不含内部命令与地址() {
         for (ErrorCode code : ErrorCode.values()) {
             String hint = code.hint();
@@ -107,6 +112,9 @@ class ErrorCodeTest {
             return Set.of(400, 404);
         }
         if (name.startsWith("SEMANTIC_")) {
+            return Set.of(400);
+        }
+        if (name.startsWith("REPORT_")) {
             return Set.of(400);
         }
         if (name.startsWith("QUERY_")) {

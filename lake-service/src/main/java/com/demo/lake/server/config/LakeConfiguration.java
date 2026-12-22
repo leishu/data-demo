@@ -110,6 +110,49 @@ public class LakeConfiguration {
     }
 
     /**
+     * 报表元数据专用 Trino 池（M1/M2）：只有 1 条连接，单飞缓存保证同时最多一次加载，
+     * 与用户查询池、下拉池、后台轮询池都隔离。
+     */
+    @Bean(name = "reportMetaTrinoDataSource", destroyMethod = "close")
+    public HikariDataSource reportMetaTrinoDataSource(PlatformConfig platformConfig, LakeProperties properties) {
+        HikariConfig hikari = new HikariConfig();
+        hikari.setPoolName("trino-report-meta");
+        hikari.setJdbcUrl(platformConfig.trinoJdbcUrl());
+        hikari.setUsername(platformConfig.trinoUser());
+        hikari.setDriverClassName("io.trino.jdbc.TrinoDriver");
+        hikari.setReadOnly(true);
+        hikari.setMaximumPoolSize(Math.max(1, properties.getQuery().getReportMetaPoolSize()));
+        hikari.setConnectionTimeout(properties.getQuery().getConnectionTimeoutMs());
+        hikari.setInitializationFailTimeout(-1);
+        hikari.addDataSourceProperty("source", platformConfig.trinoSource() + "-report-meta");
+        hikari.addDataSourceProperty("timezone", "UTC");
+        log.info("报表元数据 Trino 连接池 -> {} (pool={})", platformConfig.trinoJdbcUrl(),
+                properties.getQuery().getReportMetaPoolSize());
+        return new HikariDataSource(hikari);
+    }
+
+    /**
+     * 报表商户/品类下拉专用 Trino 池：远程搜索突发不会挤占元数据池与后台轮询池。
+     */
+    @Bean(name = "reportOptionTrinoDataSource", destroyMethod = "close")
+    public HikariDataSource reportOptionTrinoDataSource(PlatformConfig platformConfig, LakeProperties properties) {
+        HikariConfig hikari = new HikariConfig();
+        hikari.setPoolName("trino-report-option");
+        hikari.setJdbcUrl(platformConfig.trinoJdbcUrl());
+        hikari.setUsername(platformConfig.trinoUser());
+        hikari.setDriverClassName("io.trino.jdbc.TrinoDriver");
+        hikari.setReadOnly(true);
+        hikari.setMaximumPoolSize(Math.max(1, properties.getQuery().getReportOptionPoolSize()));
+        hikari.setConnectionTimeout(properties.getQuery().getConnectionTimeoutMs());
+        hikari.setInitializationFailTimeout(-1);
+        hikari.addDataSourceProperty("source", platformConfig.trinoSource() + "-report-option");
+        hikari.addDataSourceProperty("timezone", "UTC");
+        log.info("报表下拉 Trino 连接池 -> {} (pool={})", platformConfig.trinoJdbcUrl(),
+                properties.getQuery().getReportOptionPoolSize());
+        return new HikariDataSource(hikari);
+    }
+
+    /**
      * 运行状态库（Postgres）：批作业的运行态与心跳都放这里，服务本身无状态。
      * 初始化失败不阻止启动：没起 infra 时服务仍能提供只读查询，批作业接口返回明确的 503。
      */
@@ -188,6 +231,18 @@ public class LakeConfiguration {
     /** 内部轮询专用的 JdbcTemplate，只给 executeQuiet / listTablesQuiet 用 */
     @Bean
     public JdbcTemplate internalTrinoJdbc(@Qualifier("internalTrinoDataSource") DataSource ds) {
+        return new JdbcTemplate(ds);
+    }
+
+    /** 报表元数据专用 JdbcTemplate，只给 ReportQueryExecutor 的 M1/M2 用 */
+    @Bean
+    public JdbcTemplate reportMetaJdbc(@Qualifier("reportMetaTrinoDataSource") DataSource ds) {
+        return new JdbcTemplate(ds);
+    }
+
+    /** 报表下拉专用 JdbcTemplate，只给商户/品类 distinct 查询用 */
+    @Bean
+    public JdbcTemplate reportOptionJdbc(@Qualifier("reportOptionTrinoDataSource") DataSource ds) {
         return new JdbcTemplate(ds);
     }
 }

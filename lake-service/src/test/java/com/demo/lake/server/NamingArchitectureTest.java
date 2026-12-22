@@ -142,7 +142,7 @@ class NamingArchitectureTest {
                 String rest = packageName.substring(prefix.length());
                 int dot = rest.indexOf('.');
                 String domain = dot < 0 ? rest : rest.substring(0, dot);
-                return Set.of("batch", "governance", "query", "observability").contains(domain);
+                return Set.of("batch", "governance", "query", "observability", "report").contains(domain);
             }
         };
     }

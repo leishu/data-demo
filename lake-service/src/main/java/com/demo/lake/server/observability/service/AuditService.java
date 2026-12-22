@@ -80,6 +80,31 @@ public class AuditService {
             String actor,
             Map<String, Object> fields,
             AuditContext context) {
+        return recordInternal(event, actor, fields, context, false);
+    }
+
+    /**
+     * 写一条审计事件，但只在“确实被收集器接受”时返回事件 ID：
+     * writer == null（单测/无库构造）时事件照常进审计日志与内存缓冲，视为已接收；
+     * writer != null 但 store=file 或队列满时 append 返回 false，方法返回 null
+     * （事件仍进日志/内存缓冲，队列满由 writer 计数并告警）；成功入队时返回事件 ID。
+     *
+     * <p>报表查询只在这个返回值非 null 时才把 SQL 原文写进保险箱，避免队列满时留下没有事件的孤儿原文。</p>
+     */
+    public String recordIfEnqueued(
+            String event,
+            String actor,
+            Map<String, Object> fields,
+            AuditContext context) {
+        return recordInternal(event, actor, fields, context, true);
+    }
+
+    private String recordInternal(
+            String event,
+            String actor,
+            Map<String, Object> fields,
+            AuditContext context,
+            boolean requireEnqueued) {
         Instant recordedAt = Instant.now();
         String eventId = UUID.randomUUID().toString();
         String cleanEvent = sanitize(event);
@@ -124,10 +149,11 @@ public class AuditService {
                 null,
                 false);
         if (writer != null) {
-            if (AuditEventWriter.isHighValue(cleanEvent)) {
-                writer.appendSync(row);
-            } else {
-                writer.append(row);
+            boolean accepted = AuditEventWriter.isHighValue(cleanEvent)
+                    ? writer.appendSync(row)
+                    : writer.append(row);
+            if (requireEnqueued && !accepted) {
+                return null;
             }
         }
         return eventId;

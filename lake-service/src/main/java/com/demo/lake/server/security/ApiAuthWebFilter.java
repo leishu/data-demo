@@ -324,7 +324,8 @@ public class ApiAuthWebFilter implements WebFilter {
         if (path.startsWith("/api/query") || path.startsWith("/api/tables")
                 || path.startsWith("/api/semantics") || path.startsWith("/api/governance")
                 || path.startsWith("/api/pipeline")
-                || path.equals("/api/config")) {
+                || path.equals("/api/config")
+                || path.equals("/api/reports") || path.startsWith("/api/reports/")) {
             return List.of("QUERY");
         }
         if (path.startsWith("/api/batch")) {

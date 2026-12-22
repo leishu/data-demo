@@ -1,7 +1,12 @@
 package com.demo.lake.server.observability.service;
 
+import com.demo.lake.server.config.LakeProperties;
 import com.demo.lake.server.observability.model.AuditEvent;
+import com.demo.lake.server.observability.model.AuditEventRow;
 import com.demo.lake.server.observability.store.AuditBuffer;
+import com.demo.lake.server.observability.store.AuditEventStore;
+import com.demo.lake.server.observability.store.AuditEventWriter;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
@@ -32,6 +37,51 @@ class AuditServiceTest {
         assertFalse(event.fields().toString().contains("gold_daily_revenue"));
         assertEquals(AuditService.fingerprint(sql), AuditService.fingerprint(sql));
         assertTrue(AuditService.fingerprint(null).equals("-"));
+    }
+
+    @Test
+    void recordIfEnqueued在无库与入队成功与file和队列满时的返回值约定() {
+        AuditBuffer buffer = new AuditBuffer();
+        AuditService noWriter = new AuditService(buffer);
+        String acceptedId = noWriter.recordIfEnqueued("report.query", "viewer",
+                Map.of("outcome", "success"), null);
+        assertTrue(acceptedId != null && !acceptedId.isBlank());
+        assertEquals("report.query", buffer.recent(1).getFirst().event());
+
+        LakeProperties dbProps = new LakeProperties();
+        SimpleMeterRegistry registry = new SimpleMeterRegistry();
+        AuditEventWriter dbWriter = new AuditEventWriter(null, dbProps, registry);
+        AuditService dbService = new AuditService(buffer, dbWriter);
+        String enqueuedId = dbService.recordIfEnqueued("report.query", "viewer",
+                Map.of("outcome", "success"), null);
+        assertTrue(enqueuedId != null && !enqueuedId.isBlank(), "成功入队应返回 eventId");
+
+        LakeProperties fileProps = new LakeProperties();
+        fileProps.getAudit().setStore("file");
+        AuditEventWriter fileWriter = new AuditEventWriter(null, fileProps, new SimpleMeterRegistry());
+        AuditService fileService = new AuditService(buffer, fileWriter);
+        assertEquals(null, fileService.recordIfEnqueued("report.query", "viewer",
+                Map.of("outcome", "success"), null));
+        assertEquals("report.query", buffer.recent(1).getFirst().event(), "未入队仍进内存缓冲");
+
+        LakeProperties fullProps = new LakeProperties();
+        fullProps.getAudit().setQueueCapacity(1);
+        SimpleMeterRegistry fullRegistry = new SimpleMeterRegistry();
+        AuditEventWriter fullWriter = new AuditEventWriter(null, fullProps, fullRegistry);
+        assertTrue(fullWriter.append(row("fill", "query.execute")));
+        AuditService fullService = new AuditService(buffer, fullWriter);
+        assertEquals(null, fullService.recordIfEnqueued("report.query", "viewer",
+                Map.of("outcome", "success"), null));
+        assertEquals(1.0, fullRegistry.get("lake_audit_dropped_total").counter().count());
+        assertEquals("report.query", buffer.recent(1).getFirst().event());
+    }
+
+    private static AuditEventRow row(
+            String eventId,
+            String event) {
+        return new AuditEventRow(eventId, "chain-1", null, System.currentTimeMillis(), event, "viewer",
+                "QUERY", "10.0.0.1", "trace-1", "success", null,
+                AuditEventStore.canonicalJson(Map.of("event_id", eventId)), "chain-1", null, null, false);
     }
 
     @Test

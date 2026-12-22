@@ -11,12 +11,13 @@ const route = useRoute()
 const NAV = [
   { key: '/query', label: '查询台', index: '1' },
   { key: '/tables', label: '表浏览', index: '2' },
-  { key: '/semantics', label: '指标', index: '3' },
-  { key: '/jobs', label: '批作业', index: '4' },
-  { key: '/pipeline', label: '到达与处理', index: '5' },
-  { key: '/audit', label: '审计', index: '6' },
-  { key: '/governance', label: '治理', index: '7' },
-  { key: '/config', label: '配置', index: '8' }
+  { key: '/reports', label: '经营报表', index: '3' },
+  { key: '/semantics', label: '指标', index: '4' },
+  { key: '/jobs', label: '批作业', index: '5' },
+  { key: '/pipeline', label: '到达与处理', index: '6' },
+  { key: '/audit', label: '审计', index: '7' },
+  { key: '/governance', label: '治理', index: '8' },
+  { key: '/config', label: '配置', index: '9' }
 ]
 
 const activeKey = computed(() => '/' + (route.path.split('/')[1] || 'query'))
