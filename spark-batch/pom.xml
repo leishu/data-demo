@@ -48,14 +48,14 @@
     <dependency>
       <groupId>org.postgresql</groupId>
       <artifactId>postgresql</artifactId>
-      <version>42.7.11</version>
+      <version>42.7.15</version>
       <scope>runtime</scope>
     </dependency>
     <!-- 单测用 H2 内存库跑真实的清理（建表 DDL 与 lake-service 51_audit_events.sql 同形） -->
     <dependency>
       <groupId>com.h2database</groupId>
       <artifactId>h2</artifactId>
-      <version>2.4.240</version>
+      <version>2.5.252</version>
       <scope>test</scope>
     </dependency>
 
