@@ -776,32 +776,32 @@ onBeforeUnmount(() => {
             empty-text="所选区间暂无数据"
             aria-label="每日经营指标明细"
           >
-            <el-table-column prop="dt" label="业务日" min-width="118">
+            <el-table-column prop="dt" label="业务日" min-width="100">
               <template #default="{ row }">
                 <span class="mono">{{ row.dt }}</span>
               </template>
             </el-table-column>
-            <el-table-column label="GMV" align="right" min-width="128">
+            <el-table-column label="GMV" align="right" min-width="108">
               <template #default="{ row }">
                 <span class="mono">{{ fmtMoneyFull(row.gmv) }}</span>
               </template>
             </el-table-column>
-            <el-table-column label="净收入" align="right" min-width="128">
+            <el-table-column label="净收入" align="right" min-width="108">
               <template #default="{ row }">
                 <span class="mono">{{ fmtMoneyFull(row.netRevenue) }}</span>
               </template>
             </el-table-column>
-            <el-table-column label="有效订单" align="right" min-width="96">
+            <el-table-column label="有效订单" align="right" min-width="82">
               <template #default="{ row }">
                 <span class="mono">{{ fmtNumber(row.orders) }}</span>
               </template>
             </el-table-column>
-            <el-table-column label="下单人次" align="right" min-width="96">
+            <el-table-column label="下单人次" align="right" min-width="82">
               <template #default="{ row }">
                 <span class="mono">{{ fmtNumber(row.buyerVisits) }}</span>
               </template>
             </el-table-column>
-            <el-table-column label="退款率" align="right" min-width="96">
+            <el-table-column label="退款率" align="right" min-width="80">
               <template #default="{ row }">
                 <span class="mono">{{ fmtPct(row.refundRate, 2) }}</span>
               </template>

@@ -62,8 +62,8 @@ class ReportSqlCatalogTest {
         assertFalse(q1.contains("/* FILTER_CLAUSE */"));
         String merchantSql = ReportSqlCatalog.merchantsSql(true, 51, 0);
         assertTrue(merchantSql.contains("merchant_id LIKE ? ESCAPE"));
-        // Trino 476 语法：OFFSET 必须带 ROWS 且位于 LIMIT 之前
-        assertTrue(merchantSql.contains("OFFSET 0 ROWS\nLIMIT 51"), merchantSql);
+        // Trino 476 语法：OFFSET 必须带 ROWS 且位于分页截断之前；用标准 FETCH NEXT 兼容 Trino 与 H2
+        assertTrue(merchantSql.contains("OFFSET 0 ROWS\nFETCH NEXT 51 ROWS ONLY"), merchantSql);
         assertFalse(merchantSql.contains("LIMIT 51 OFFSET 0"));
     }
 
