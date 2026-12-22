@@ -179,7 +179,10 @@ class QualitySqlTest {
     void shareAnomalyUsesTwoDayWindow() {
         String sql = QualitySql.render(QualityChecks.GOLD_SHARE_ANOMALY, config(), range());
         assertTrue(sql.contains("WHERE dt BETWEEN DATE '2026-11-30' AND DATE '2026-12-01'"), sql);
-        assertTrue(sql.contains("nullif(prev.share, 0.0)"), "前日占比为 0 时不能除零: " + sql);
+        assertTrue(sql.contains("nullif(prev_share, 0.0)"), "前日占比为 0 时不能除零: " + sql);
+        assertTrue(sql.contains("lag(share) OVER (PARTITION BY merchant_id ORDER BY dt)"),
+                "前日占比用窗口函数取，避免自连接分区键 dt 触发 DPP runtime filter 噪音告警: " + sql);
+        assertFalse(sql.contains("JOIN"), "模板不应再对 gold 做连接，单次扫描窗口即可: " + sql);
     }
 
     @Test
