@@ -16,6 +16,7 @@ import com.demo.lake.server.pipeline.model.PipelineView;
 import com.demo.lake.server.query.model.QueryResult;
 import com.demo.lake.server.query.service.QueryService;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceLock;
 
 import java.lang.reflect.Proxy;
 import java.math.BigDecimal;
@@ -46,6 +47,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** PipelineCalendarService 的查询装配、口径、KPI、到期、缓存与降级测试。 */
+@ResourceLock("iceberg-h2")
 class PipelineCalendarServiceTest {
 
     private static final LocalDate DATE = LocalDate.of(2026, 12, 10);
@@ -1631,8 +1633,10 @@ class PipelineCalendarServiceTest {
         PlatformConfig platformConfig = PlatformConfig.load();
         String catalog = platformConfig.catalogName();
         String schema = platformConfig.database();
-        try (Connection connection = DriverManager.getConnection("jdbc:h2:mem:" + catalog)) {
+        try (Connection connection = DriverManager.getConnection("jdbc:h2:mem:" + catalog, "sa", "")) {
             try (Statement statement = connection.createStatement()) {
+                // 共享内存库 iceberg 可能已被报表测试以 sa 建过，先清空再建，避免用户名/表冲突
+                statement.execute("DROP ALL OBJECTS");
                 statement.execute("CREATE SCHEMA " + schema);
                 statement.execute("CREATE TABLE " + catalog + "." + schema + ".bronze_orders"
                         + " (order_id VARCHAR, event_time TIMESTAMP, ingest_time TIMESTAMP, source_dt DATE)");
@@ -1683,8 +1687,9 @@ class PipelineCalendarServiceTest {
         String catalog = platformConfig.catalogName();
         String schema = platformConfig.database();
         // H2 的三段式名字要求第一段等于库名（catalog），不能用 "_tie" 另开一个库
-        try (Connection connection = DriverManager.getConnection("jdbc:h2:mem:" + catalog)) {
+        try (Connection connection = DriverManager.getConnection("jdbc:h2:mem:" + catalog, "sa", "")) {
             try (Statement statement = connection.createStatement()) {
+                statement.execute("DROP ALL OBJECTS");
                 statement.execute("CREATE SCHEMA " + schema);
                 statement.execute("CREATE TABLE " + catalog + "." + schema + ".bronze_orders"
                         + " (order_id VARCHAR, event_time TIMESTAMP, ingest_time TIMESTAMP, source_dt DATE)");
