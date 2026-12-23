@@ -6,6 +6,7 @@ import com.demo.lake.common.batch.BatchRunStatus;
 import com.demo.lake.common.batch.RunIds;
 import com.demo.lake.common.catalog.IngestSql;
 import com.demo.lake.common.catalog.LakeTables;
+import com.demo.lake.common.catalog.Migrations;
 import com.demo.lake.common.catalog.TableRef;
 import com.demo.lake.common.catalog.TransformSql;
 import com.demo.lake.common.cli.Args;
@@ -391,18 +392,17 @@ class IcebergLocalRoundTripTest {
 
     @Test
     @Order(14)
-    void 渠道列迁移用afterCategory与新建ddl列顺序一致() {
+    void 渠道列迁移追加在末尾以兼容HiveMetastore() {
         TableRef probe = TableRef.of(platformConfig.catalogName(), platformConfig.database(), "gold_channel_probe");
         spark.sql("DROP TABLE IF EXISTS " + probe.fqn());
         spark.sql("CREATE TABLE " + probe.fqn() + " (dt DATE, merchant_id STRING, category STRING, order_cnt BIGINT)"
                 + " USING iceberg PARTITIONED BY (dt)");
         try {
-            // 与 V14__gold_add_channel.sql 相同的 ADD COLUMNS ... AFTER category 语法
-            spark.sql("ALTER TABLE " + probe.fqn()
-                    + " ADD COLUMNS (channel STRING COMMENT '下单渠道' AFTER category)");
+            // 与 V14__gold_add_channel.sql 相同：只追加到末尾，不动已有列的位置
+            spark.sql(Migrations.addGoldChannel(platformConfig).replace(gold.fqn(), probe.fqn()));
             List<String> columns = List.of(spark.table(probe.fqn()).columns());
-            assertEquals(3, columns.indexOf("channel"),
-                    "老表迁移后的列顺序应与新建 DDL 一致（channel 在 category 后）: " + columns);
+            assertEquals(List.of("dt", "merchant_id", "category", "order_cnt", "channel"), columns,
+                    "迁移只能追加列，已有列位置不能移动（Hive Metastore alter_table 会拒绝）: " + columns);
         } finally {
             spark.sql("DROP TABLE IF EXISTS " + probe.fqn());
         }

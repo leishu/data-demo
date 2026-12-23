@@ -293,6 +293,10 @@ class SqlResourcesTest {
 
         assertTrue(Migrations.backfillBatchRunsEpoch(platformConfig).contains("unix_millis(started_at)"));
         assertTrue(Migrations.addSilverChannel(platformConfig).contains("ADD COLUMNS (channel STRING"));
+        String goldChannel = Migrations.addGoldChannel(platformConfig);
+        assertTrue(goldChannel.contains("ADD COLUMNS (channel STRING"), goldChannel);
+        assertFalse(goldChannel.contains("AFTER "),
+                "V14 不能把列插到中段：Hive Metastore 会按位置拒绝已有列类型变化: " + goldChannel);
         assertTrue(Migrations.backfillSilverChannel(platformConfig).contains("PMOD(HASH(user_id), 3)"));
         assertTrue(Migrations.addBronzeRunId(platformConfig).contains("ADD COLUMNS (run_id STRING"));
         assertTrue(Migrations.addBronzeColumns(platformConfig, "`channel` STRING")
