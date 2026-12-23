@@ -2,18 +2,31 @@ package com.demo.lake.server.controller;
 
 import com.demo.lake.common.config.PlatformConfig;
 import com.demo.lake.server.config.LakeProperties;
+import com.demo.lake.server.exception.ErrorCode;
+import com.demo.lake.server.observability.model.AuditContext;
 import com.demo.lake.server.observability.model.AuditEvent;
 import com.demo.lake.server.observability.service.AuditService;
+import com.demo.lake.server.observability.service.LakeMetrics;
 import com.demo.lake.server.observability.store.AuditBuffer;
+import com.demo.lake.server.observability.store.AuditTextStore;
 import com.demo.lake.server.query.model.Column;
 import com.demo.lake.server.query.model.QueryResult;
 import com.demo.lake.server.query.service.InvalidSemanticQueryException;
+import com.demo.lake.server.query.service.QueryQuotaExceededException;
+import com.demo.lake.server.query.service.QueryService;
 import com.demo.lake.server.query.service.SemanticExportWriter;
+import com.demo.lake.server.query.service.TrinoUnavailableException;
 import com.demo.lake.server.security.ApiPrincipal;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import org.apache.poi.ss.usermodel.Sheet;
+import org.apache.poi.xssf.usermodel.XSSFWorkbook;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.ResponseEntity;
+import reactor.core.publisher.Mono;
 
+import java.io.ByteArrayInputStream;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
@@ -27,6 +40,73 @@ class SemanticControllerTest {
 
     private SemanticController controller() {
         return new SemanticController(PlatformConfig.load(), new LakeProperties(), null, null, null, null);
+    }
+
+    private SemanticController controller(
+            QueryService queryService,
+            AuditService auditService,
+            AuditTextStore textStore) {
+        return controller(new LakeProperties(), queryService, auditService, textStore);
+    }
+
+    private SemanticController controller(
+            LakeProperties properties,
+            QueryService queryService,
+            AuditService auditService,
+            AuditTextStore textStore) {
+        return new SemanticController(PlatformConfig.load(), properties, queryService, auditService, textStore,
+                new LakeMetrics(new SimpleMeterRegistry()));
+    }
+
+    /** 测试替身：记录传下发的 SQL 与 limit，按预设返回结果/异常，不连 Trino、不占配额 */
+    private static final class StubQueryService extends QueryService {
+        private final List<String> executedSql = new ArrayList<>();
+        private final List<Integer> executedLimits = new ArrayList<>();
+        private Mono<QueryResult> answer = Mono.empty();
+
+        StubQueryService() {
+            super(null, null, new LakeProperties(), PlatformConfig.load(), null, null);
+        }
+
+        StubQueryService respondQueryResult(QueryResult queryResult) {
+            this.answer = Mono.just(queryResult);
+            return this;
+        }
+
+        StubQueryService respondError(Throwable error) {
+            this.answer = Mono.error(error);
+            return this;
+        }
+
+        @Override
+        public Mono<QueryResult> queryWithQuota(
+                String client,
+                String sql,
+                Integer maxRows) {
+            executedSql.add(sql);
+            executedLimits.add(maxRows);
+            return answer;
+        }
+    }
+
+    /** 测试替身：只记录保险箱 save 调用，不写库 */
+    private static final class RecordingTextStore extends AuditTextStore {
+        private final List<String> savedEventIds = new ArrayList<>();
+        private final List<String> savedSql = new ArrayList<>();
+
+        RecordingTextStore() {
+            super(new LakeProperties(), null, null);
+        }
+
+        @Override
+        public void save(
+                String eventId,
+                String actor,
+                String clientIp,
+                String sql) {
+            savedEventIds.add(eventId);
+            savedSql.add(sql);
+        }
     }
 
     @Test
@@ -254,6 +334,222 @@ class SemanticControllerTest {
         assertTrue(response.getHeaders().getFirst(HttpHeaders.CONTENT_DISPOSITION)
                 .contains("semantic-gmv-20261222T000000Z.xlsx"));
         assertTrue(response.getBody() != null && response.getBody().length > 0);
+    }
+
+    @Test
+    void 查询成功返回结果并写成功审计与原文保险箱() {
+        AuditBuffer buffer = new AuditBuffer();
+        StubQueryService queryService = new StubQueryService().respondQueryResult(new QueryResult(
+                List.of(new Column("dt", "date"), new Column("gmv", "decimal(38,2)")),
+                List.of(List.of("2026-12-22", "123.45")), 1, false, 8, null));
+        RecordingTextStore textStore = new RecordingTextStore();
+        SemanticController controller = controller(queryService, new AuditService(buffer), textStore);
+        SemanticController.SemanticRequest request = new SemanticController.SemanticRequest(
+                "gmv", List.of("dt"), List.of(), 5, "trino");
+
+        QueryResult result = controller.query(request, new ApiPrincipal("viewer", List.of("QUERY")),
+                null, null).block();
+
+        assertEquals(1, result.rowCount());
+        assertEquals(1, queryService.executedSql.size());
+        assertTrue(queryService.executedSql.getFirst().endsWith("LIMIT 6"), queryService.executedSql.getFirst());
+        assertEquals(List.of(5), queryService.executedLimits);
+        AuditEvent event = buffer.recent(1).getFirst();
+        assertEquals("semantic.query", event.event());
+        assertEquals("gmv", event.fields().get("metric"));
+        assertEquals("success", event.fields().get("outcome"));
+        assertEquals("1", event.fields().get("rows"));
+        assertEquals(AuditService.fingerprint(queryService.executedSql.getFirst()),
+                event.fields().get("sql_fp"));
+        assertEquals(List.of(event.fields().get("event_id")), textStore.savedEventIds);
+        assertEquals(queryService.executedSql, textStore.savedSql);
+    }
+
+    @Test
+    void 查询limit超过maxRows时按上限夹取且SQL多取一行探测截断() {
+        LakeProperties properties = new LakeProperties();
+        properties.getQuery().setMaxRows(200);
+        StubQueryService queryService = new StubQueryService().respondQueryResult(new QueryResult(
+                List.of(new Column("gmv", "decimal(38,2)")),
+                List.of(List.of("1.00")), 1, false, 3, null));
+        SemanticController controller = controller(properties, queryService,
+                new AuditService(new AuditBuffer()), new RecordingTextStore());
+        SemanticController.SemanticRequest request = new SemanticController.SemanticRequest(
+                "gmv", List.of(), List.of(), 5000, "trino");
+
+        controller.query(request, new ApiPrincipal("viewer", List.of("QUERY")), null, null).block();
+
+        assertTrue(queryService.executedSql.getFirst().endsWith("LIMIT 201"), queryService.executedSql.getFirst());
+        assertEquals(List.of(200), queryService.executedLimits);
+    }
+
+    @Test
+    void 渲染预览与执行共用maxRows口径() {
+        LakeProperties properties = new LakeProperties();
+        properties.getQuery().setMaxRows(200);
+        SemanticController controller = controller(properties, null, null, null);
+        SemanticController.SemanticRequest request = new SemanticController.SemanticRequest(
+                "gmv", List.of("dt"), List.of(), 5000, "trino");
+
+        String sql = (String) controller.render(request).block().get("sql");
+
+        assertTrue(sql.endsWith("LIMIT 200"), sql);
+    }
+
+    @Test
+    void 查询执行失败写失败审计并带错误码与指纹() {
+        AuditBuffer buffer = new AuditBuffer();
+        StubQueryService queryService = new StubQueryService().respondError(
+                new QueryQuotaExceededException("查询配额已用尽"));
+        RecordingTextStore textStore = new RecordingTextStore();
+        SemanticController controller = controller(queryService, new AuditService(buffer), textStore);
+        SemanticController.SemanticRequest request = new SemanticController.SemanticRequest(
+                "gmv", List.of("dt"), List.of(), 10, "trino");
+
+        assertThrows(QueryQuotaExceededException.class, () -> controller.query(
+                request, new ApiPrincipal("viewer", List.of("QUERY")), null, null).block());
+
+        AuditEvent event = buffer.recent(1).getFirst();
+        assertEquals("semantic.query", event.event());
+        assertEquals("gmv", event.fields().get("metric"));
+        assertEquals("error", event.fields().get("outcome"));
+        assertEquals("QUOTA_EXCEEDED", event.fields().get("error_code"));
+        assertEquals(AuditService.fingerprint("gmv\ndt\n\n10\ntrino"), event.fields().get("request_fp"));
+        assertEquals(AuditService.fingerprint(queryService.executedSql.getFirst()),
+                event.fields().get("sql_fp"));
+        assertTrue(textStore.savedEventIds.isEmpty());
+    }
+
+    @Test
+    void 审计事件未入队时不写原文保险箱() {
+        AuditBuffer buffer = new AuditBuffer();
+        AuditService auditService = new AuditService(buffer) {
+            @Override
+            public String recordIfEnqueued(
+                    String event,
+                    String actor,
+                    Map<String, Object> fields,
+                    AuditContext context) {
+                return null;
+            }
+        };
+        StubQueryService queryService = new StubQueryService().respondQueryResult(new QueryResult(
+                List.of(new Column("gmv", "decimal(38,2)")),
+                List.of(List.of("1.00")), 1, false, 2, null));
+        RecordingTextStore textStore = new RecordingTextStore();
+        SemanticController controller = controller(queryService, auditService, textStore);
+        SemanticController.SemanticRequest request = new SemanticController.SemanticRequest(
+                "gmv", List.of(), List.of(), 10, "trino");
+
+        controller.query(request, new ApiPrincipal("viewer", List.of("QUERY")), null, null).block();
+
+        assertTrue(textStore.savedEventIds.isEmpty());
+        assertTrue(textStore.savedSql.isEmpty());
+    }
+
+    @Test
+    void 批量查询合成单条SQL只占一次配额并写成功审计() {
+        AuditBuffer buffer = new AuditBuffer();
+        StubQueryService queryService = new StubQueryService().respondQueryResult(new QueryResult(
+                List.of(new Column("dt", "date"), new Column("gmv", "decimal(38,2)"),
+                        new Column("orders", "bigint")),
+                List.of(List.of("2026-12-22", "100.00", "2")), 1, false, 9, null));
+        RecordingTextStore textStore = new RecordingTextStore();
+        SemanticController controller = controller(queryService, new AuditService(buffer), textStore);
+        SemanticController.BatchQueryRequest request = new SemanticController.BatchQueryRequest(
+                List.of("gmv", "orders"), List.of("dt"), List.of(), 10);
+
+        controller.queryBatch(request, new ApiPrincipal("viewer", List.of("QUERY")), null, null).block();
+
+        assertEquals(1, queryService.executedSql.size());
+        String sql = queryService.executedSql.getFirst();
+        assertTrue(sql.contains("SUM(gmv) AS \"gmv\", SUM(order_cnt) AS \"orders\""), sql);
+        assertTrue(sql.endsWith("LIMIT 11"), sql);
+        assertEquals(List.of(10), queryService.executedLimits);
+        AuditEvent event = buffer.recent(1).getFirst();
+        assertEquals("semantic.query", event.event());
+        assertEquals("gmv,orders", event.fields().get("metrics"));
+        assertEquals("success", event.fields().get("outcome"));
+        assertEquals("1", event.fields().get("rows"));
+        assertEquals(AuditService.fingerprint(sql), event.fields().get("sql_fp"));
+        assertEquals(1, textStore.savedSql.size());
+    }
+
+    @Test
+    void 导出成功返回xlsx并带截断响应头与成功审计() throws Exception {
+        AuditBuffer buffer = new AuditBuffer();
+        StubQueryService queryService = new StubQueryService().respondQueryResult(new QueryResult(
+                List.of(new Column("dt", "date"), new Column("gmv", "decimal(38,2)")),
+                List.of(List.of("2026-12-22", "123.45")), 1, true, 6, null));
+        RecordingTextStore textStore = new RecordingTextStore();
+        SemanticController controller = controller(queryService, new AuditService(buffer), textStore);
+        SemanticController.SemanticRequest request = new SemanticController.SemanticRequest(
+                "gmv", List.of("dt"), List.of(), 10, "trino");
+
+        ResponseEntity<byte[]> response = controller.export(request,
+                new ApiPrincipal("viewer", List.of("QUERY")), null, null).block();
+
+        assertEquals(200, response.getStatusCode().value());
+        assertEquals("true", response.getHeaders().getFirst("X-Truncated"));
+        assertEquals("no-store", response.getHeaders().getFirst(HttpHeaders.CACHE_CONTROL));
+        assertEquals(SemanticExportWriter.CONTENT_TYPE, response.getHeaders().getContentType().toString());
+        try (XSSFWorkbook workbook = new XSSFWorkbook(new ByteArrayInputStream(response.getBody()))) {
+            Sheet sheet = workbook.getSheetAt(0);
+            assertEquals("dt", sheet.getRow(0).getCell(0).getStringCellValue());
+            assertEquals("gmv", sheet.getRow(0).getCell(1).getStringCellValue());
+            assertEquals("123.45", sheet.getRow(1).getCell(1).getStringCellValue());
+        }
+        assertTrue(queryService.executedSql.getFirst().endsWith("LIMIT 11"),
+                queryService.executedSql.getFirst());
+        AuditEvent event = buffer.recent(1).getFirst();
+        assertEquals("semantic.export", event.event());
+        assertEquals("gmv", event.fields().get("metric"));
+        assertEquals("success", event.fields().get("outcome"));
+        assertEquals("1", event.fields().get("rows"));
+        assertEquals(AuditService.fingerprint(queryService.executedSql.getFirst()),
+                event.fields().get("sql_fp"));
+        assertEquals(1, textStore.savedSql.size());
+    }
+
+    @Test
+    void 导出执行失败写失败审计并带错误码与指纹() {
+        AuditBuffer buffer = new AuditBuffer();
+        StubQueryService queryService = new StubQueryService().respondError(
+                new TrinoUnavailableException("查询引擎暂不可用"));
+        RecordingTextStore textStore = new RecordingTextStore();
+        SemanticController controller = controller(queryService, new AuditService(buffer), textStore);
+        SemanticController.SemanticRequest request = new SemanticController.SemanticRequest(
+                "gmv", List.of("dt"), List.of(), 10, "trino");
+
+        assertThrows(TrinoUnavailableException.class, () -> controller.export(
+                request, new ApiPrincipal("viewer", List.of("QUERY")), null, null).block());
+
+        AuditEvent event = buffer.recent(1).getFirst();
+        assertEquals("semantic.export", event.event());
+        assertEquals("error", event.fields().get("outcome"));
+        assertEquals("QUERY_ENGINE_UNAVAILABLE", event.fields().get("error_code"));
+        assertEquals(AuditService.fingerprint("gmv\ndt\n\n10\ntrino"), event.fields().get("request_fp"));
+        assertEquals(AuditService.fingerprint(queryService.executedSql.getFirst()),
+                event.fields().get("sql_fp"));
+        assertTrue(textStore.savedEventIds.isEmpty());
+    }
+
+    @Test
+    void dt日历非法时映射为语义请求异常并写校验失败审计() {
+        AuditBuffer buffer = new AuditBuffer();
+        SemanticController controller = controller(new StubQueryService(), new AuditService(buffer),
+                new RecordingTextStore());
+        SemanticController.SemanticRequest request = new SemanticController.SemanticRequest(
+                "gmv", List.of("dt"),
+                List.of(new SemanticController.FilterItem("dt", "gte", "2026-13-99")), 10, "trino");
+
+        InvalidSemanticQueryException error = assertThrows(InvalidSemanticQueryException.class,
+                () -> controller.query(request, new ApiPrincipal("viewer", List.of("QUERY")), null, null).block());
+
+        assertEquals(ErrorCode.SEMANTIC_QUERY_INVALID, error.code());
+        AuditEvent event = buffer.recent(1).getFirst();
+        assertEquals("error", event.fields().get("outcome"));
+        assertEquals("SEMANTIC_QUERY_INVALID", event.fields().get("error_code"));
     }
 
     @Test

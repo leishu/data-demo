@@ -6,6 +6,7 @@ import com.demo.lake.common.semantic.SemanticCatalog;
 import com.demo.lake.common.semantic.SemanticFilter;
 import com.demo.lake.common.semantic.SemanticSqlRenderer;
 import com.demo.lake.server.config.LakeProperties;
+import com.demo.lake.server.exception.ErrorMapper;
 import com.demo.lake.server.observability.model.AuditContext;
 import com.demo.lake.server.observability.service.AuditService;
 import com.demo.lake.server.observability.store.AuditTextStore;
@@ -139,7 +140,7 @@ public class SemanticController {
         return Mono.fromSupplier(() -> {
             SemanticSqlRenderer.Dialect dialect = dialect(request.engine());
             return Map.<String, Object>of("engine", dialect.name().toLowerCase(Locale.ROOT),
-                    "sql", sql(request, dialect));
+                    "sql", sql(request, dialect, false));
         });
     }
 
@@ -156,8 +157,10 @@ public class SemanticController {
         AuditContext auditContext = AuditContext.of(exchange);
         String ip = auditContext.clientIp() != null ? auditContext.clientIp() : ClientIdentity.clientIp(http);
         String sql;
+        int limit = resolveLimit(request == null ? null : request.limit());
         try {
-            sql = sql(request, SemanticSqlRenderer.Dialect.TRINO);
+            // 执行路径 SQL 多取 1 行：QueryService 读到第 limit+1 行才知道结果被截断
+            sql = sql(request, SemanticSqlRenderer.Dialect.TRINO, true);
         } catch (InvalidSemanticQueryException e) {
             auditService.record("semantic.query", actor, Map.of(
                     "metric", request == null || request.metric() == null ? "" : request.metric(),
@@ -166,19 +169,26 @@ public class SemanticController {
                     "request_fp", requestFingerprint(request)), auditContext);
             throw e;
         }
-        return queryService.queryWithQuota(actor, sql, request.limit())
+        return queryService.queryWithQuota(actor, sql, limit)
                 .doOnSuccess(result -> {
                     metrics.queryExecuted(true, result.elapsedMs(), result.rows().size());
                     String eventId = auditService.recordIfEnqueued("semantic.query", actor, Map.of(
                             "metric", String.valueOf(request.metric()),
+                            "outcome", "success",
                             "sql_fp", AuditService.fingerprint(sql),
                             "rows", String.valueOf(result.rows().size())), auditContext);
-                    auditTextStore.save(eventId, actor, ip, sql);
+                    if (eventId != null) {
+                        auditTextStore.save(eventId, actor, ip, sql);
+                    }
                 })
                 .doOnError(e -> {
                     metrics.queryExecuted(false, 0, 0);
                     auditService.record("semantic.query", actor, Map.of(
-                            "metric", String.valueOf(request.metric()), "outcome", "error"), auditContext);
+                            "metric", String.valueOf(request.metric()),
+                            "outcome", "error",
+                            "error_code", ErrorMapper.map(e).code().name(),
+                            "request_fp", requestFingerprint(request),
+                            "sql_fp", AuditService.fingerprint(sql)), auditContext);
                 });
     }
 
@@ -197,8 +207,10 @@ public class SemanticController {
         AuditContext auditContext = AuditContext.of(exchange);
         String ip = auditContext.clientIp() != null ? auditContext.clientIp() : ClientIdentity.clientIp(http);
         String sql;
+        int limit = resolveLimit(request == null ? null : request.limit());
         try {
-            sql = batchSql(request, SemanticSqlRenderer.Dialect.TRINO);
+            // 执行路径 SQL 多取 1 行：QueryService 读到第 limit+1 行才知道结果被截断
+            sql = batchSql(request, SemanticSqlRenderer.Dialect.TRINO, true);
         } catch (InvalidSemanticQueryException e) {
             auditService.record("semantic.query", actor, Map.of(
                     "metrics", metricsText(request),
@@ -207,23 +219,30 @@ public class SemanticController {
                     "request_fp", batchRequestFingerprint(request)), auditContext);
             throw e;
         }
-        return queryService.queryWithQuota(actor, sql, request.limit())
+        return queryService.queryWithQuota(actor, sql, limit)
                 .doOnSuccess(result -> {
                     metrics.queryExecuted(true, result.elapsedMs(), result.rows().size());
                     String eventId = auditService.recordIfEnqueued("semantic.query", actor, Map.of(
                             "metrics", metricsText(request),
+                            "outcome", "success",
                             "sql_fp", AuditService.fingerprint(sql),
                             "rows", String.valueOf(result.rows().size())), auditContext);
-                    auditTextStore.save(eventId, actor, ip, sql);
+                    if (eventId != null) {
+                        auditTextStore.save(eventId, actor, ip, sql);
+                    }
                 })
                 .doOnError(e -> {
                     metrics.queryExecuted(false, 0, 0);
                     auditService.record("semantic.query", actor, Map.of(
-                            "metrics", metricsText(request), "outcome", "error"), auditContext);
+                            "metrics", metricsText(request),
+                            "outcome", "error",
+                            "error_code", ErrorMapper.map(e).code().name(),
+                            "request_fp", batchRequestFingerprint(request),
+                            "sql_fp", AuditService.fingerprint(sql)), auditContext);
                 });
     }
 
-    @Operation(summary = "导出语义查询结果（Excel）", description = "与 /query 同样的校验、配额与限流；服务端生成 .xlsx，写 semantic.export 审计（导出不另走审批/水印，待 Q7 定）")
+    @Operation(summary = "导出语义查询结果（Excel）", description = "与 /query 同样的校验、配额与限流；服务端生成 .xlsx，写 semantic.export 审计。注意：导出当前为临时无审批能力——不校验二次审批、不加用户水印、不设独立角色（PRD Q7 待定），仅有 QUERY 角色即可调用")
     @PostMapping("/export")
     public Mono<ResponseEntity<byte[]>> export(
             @RequestBody
@@ -238,8 +257,10 @@ public class SemanticController {
         AuditContext auditContext = AuditContext.of(exchange);
         String ip = auditContext.clientIp() != null ? auditContext.clientIp() : ClientIdentity.clientIp(http);
         String sql;
+        int limit = resolveLimit(request == null ? null : request.limit());
         try {
-            sql = sql(request, SemanticSqlRenderer.Dialect.TRINO);
+            // 执行路径 SQL 多取 1 行：QueryService 读到第 limit+1 行才知道结果被截断，X-Truncated 才准确
+            sql = sql(request, SemanticSqlRenderer.Dialect.TRINO, true);
         } catch (InvalidSemanticQueryException e) {
             auditService.record("semantic.export", actor, Map.of(
                     "metric", request == null || request.metric() == null ? "" : request.metric(),
@@ -249,7 +270,7 @@ public class SemanticController {
             throw e;
         }
         String filename = exportFilename(request.metric());
-        return queryService.queryWithQuota(actor, sql, request.limit())
+        return queryService.queryWithQuota(actor, sql, limit)
                 .map(result -> {
                     // 先生成 xlsx 再记账：POI 写出失败时不记成功审计、不落原文，只由 doOnError 记一条失败事件
                     byte[] body = SemanticExportWriter.toXlsx(result);
@@ -258,15 +279,22 @@ public class SemanticController {
                     // 且用 recordIfEnqueued 只在事件确实被接受时保存原文，避免留下孤儿原文。
                     String eventId = auditService.recordIfEnqueued("semantic.export", actor, Map.of(
                             "metric", request.metric(),
+                            "outcome", "success",
                             "sql_fp", AuditService.fingerprint(sql),
                             "rows", String.valueOf(result.rows().size())), auditContext);
-                    auditTextStore.save(eventId, actor, ip, sql);
+                    if (eventId != null) {
+                        auditTextStore.save(eventId, actor, ip, sql);
+                    }
                     return exportResponse(body, result, filename);
                 })
                 .doOnError(e -> {
                     metrics.queryExecuted(false, 0, 0);
                     auditService.record("semantic.export", actor, Map.of(
-                            "metric", request.metric(), "outcome", "error"), auditContext);
+                            "metric", request.metric(),
+                            "outcome", "error",
+                            "error_code", ErrorMapper.map(e).code().name(),
+                            "request_fp", requestFingerprint(request),
+                            "sql_fp", AuditService.fingerprint(sql)), auditContext);
                 });
     }
 
@@ -380,7 +408,10 @@ public class SemanticController {
         throw new InvalidSemanticQueryException("不支持的引擎: " + engine + "（可选 trino / spark）");
     }
 
-    private String sql(SemanticRequest request, SemanticSqlRenderer.Dialect dialect) {
+    private String sql(
+            SemanticRequest request,
+            SemanticSqlRenderer.Dialect dialect,
+            boolean probeTruncation) {
         if (request == null || request.metric() == null) {
             throw new InvalidSemanticQueryException("metric 不能为空");
         }
@@ -389,7 +420,7 @@ public class SemanticController {
             throw new InvalidSemanticQueryException("没有这个指标: " + request.metric());
         }
         List<SemanticFilter> filters = toSemanticFilters(request.filters());
-        int limit = resolveLimit(request.limit());
+        int limit = sqlLimit(request.limit(), probeTruncation);
         String table = tableOf(metric);
         try {
             return SemanticSqlRenderer.render(metric, table, request.dimensions(), filters, limit, dialect);
@@ -399,7 +430,10 @@ public class SemanticController {
         }
     }
 
-    private String batchSql(BatchQueryRequest request, SemanticSqlRenderer.Dialect dialect) {
+    private String batchSql(
+            BatchQueryRequest request,
+            SemanticSqlRenderer.Dialect dialect,
+            boolean probeTruncation) {
         if (request == null || request.metrics() == null || request.metrics().isEmpty()) {
             throw new InvalidSemanticQueryException("metrics 不能为空");
         }
@@ -428,7 +462,7 @@ public class SemanticController {
             }
         }
         List<SemanticFilter> filters = toSemanticFilters(request.filters());
-        int limit = resolveLimit(request.limit());
+        int limit = sqlLimit(request.limit(), probeTruncation);
         String table = platformConfig.catalogName() + "." + platformConfig.database() + "." + source;
         try {
             return SemanticSqlRenderer.renderBatch(
@@ -442,9 +476,22 @@ public class SemanticController {
         return platformConfig.catalogName() + "." + platformConfig.database() + "." + metric.getSource();
     }
 
+    /**
+     * 有效行数上限的唯一收口：请求未传/≤0 用 lake.query.max-rows，超过上限按上限。
+     * 渲染器不再自行夹取，预览与执行共用这一个口径。
+     */
     private int resolveLimit(Integer requestedLimit) {
-        return requestedLimit == null || requestedLimit <= 0
-                ? properties.getQuery().getMaxRows() : requestedLimit;
+        int cap = Math.max(1, properties.getQuery().getMaxRows());
+        if (requestedLimit == null || requestedLimit <= 0) {
+            return cap;
+        }
+        return Math.min(requestedLimit, cap);
+    }
+
+    /** SQL LIMIT：执行路径额外取 1 行用于探测截断（QueryService 丢弃该行并置 truncated=true） */
+    private int sqlLimit(Integer requestedLimit, boolean probeTruncation) {
+        int effective = resolveLimit(requestedLimit);
+        return probeTruncation && effective < Integer.MAX_VALUE ? effective + 1 : effective;
     }
 
     private static List<SemanticFilter> toSemanticFilters(List<FilterItem> filters) {

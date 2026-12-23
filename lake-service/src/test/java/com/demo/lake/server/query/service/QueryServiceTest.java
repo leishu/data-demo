@@ -137,6 +137,43 @@ class QueryServiceTest {
         assertTrue(done.truncated());
     }
 
+    /**
+     * 行数截断：调用方 SQL 多取 1 行（语义入口按 limit+1 渲染）时，
+     * QueryService 读到第 limit+1 行必须丢弃并返回 truncated=true。
+     */
+    @Test
+    void 行数达到上限且存在多出的一行时标记截断() {
+        HikariConfig hikariConfig = new HikariConfig();
+        hikariConfig.setJdbcUrl("jdbc:h2:mem:row-limit-" + UUID.randomUUID() + ";DB_CLOSE_DELAY=-1");
+        JdbcTemplate jdbc = new JdbcTemplate(new HikariDataSource(hikariConfig));
+        jdbc.execute("CREATE TABLE wide_rows (v INT)");
+        for (int i = 1; i <= 1001; i++) {
+            jdbc.update("INSERT INTO wide_rows VALUES (?)", i);
+        }
+        QueryService service = service(jdbc);
+
+        // 1001 行数据、max-rows 默认 1000：SQL 多取 1 行 -> 返回 1000 行 + truncated=true
+        QueryResult atCap = service.execute("SELECT v FROM wide_rows ORDER BY v LIMIT 1001", null);
+        assertEquals(1000, atCap.rowCount());
+        assertTrue(atCap.truncated());
+
+        // 数据刚好只有 1000 行、SQL 取 1001 行 -> 不截断
+        QueryResult exact = service.execute("SELECT v FROM wide_rows ORDER BY v LIMIT 1000", null);
+        assertEquals(1000, exact.rowCount());
+        assertFalse(exact.truncated());
+
+        // 小的显式上限：SQL 取 6 行、执行侧只保留 5 行 -> truncated=true
+        QueryResult small = service.execute("SELECT v FROM wide_rows ORDER BY v LIMIT 6", 5);
+        assertEquals(5, small.rowCount());
+        assertTrue(small.truncated());
+
+        List<QueryEvent> events = service.streamQuery(
+                "SELECT v FROM wide_rows ORDER BY v LIMIT 6", 5).collectList().block();
+        QueryEvent.Done done = (QueryEvent.Done) events.getLast();
+        assertEquals(5, done.rowCount());
+        assertTrue(done.truncated());
+    }
+
     /** 成功日志只留指纹与长度：SQL 原文（含字面量）不能借 INFO 日志绕过审计策略。 */
     @Test
     void 查询日志不泄露SQL原文() {

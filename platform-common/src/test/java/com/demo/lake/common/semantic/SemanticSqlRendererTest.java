@@ -97,6 +97,31 @@ class SemanticSqlRendererTest {
     }
 
     @Test
+    void 渲染器按传入limit输出不再自行夹到一千() {
+        String sql = SemanticSqlRenderer.render(GMV, TABLE, List.of("dt"), List.of(), 1500,
+                SemanticSqlRenderer.Dialect.TRINO);
+        assertTrue(sql.endsWith("LIMIT 1500"), sql);
+        assertThrows(IllegalArgumentException.class, () -> SemanticSqlRenderer.render(
+                GMV, TABLE, List.of(), List.of(), 0, SemanticSqlRenderer.Dialect.TRINO));
+        assertThrows(IllegalArgumentException.class, () -> SemanticSqlRenderer.renderBatch(
+                List.of(GMV), TABLE, List.of(), List.of(), 0, SemanticSqlRenderer.Dialect.TRINO));
+    }
+
+    @Test
+    void dt过滤拒绝非法日历日期() {
+        assertThrows(IllegalArgumentException.class, () -> SemanticSqlRenderer.render(
+                GMV, TABLE, List.of("dt"), List.of(new SemanticFilter("dt", "gte", "2026-13-99")), 10,
+                SemanticSqlRenderer.Dialect.TRINO));
+        assertThrows(IllegalArgumentException.class, () -> SemanticSqlRenderer.render(
+                GMV, TABLE, List.of("dt"), List.of(new SemanticFilter("dt", "eq", "2026-02-30")), 10,
+                SemanticSqlRenderer.Dialect.TRINO));
+        String sql = SemanticSqlRenderer.render(GMV, TABLE, List.of("dt"),
+                List.of(new SemanticFilter("dt", "gte", "2024-02-29")), 10,
+                SemanticSqlRenderer.Dialect.TRINO);
+        assertTrue(sql.contains("DATE '2024-02-29'"));
+    }
+
+    @Test
     void 退款率口径用nullif避免除零() {
         String sql = SemanticSqlRenderer.render(SemanticCatalog.get("refund_rate"), TABLE, List.of("dt"),
                 List.of(), 10, SemanticSqlRenderer.Dialect.TRINO);

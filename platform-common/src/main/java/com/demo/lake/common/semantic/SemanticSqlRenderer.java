@@ -3,6 +3,8 @@ package com.demo.lake.common.semantic;
 import lombok.experimental.UtilityClass;
 
 import java.math.BigDecimal;
+import java.time.LocalDate;
+import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -76,6 +78,9 @@ public final class SemanticSqlRenderer {
         if (metrics == null || metrics.isEmpty() || tableFqn == null || dialect == null) {
             throw new IllegalArgumentException("metric / tableFqn / dialect 不能为空");
         }
+        if (limit < 1) {
+            throw new IllegalArgumentException("limit 必须大于 0: " + limit);
+        }
         for (String part : tableFqn.split("\\.")) {
             if (!IDENTIFIER.matcher(part).matches()) {
                 throw new IllegalArgumentException("非法表名: " + tableFqn);
@@ -145,7 +150,9 @@ public final class SemanticSqlRenderer {
             }
             sql.append(ORDER_BY).append(dialect.ident(dims.get(0))).append(DESC);
         }
-        sql.append(LIMIT).append(Math.max(1, Math.min(limit, 1000)));
+        // 渲染器不再自行夹取上限：有效行数上限只由服务层一处决定
+        // （语义入口按 lake.query.max-rows 收口；需要探测截断时由服务层传入 limit+1）
+        sql.append(LIMIT).append(limit);
         return sql.toString();
     }
 
@@ -172,6 +179,11 @@ public final class SemanticSqlRenderer {
         if ("dt".equals(field)) {
             if (!DATE.matcher(value).matches()) {
                 throw new IllegalArgumentException("dt 过滤值必须是 yyyy-MM-dd: " + value);
+            }
+            try {
+                LocalDate.parse(value);
+            } catch (DateTimeParseException e) {
+                throw new IllegalArgumentException("dt 过滤值不是合法日期: " + value);
             }
             return "DATE '" + value + "'";
         }

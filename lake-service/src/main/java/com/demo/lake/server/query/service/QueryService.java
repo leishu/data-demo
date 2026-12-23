@@ -333,6 +333,7 @@ public class QueryService {
         long maxChars = maxResultChars();
         long usedChars = 0;
         while (rs.next()) {
+            // 读到第 limit+1 行才置 truncated：调用方 SQL 必须多取 1 行（语义入口按 limit+1 渲染）
             if (rows.size() >= limit) {
                 truncated = true;
                 break;
