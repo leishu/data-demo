@@ -182,6 +182,7 @@ mvn -pl lake-service -am package          # 必须 JDK 21
 - [docs/INGEST_CONTRACT.md](docs/INGEST_CONTRACT.md)：G01 入湖契约登记表 + 没上游数据时的夹具验收边界（external / fixture 两种来源语义）
 - [docs/NAMING.md](docs/NAMING.md)：类名后缀决策树 + 变量黑名单 + 命名门禁（AI 写类/变量前必读）
 - [docs/CODING_STANDARDS.md](docs/CODING_STANDARDS.md)：命名/异常/SQL/测试规范
+- [docs/TABLE_DESIGN.md](docs/TABLE_DESIGN.md)：表设计原则（主键/联合主键/不设键、Iceberg 与状态库差异、当前表键清单）
 - [docs/GLOSSARY.md](docs/GLOSSARY.md)：领域术语
 - [CONTRIBUTING.md](CONTRIBUTING.md)：变更校验与文档同步纪律
 - [bin/README.md](bin/README.md)：脚本一览 + AI 排查表

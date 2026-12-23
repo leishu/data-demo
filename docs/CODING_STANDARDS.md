@@ -202,6 +202,7 @@ store.append("parallel-1", IntStream.range(0, 100).mapToObj(i -> "a" + i).toList
 - 标识符用双引号/反引号；Trino 元数据表名带 `$` 必须双引号（`FROM iceberg.lake."silver_orders$snapshots"`）。
 - `@trino-only` 标记的语句跑不了 Spark，`verify-sql` 用 `TrinoDialect` 做最小适配，不保证全量方言转换。
 - DDL/写入语句只走 `platform-common` 的 `LakeTables` / `TransformSql`；MERGE 逻辑集中在 `TransformSql`（不要在 Job 里手写一次性 SQL 变体替代）。
+- **表设计（主键 / 联合主键 / 不设键、业务键与粒度）按 [TABLE_DESIGN.md](TABLE_DESIGN.md)**：先判引擎（Iceberg 无真主键，状态库有真约束）再按“只追加 → 天然单列 ID → 天然元组 → 代理键”的顺序选键；写新表 DDL 前先对照该文的表清单与反例。
 
 ## 7. 输出与日志
 
