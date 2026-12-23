@@ -298,6 +298,12 @@ class ReportServiceTest {
                         java.time.LocalDate.parse("2026-12-01"),
                         java.time.LocalDate.parse("2026-12-02"), null, null),
                 "viewer", AuditContext.system(), null).block());
+        AuditEvent conflictEvent = buffer.recent(1).getFirst();
+        assertEquals("error", conflictEvent.fields().get("outcome"));
+        assertEquals("REPORT_RANGE_INVALID", conflictEvent.fields().get("error_code"));
+        assertEquals("0", conflictEvent.fields().get("executedSqlCount"));
+        assertEquals(AuditService.fingerprint("2026-12-01\n2026-12-02\n7\n\n"),
+                conflictEvent.fields().get("request_fp"));
     }
 
     @Test

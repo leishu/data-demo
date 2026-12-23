@@ -10,6 +10,7 @@ import org.junit.jupiter.api.Test;
 import reactor.core.publisher.Mono;
 import reactor.core.scheduler.Schedulers;
 
+import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -201,5 +202,53 @@ class ReportQueryExecutorTest {
         TrinoUnavailableException error = assertThrows(TrinoUnavailableException.class,
                 () -> executor.loadMetadata().block());
         assertTrue(error.getMessage().contains("格式非法"), error.getMessage());
+    }
+
+    @Test
+    void 元数据M2把LocalDateTime墙钟与OffsetDateTime统一转成UTC的ISO8601Z() {
+        List<String> rawValues = List.of(
+                "2026-12-22T05:53:03.358137",
+                "2026-12-22T05:53:03.358137Z",
+                "2026-12-22T13:53:03.358137+08:00",
+                "2026-12-22T05:53Z");
+        List<String> expectedValues = List.of(
+                "2026-12-22T05:53:03.358137Z",
+                "2026-12-22T05:53:03.358137Z",
+                "2026-12-22T05:53:03.358137Z",
+                "2026-12-22T05:53:00Z");
+        for (int i = 0; i < rawValues.size(); i++) {
+            String rawUpdatedAt = rawValues.get(i);
+            LakeProperties properties = new LakeProperties();
+            AtomicLong clock = new AtomicLong();
+            RecordingQueryService queryService = new RecordingQueryService(properties, clock);
+            queryService.metadataHandler = sql -> sql.contains("updated_at")
+                    ? result(List.of("data_updated_at"), List.of(List.of(rawUpdatedAt)))
+                    : result(List.of("latest_dt"), List.of(List.of("2026-12-22")));
+            ReportQueryExecutor executor = new ReportQueryExecutor(
+                    queryService, properties, Schedulers.immediate(), clock::get);
+
+            ReportMetadata metadata = executor.loadMetadata().block();
+
+            assertEquals(LocalDate.parse("2026-12-22"), metadata.latestDt());
+            assertEquals(expectedValues.get(i), metadata.dataUpdatedAt(), "输入 " + rawUpdatedAt);
+            assertEquals(2, queryService.metadataCalls, "M1 非空时应执行 M2");
+        }
+    }
+
+    @Test
+    void 元数据M2非空但格式非法按受控503而不是回退原始值() {
+        LakeProperties properties = new LakeProperties();
+        AtomicLong clock = new AtomicLong();
+        RecordingQueryService queryService = new RecordingQueryService(properties, clock);
+        queryService.metadataHandler = sql -> sql.contains("updated_at")
+                ? result(List.of("data_updated_at"), List.of(List.of("not-a-time")))
+                : result(List.of("latest_dt"), List.of(List.of("2026-12-22")));
+        ReportQueryExecutor executor = new ReportQueryExecutor(
+                queryService, properties, Schedulers.immediate(), clock::get);
+
+        TrinoUnavailableException error = assertThrows(TrinoUnavailableException.class,
+                () -> executor.loadMetadata().block());
+        assertTrue(error.getMessage().contains("updated_at 格式非法"), error.getMessage());
+        assertEquals(2, queryService.metadataCalls, "M1 非空时应执行 M2");
     }
 }

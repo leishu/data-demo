@@ -34,7 +34,9 @@ import java.sql.Timestamp;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
 import java.time.ZonedDateTime;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -728,8 +730,8 @@ public class QueryService {
             }
             case LocalDateTime wallClock -> {
                 // Trino 的 timestamp / timestamp(6) 列回来的是 LocalDateTime（无时区），值就是 UTC 墙钟
-                // （服务端会话 timezone=UTC）。补一个 Z 把它变成字面的绝对时刻，调用方不必猜口径
-                return wallClock + "Z";
+                // （服务端会话 timezone=UTC）。统一按 ISO-8601 UTC 输出，调用方不必猜口径
+                return DateTimeFormatter.ISO_INSTANT.format(wallClock.toInstant(ZoneOffset.UTC));
             }
             case OffsetDateTime offset -> {
                 return offset.toInstant().toString();

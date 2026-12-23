@@ -4,6 +4,7 @@ import com.demo.lake.server.config.LakeProperties;
 import com.demo.lake.server.query.model.QueryResult;
 import com.demo.lake.server.query.model.ReportSqlEntry;
 import com.demo.lake.server.report.model.ReportMetadata;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 import reactor.core.publisher.Mono;
@@ -28,6 +29,7 @@ import java.util.function.LongSupplier;
  * <p>标 {@code @Component} 而不是 {@code @Service}：类名后缀是角色 Executor，不受
  * “@Service 必须以 Service 结尾”的 ArchUnit 约束。</p>
  */
+@Slf4j
 @Component
 public class ReportQueryExecutor {
 
@@ -154,13 +156,15 @@ public class ReportQueryExecutor {
         String value = raw.trim();
         try {
             return DateTimeFormatter.ISO_INSTANT.format(OffsetDateTime.parse(value).toInstant());
-        } catch (DateTimeParseException ignored) {
-            // 继续尝试无时区墙钟
+        } catch (DateTimeParseException offsetError) {
+            // 继续尝试无时区墙钟（Trino timestamp 是 UTC 墙钟）
         }
         try {
             return DateTimeFormatter.ISO_INSTANT.format(LocalDateTime.parse(value).toInstant(ZoneOffset.UTC));
-        } catch (DateTimeParseException ignored) {
-            return value;
+        } catch (DateTimeParseException localError) {
+            // 非空却无法解析说明上游类型漂移，按元数据异常返回受控 503，不回退原始字符串
+            log.warn("报表元数据 updated_at 格式非法: {}", value);
+            throw new TrinoUnavailableException("报表元数据 updated_at 格式非法: " + value, localError);
         }
     }
 }
