@@ -24,6 +24,7 @@ conf/platform.restore.properties
 conf/platform.stack.properties
 
 # 前端依赖与构建产物（由 bin/build-ui.sh 生成，不入库）
+/node_modules/
 lake-ui/node_modules/
 lake-ui/.vite/
 lake-service/src/main/resources/static/ui/

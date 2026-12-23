@@ -149,9 +149,74 @@ async function submitJob(job) {
   return request(`/api/batch/${encodeURIComponent(job)}`, { method: 'POST', body: {} })
 }
 
+/** 从 Content-Disposition 里取附件文件名（没有就用兜底名） */
+function filenameFromDisposition(disposition, fallback) {
+  if (!disposition) return fallback
+  const utf8 = /filename\*=UTF-8''([^;]+)/i.exec(disposition)
+  if (utf8) {
+    try {
+      return decodeURIComponent(utf8[1])
+    } catch {
+      return fallback
+    }
+  }
+  const plain = /filename="?([^";]+)"?/i.exec(disposition)
+  return plain ? plain[1] : fallback
+}
+
+/** POST 返回二进制文件（Excel 导出）：失败时仍按统一 JSON 错误体转 ApiError */
+async function requestDownload(path, body, fallbackFilename) {
+  let res
+  try {
+    res = await fetch(BASE + path, {
+      method: 'POST',
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(body)
+    })
+  } catch (e) {
+    if (e?.name === 'AbortError') throw e
+    throw new ApiError('请求发不出去：' + e.message, {
+      code: NETWORK_ERROR_CODE,
+      status: 0,
+      hint: '确认 lake-service 还在运行，以及页面和接口同源'
+    })
+  }
+  if (!res.ok) {
+    const text = await res.text()
+    let data = null
+    try {
+      data = JSON.parse(text)
+    } catch {
+      data = null
+    }
+    throw errorFromResponse(res, data, text)
+  }
+  return {
+    blob: await res.blob(),
+    filename: filenameFromDisposition(res.headers.get('Content-Disposition'), fallbackFilename),
+    truncated: res.headers.get('X-Truncated') === 'true'
+  }
+}
+
 export const api = {
   submitJob,
   query: (sql, maxRows) => request('/api/query', { method: 'POST', body: { sql, maxRows } }),
+  /** 导出查询结果 Excel：返回 { blob, filename, truncated } */
+  queryExport: (sql, maxRows) => requestDownload('/api/query/export', { sql, maxRows }, 'query.xlsx'),
+  /** 当前用户最近查询（query.execute 审计聚合）；data 为 {items,nextCursor,source,degraded} */
+  queryHistory: ({ limit = 20, cursor = '' } = {}) => {
+    const query = new URLSearchParams()
+    query.set('limit', String(limit))
+    if (cursor) query.set('cursor', cursor)
+    return request(`/api/query/history?${query.toString()}`)
+  },
+  queryFavorites: () => request('/api/query/favorites'),
+  addQueryFavorite: (payload) => request('/api/query/favorites', { method: 'POST', body: payload }),
+  removeQueryFavorite: (id) =>
+    request(`/api/query/favorites/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  queryTemplates: () => request('/api/query/templates'),
+  renderQueryTemplate: (payload) =>
+    request('/api/query/templates/render', { method: 'POST', body: payload }),
   tables: () => request('/api/tables'),
   governanceAssets: () => request('/api/governance/assets'),
   // 治理页三张表走服务端分页（offset/limit + total），信封字段见 GovernanceController

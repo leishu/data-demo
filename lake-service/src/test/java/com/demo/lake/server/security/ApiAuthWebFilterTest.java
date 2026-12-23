@@ -37,6 +37,15 @@ class ApiAuthWebFilterTest {
     @Test
     void 接口按最小权限分角色() {
         assertEquals(List.of("QUERY"), ApiAuthWebFilter.requiredRoles("/api/query/stream", HttpMethod.POST));
+        // P1/P2 新增入口：历史/收藏/模板/导出都要求 QUERY 角色
+        assertEquals(List.of("QUERY"), ApiAuthWebFilter.requiredRoles("/api/query/export", HttpMethod.POST));
+        assertEquals(List.of("QUERY"), ApiAuthWebFilter.requiredRoles("/api/query/history", HttpMethod.GET));
+        assertEquals(List.of("QUERY"), ApiAuthWebFilter.requiredRoles("/api/query/favorites", HttpMethod.GET));
+        assertEquals(List.of("QUERY"), ApiAuthWebFilter.requiredRoles("/api/query/favorites", HttpMethod.POST));
+        assertEquals(List.of("QUERY"),
+                ApiAuthWebFilter.requiredRoles("/api/query/favorites/1", HttpMethod.DELETE));
+        assertEquals(List.of("QUERY"), ApiAuthWebFilter.requiredRoles("/api/query/templates", HttpMethod.GET));
+        assertEquals(List.of("QUERY"), ApiAuthWebFilter.requiredRoles("/api/query/templates/render", HttpMethod.POST));
         // 语义层六个入口（目录/单指标/渲染/查询/批量/导出）都落 QUERY 分支
         assertEquals(List.of("QUERY"), ApiAuthWebFilter.requiredRoles("/api/semantics", HttpMethod.GET));
         assertEquals(List.of("QUERY"), ApiAuthWebFilter.requiredRoles("/api/semantics/gmv", HttpMethod.GET));

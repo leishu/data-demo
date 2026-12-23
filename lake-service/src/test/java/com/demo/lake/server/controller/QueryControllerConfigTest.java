@@ -66,6 +66,25 @@ class QueryControllerConfigTest {
     }
 
     @Test
+    @SuppressWarnings("unchecked")
+    void 不含BATCH的角色即使带OPS也看不到内部拓扑() {
+        // configMap 的内部拓扑只看 BATCH：只要不含 BATCH，即使带 OPS 也不回显拓扑。
+        // 默认 admin([BATCH,OPS]) 满足 configMap 的 BATCH 判断，但 /api/config 在
+        // ApiAuthWebFilter 层要求 QUERY，因此真实请求 403（见 ApiAuthWebFilterTest）。
+        for (List<String> roles : List.of(
+                List.of("OPS"), List.of("QUERY", "OPS"), List.of("QUERY", "ANALYST"))) {
+            Map<String, Object> config = config(LakeJobs.CHOICES, new ApiPrincipal("u", roles));
+            assertFalse(config.containsKey("platform"), "roles=" + roles);
+            assertFalse(config.containsKey("warehouse"), "roles=" + roles);
+            assertFalse(config.containsKey("writeMode"), "roles=" + roles);
+            assertFalse(config.containsKey("trinoUrl"), "roles=" + roles);
+            assertFalse(((Map<String, Object>) config.get("query")).containsKey("poolSize"), "roles=" + roles);
+            assertFalse(((Map<String, Object>) config.get("batch")).containsKey("commandTemplate"), "roles=" + roles);
+            assertFalse(((Map<String, Object>) config.get("batch")).containsKey("ingestSource"), "roles=" + roles);
+        }
+    }
+
+    @Test
     void 关闭鉴权时保持全量回显() {
         LakeProperties properties = new LakeProperties();
         properties.getSecurity().setEnabled(false);

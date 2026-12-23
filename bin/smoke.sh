@@ -196,6 +196,86 @@ else
   bad "查询结果 rowCount 为 0：$(head -c 300 "${TMP}/body" 2>/dev/null || true)"
 fi
 
+step "3.1 自助查询门户 P1/P2（模板 / 收藏 / 历史 / 导出）"
+code="$(req GET /api/query/templates "")"
+check_code "GET /api/query/templates" 200 "${code}"
+if grep -q '"daily_revenue"' "${TMP}/body"; then
+  ok "模板目录包含 daily_revenue"
+else
+  bad "模板目录缺少 daily_revenue：$(head -c 300 "${TMP}/body" 2>/dev/null || true)"
+fi
+
+code="$(req POST /api/query/templates/render '{"templateId":"daily_revenue","params":{"from":"2026-12-01","to":"2026-12-07"}}')"
+check_code "POST /api/query/templates/render" 200 "${code}"
+if grep -q "DATE '2026-12-01'" "${TMP}/body"; then
+  ok "模板渲染为安全 DATE 字面量"
+else
+  bad "模板渲染结果异常：$(head -c 300 "${TMP}/body" 2>/dev/null || true)"
+fi
+
+code="$(req POST /api/query/templates/render '{"templateId":"top_merchants","params":{"from":"2026-12-01","to":"2026-12-07","limit":"10"}}')"
+check_code "其余模板 top_merchants 渲染" 200 "${code}"
+code="$(req POST /api/query/templates/render '{"templateId":"channel_mix","params":{"from":"2026-12-01","to":"2026-12-07","merchant_id":"M001"}}')"
+check_code "其余模板 channel_mix 渲染" 200 "${code}"
+code="$(req POST /api/query/templates/render '{"templateId":"top_merchants","params":{"from":"2026-12-01","to":"2026-12-07","limit":"0"}}')"
+check_code "模板非法参数被拒" 400 "${code}"
+if [[ "$(json_field code <"${TMP}/body")" == "QUERY_SQL_INVALID" ]]; then
+  ok "非法模板参数 code=QUERY_SQL_INVALID"
+else
+  bad "非法模板参数错误体缺 code：$(head -c 300 "${TMP}/body" || true)"
+fi
+
+code="$(req POST /api/query/favorites '{"sql":"select 1 as one","name":"smoke"}')"
+check_code "POST /api/query/favorites" 200 "${code}"
+fav_id="$(json_field id <"${TMP}/body")"
+if [[ -n "${fav_id}" ]]; then
+  ok "收藏创建成功 id=${fav_id}"
+else
+  bad "收藏响应没有 id"
+fi
+code="$(req POST /api/query/favorites '{"sql":"select 1 as one;","name":"重复收藏"}')"
+check_code "重复收藏幂等" 200 "${code}"
+if [[ "$(json_field id <"${TMP}/body")" == "${fav_id}" ]]; then
+  ok "重复收藏返回同一 id"
+else
+  bad "重复收藏返回了不同 id：$(head -c 300 "${TMP}/body" || true)"
+fi
+code="$(req GET /api/query/favorites "")"
+check_code "GET /api/query/favorites" 200 "${code}"
+if [[ -n "${fav_id}" ]] && grep -q "${fav_id}" "${TMP}/body"; then
+  ok "收藏列表包含刚创建的收藏"
+else
+  bad "收藏列表缺少刚创建的收藏"
+fi
+
+code="$(req GET "/api/query/history?limit=5" "")"
+check_code "GET /api/query/history" 200 "${code}"
+if grep -q '"items"' "${TMP}/body"; then
+  ok "历史接口返回 items 分页"
+else
+  bad "历史接口字段不完整：$(head -c 300 "${TMP}/body" 2>/dev/null || true)"
+fi
+
+code="$(curl -sS -D "${TMP}/export.headers" -o "${TMP}/export.xlsx" -w '%{http_code}' \
+    -u "${SMOKE_USER}:${SMOKE_PASS}" -H 'Content-Type: application/json' \
+    -d '{"sql":"select 1 as one","maxRows":10}' \
+    "${BASE_URL}/api/query/export" 2>/dev/null || true)"
+check_code "POST /api/query/export" 200 "${code}"
+check_header "导出响应 Content-Type 为 xlsx" Content-Type "spreadsheetml" "${TMP}/export.headers"
+if [[ -s "${TMP}/export.xlsx" ]]; then
+  ok "导出返回了非空 xlsx 文件"
+else
+  bad "导出文件为空"
+fi
+
+if [[ -n "${fav_id}" ]]; then
+  code="$(curl -sS -o "${TMP}/cross-delete" -w '%{http_code}' -X DELETE -u 'viewer:viewer' \
+      "${BASE_URL}/api/query/favorites/${fav_id}" 2>/dev/null || true)"
+  check_code "跨用户删除收藏被拒" 404 "${code}"
+  code="$(req DELETE "/api/query/favorites/${fav_id}" "")"
+  check_code "DELETE /api/query/favorites/{id}" 200 "${code}"
+fi
+
 step "4. 流式查询（SSE）"
 if curl -sS -N --max-time 20 -u "${SMOKE_USER}:${SMOKE_PASS}" \
     -H 'Content-Type: application/json' \

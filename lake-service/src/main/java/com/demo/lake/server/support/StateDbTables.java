@@ -23,6 +23,8 @@ public final class StateDbTables {
     public static final String QUERY_COUNTERS = "lake_batch.query_counters";
     public static final String BATCH_COUNTERS = "lake_batch.batch_counters";
     public static final String PIPELINE_LOCKS = "lake_batch.batch_pipeline_locks";
+    /** 自助查询门户的个人收藏：按 actor 隔离，不跨用户展示 */
+    public static final String QUERY_FAVORITES = "lake_batch.query_favorites";
     public static final String QUERY_TEXT = "lake_audit.query_text";
     /** 集中审计事件表（G04.8）：重启 / 多实例后仍可查，不进 {@link #EPHEMERAL}。 */
     public static final String AUDIT_EVENTS = "lake_audit.events";

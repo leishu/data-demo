@@ -15,6 +15,7 @@ import com.demo.lake.server.query.model.QueryEvent;
 import com.demo.lake.server.query.model.QueryResult;
 import com.demo.lake.server.query.model.TableInfo;
 import com.demo.lake.server.query.service.QueryService;
+import com.demo.lake.server.query.service.ResultExportWriter;
 import com.demo.lake.server.security.ApiPrincipal;
 import com.demo.lake.server.support.ClientIdentity;
 import io.swagger.v3.oas.annotations.Operation;
@@ -25,7 +26,10 @@ import io.swagger.v3.oas.annotations.responses.ApiResponses;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.http.ContentDisposition;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
 import org.springframework.http.codec.ServerSentEvent;
 import org.springframework.http.server.reactive.ServerHttpRequest;
 import org.springframework.web.server.ServerWebExchange;
@@ -41,6 +45,9 @@ import reactor.core.publisher.Mono;
 import reactor.core.scheduler.Scheduler;
 
 import java.security.Principal;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -53,6 +60,10 @@ import java.util.concurrent.atomic.AtomicBoolean;
 @Slf4j
 @Tag(name = "即席查询", description = "Trino SQL 查询（同步 / SSE）、表清单与采样。需要 QUERY 角色")
 public class QueryController {
+
+    private static final DateTimeFormatter EXPORT_TIMESTAMP = DateTimeFormatter
+            .ofPattern("yyyyMMdd'T'HHmmss'Z'")
+            .withZone(ZoneOffset.UTC);
 
     private final QueryService queryService;
     private final AuditService auditService;
@@ -106,6 +117,102 @@ public class QueryController {
                         auditCancelled(actor, ip, request.sql(), auditContext);
                     }
                 });
+    }
+
+    @Operation(summary = "导出 SQL 查询结果（Excel）",
+            description = "与 /api/query 同样的只读守卫、配额与截断；服务端生成 .xlsx，写 query.export 审计（高价值事件）；不涉及审批/水印（PRD Q7 待定）")
+    @ApiResponses({
+            @ApiResponse(responseCode = "200", description = "Excel 文件（X-Truncated 标记是否截断）"),
+            @ApiResponse(responseCode = "400", description = "QUERY_SQL_INVALID / QUERY_SQL_FAILED：SQL 不合法或执行失败"),
+            @ApiResponse(responseCode = "429", description = "QUOTA_EXCEEDED：查询配额超限"),
+            @ApiResponse(responseCode = "503", description = "QUERY_ENGINE_UNAVAILABLE：Trino 暂不可用")
+    })
+    @PostMapping("/query/export")
+    public Mono<ResponseEntity<byte[]>> export(@RequestBody QueryRequest request,
+                                               @Parameter(hidden = true)
+                                               Principal principal,
+                                               @Parameter(hidden = true)
+                                               ServerHttpRequest http,
+                                               @Parameter(hidden = true)
+                                               ServerWebExchange exchange) {
+        String actor = ClientIdentity.actor(principal);
+        AuditContext auditContext = AuditContext.of(exchange);
+        String ip = clientIp(auditContext, http);
+        // 与 /api/query 同口径：客户端中途断开（浏览器取消下载/关页）也要留痕，
+        // 已到终态后框架可能再 cancel 一次，用 settled 防重复
+        AtomicBoolean settled = new AtomicBoolean();
+        return queryService.queryWithQuota(actor, request.sql(), request.maxRows())
+                .map(result -> {
+                    settled.set(true);
+                    byte[] body = ResultExportWriter.toXlsx(result, "query");
+                    metrics.queryExecuted(true, result.elapsedMs(), result.rows().size());
+                    // 导出是数据离开服务端：query.export 属于高价值事件（同步等写入），
+                    // 事件确实入队后才把原文写进保险箱，避免留下孤儿原文
+                    String eventId = auditService.recordIfEnqueued("query.export", actor, Map.of(
+                            "sql_fp", AuditService.fingerprint(request.sql()),
+                            "sql_len", String.valueOf(request.sql() == null ? 0 : request.sql().length()),
+                            "outcome", "success",
+                            "rows", String.valueOf(result.rows().size()),
+                            "truncated", String.valueOf(result.truncated())), auditContext);
+                    if (eventId != null) {
+                        auditTextStore.save(eventId, actor, ip, request.sql());
+                    }
+                    return exportResponse(body, result);
+                })
+                .doOnError(e -> {
+                    settled.set(true);
+                    metrics.queryExecuted(false, 0, 0);
+                    auditService.record("query.export", actor, Map.of(
+                            "sql_fp", AuditService.fingerprint(request.sql()),
+                            "sql_len", String.valueOf(request.sql() == null ? 0 : request.sql().length()),
+                            "outcome", "error",
+                            "error_code", ErrorMapper.map(e).code().name()),
+                            auditContext);
+                })
+                .doOnCancel(() -> {
+                    if (!settled.get()) {
+                        auditExportCancelled(actor, ip, request.sql(), auditContext);
+                    }
+                });
+    }
+
+    /** 导出取消：写 query.export(outcome=cancelled) 并计失败/取消指标，DB 写卸到 blocking 线程 */
+    private void auditExportCancelled(
+            String actor,
+            String ip,
+            String sql,
+            AuditContext auditContext) {
+        Mono.fromRunnable(() -> {
+                    metrics.queryExecuted(false, 0, 0);
+                    // 与成功路径同口径：事件确实入队（recordIfEnqueued 非 null）才写原文，
+                    // store=file / 队列满 / 同步写超时时不留孤儿原文
+                    String eventId = auditService.recordIfEnqueued("query.export", actor, Map.of(
+                            "sql_fp", AuditService.fingerprint(sql),
+                            "sql_len", String.valueOf(sql == null ? 0 : sql.length()),
+                            "outcome", "cancelled",
+                            "rows", "0"), auditContext);
+                    if (eventId != null) {
+                        auditTextStore.save(eventId, actor, ip, sql);
+                    }
+                })
+                .subscribeOn(blocking)
+                .subscribe(
+                        ignored -> { },
+                        e -> log.warn("记录导出取消失败: {}", e.getMessage()));
+    }
+
+    /** 导出响应：附件名 + 截断标记 + no-store，避免中间层缓存导出文件 */
+    private static ResponseEntity<byte[]> exportResponse(
+            byte[] body,
+            QueryResult result) {
+        String filename = "query-" + EXPORT_TIMESTAMP.format(Instant.now()) + ".xlsx";
+        return ResponseEntity.ok()
+                .header(HttpHeaders.CONTENT_TYPE, ResultExportWriter.CONTENT_TYPE)
+                .header(HttpHeaders.CONTENT_DISPOSITION,
+                        ContentDisposition.attachment().filename(filename).build().toString())
+                .header("X-Truncated", String.valueOf(result.truncated()))
+                .header(HttpHeaders.CACHE_CONTROL, "no-store")
+                .body(body);
     }
 
     /** 审计 / 原文保险箱用的客户端地址：优先取可信代理解析后的值，回退 socket 地址 */

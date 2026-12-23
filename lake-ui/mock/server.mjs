@@ -178,6 +178,104 @@ const runs = []
 const idempotency = new Map() // Idempotency-Key -> runId，与后端去重语义保持一致
 let seq = 0
 
+// 自助查询门户 P1/P2 的 mock 数据：历史、收藏、模板与导出
+const mockFavorites = []
+let mockFavoriteSeq = 0
+const mockHistory = [
+  {
+    eventId: 'mock-evt-1',
+    atMs: Date.now() - 5 * 60 * 1000,
+    sqlFp: '8f2c1a9b0d3e4f56',
+    sqlLen: 72,
+    outcome: 'success',
+    rows: 6,
+    sql: 'select dt, sum(gmv) as gmv from iceberg.lake.gold_daily_revenue group by dt order by dt desc',
+    favoriteId: null
+  },
+  {
+    eventId: 'mock-evt-2',
+    atMs: Date.now() - 40 * 60 * 1000,
+    sqlFp: '3b7d0e5a1c9f2a44',
+    sqlLen: 51,
+    outcome: 'success',
+    rows: 10,
+    sql: 'select merchant_id, sum(gmv) as gmv from iceberg.lake.gold_daily_revenue group by merchant_id limit 10',
+    favoriteId: null
+  },
+  {
+    eventId: 'mock-evt-3',
+    atMs: Date.now() - 24 * 60 * 60 * 1000,
+    sqlFp: 'c41e9a07be2d5f18',
+    sqlLen: 44,
+    outcome: 'error',
+    rows: 0,
+    sql: null,
+    favoriteId: null
+  }
+]
+const MOCK_TEMPLATES = [
+  {
+    id: 'daily_revenue',
+    name: '每日营收',
+    description: 'ADS 汇总层按业务日区间汇总订单数、GMV、退款与净收入',
+    sourceFile: 'sql/adhoc/01_daily_revenue.sql',
+    sqlResource: 'sql/templates/01_daily_revenue.sql',
+    params: [
+      { name: 'from', label: '起始业务日', type: 'DATE', example: '2026-12-01', description: '闭区间起点（含）', minValue: null, maxValue: null },
+      { name: 'to', label: '结束业务日', type: 'DATE', example: '2026-12-07', description: '闭区间终点（含）', minValue: null, maxValue: null }
+    ]
+  },
+  {
+    id: 'top_merchants',
+    name: '商户 GMV 排行',
+    description: 'ADS 汇总层按业务日区间统计商户 GMV、净收入与订单数排行',
+    sourceFile: 'sql/adhoc/02_top_merchants.sql',
+    sqlResource: 'sql/templates/02_top_merchants.sql',
+    params: [
+      { name: 'from', label: '起始业务日', type: 'DATE', example: '2026-12-01', description: '闭区间起点（含）', minValue: null, maxValue: null },
+      { name: 'to', label: '结束业务日', type: 'DATE', example: '2026-12-07', description: '闭区间终点（含）', minValue: null, maxValue: null },
+      { name: 'limit', label: '返回行数', type: 'NUMBER', example: '10', description: '正整数，取值范围 1~1000', minValue: 1, maxValue: 1000 }
+    ]
+  },
+  {
+    id: 'refund_by_category',
+    name: '品类退款率',
+    description: 'DWD 明细层按事件时间区间统计品类订单数、退款数与退款率',
+    sourceFile: 'sql/adhoc/06_refund_by_category.sql',
+    sqlResource: 'sql/templates/06_refund_by_category.sql',
+    params: [
+      { name: 'from', label: '起始业务日', type: 'DATE', example: '2026-12-01', description: '含', minValue: null, maxValue: null },
+      { name: 'to', label: '结束业务日', type: 'DATE', example: '2026-12-07', description: '含当日', minValue: null, maxValue: null }
+    ]
+  },
+  {
+    id: 'channel_mix',
+    name: '商户渠道结构',
+    description: 'DWD 明细层按事件时间区间与商户统计各渠道订单与金额',
+    sourceFile: 'sql/adhoc/07_channel_mix.sql',
+    sqlResource: 'sql/templates/07_channel_mix.sql',
+    params: [
+      { name: 'from', label: '起始业务日', type: 'DATE', example: '2026-12-01', description: '含', minValue: null, maxValue: null },
+      { name: 'to', label: '结束业务日', type: 'DATE', example: '2026-12-07', description: '含当日', minValue: null, maxValue: null },
+      { name: 'merchant_id', label: '商户 ID', type: 'STRING', example: 'M001', description: '字符串字面量转义', minValue: null, maxValue: null }
+    ]
+  }
+]
+function templateSql(body) {
+  const params = body.params || {}
+  const p = (name) => `'${String(params[name] ?? '').replaceAll("'", "''")}'`
+  if (body.templateId === 'top_merchants') {
+    return `SELECT merchant_id, SUM(gmv) AS gmv FROM iceberg.lake.gold_daily_revenue\nWHERE dt >= DATE ${p('from')} AND dt <= DATE ${p('to')}\nGROUP BY merchant_id ORDER BY gmv DESC LIMIT ${Number(params.limit || 10)}`
+  }
+  if (body.templateId === 'channel_mix') {
+    return `SELECT channel, COUNT(*) AS orders, ROUND(SUM(amount), 2) AS amount FROM iceberg.lake.silver_orders\nWHERE event_time >= DATE ${p('from')} AND event_time < DATE_ADD('day', 1, DATE ${p('to')}) AND merchant_id = ${p('merchant_id')}\nGROUP BY channel ORDER BY amount DESC`
+  }
+  if (body.templateId === 'refund_by_category') {
+    return `SELECT category, COUNT(*) AS orders, ROUND(SUM(amount), 2) AS amount FROM iceberg.lake.silver_orders\nWHERE event_time >= DATE ${p('from')} AND event_time < DATE_ADD('day', 1, DATE ${p('to')})\nGROUP BY category ORDER BY amount DESC`
+  }
+  return `SELECT dt, SUM(order_cnt) AS orders, SUM(gmv) AS gmv FROM iceberg.lake.gold_daily_revenue\nWHERE dt >= DATE ${p('from')} AND dt <= DATE ${p('to')}\nGROUP BY dt ORDER BY dt`
+}
+
 function startRun(job) {
   const id = `run-${Date.now()}-${(seq++).toString(16).padStart(6, '0')}`
   const run = {
@@ -1051,6 +1149,75 @@ const server = http.createServer(async (req, res) => {
 
   if (p === '/api/tables') {
     return send(res, 200, TABLES)
+  }
+
+  // ---- 自助查询门户 P1/P2 mock：历史 / 收藏 / 模板 / 导出 ----
+  if (p === '/api/query/history' && method === 'GET') {
+    const limit = Number(url.searchParams.get('limit') || 20)
+    const offset = Number(url.searchParams.get('cursor') || 0)
+    const safeOffset = Number.isFinite(offset) && offset > 0 ? offset : 0
+    const favoriteByFp = new Map(mockFavorites.map((f) => [f.sqlFp, f.id]))
+    const pageItems = mockHistory.slice(safeOffset, safeOffset + limit)
+    const nextOffset = safeOffset + limit
+    const items = pageItems.map((item) => ({
+      ...item,
+      favoriteId: item.sqlFp ? favoriteByFp.get(item.sqlFp) || null : null
+    }))
+    const nextCursor = nextOffset < mockHistory.length ? String(nextOffset) : null
+    // 用 degraded 参数模拟审计库降级：?cursor=2&degraded=1 可联调降级翻页
+    const degraded = url.searchParams.get('degraded') === '1'
+    return send(res, 200, { items, nextCursor, source: degraded ? 'buffer' : 'db', degraded })
+  }
+  if (p === '/api/query/favorites' && method === 'GET') {
+    return send(res, 200, mockFavorites)
+  }
+  if (p === '/api/query/favorites' && method === 'POST') {
+    let body = {}
+    try { body = JSON.parse((await readBody(req)) || '{}') } catch { /* 非法 JSON 按空请求处理 */ }
+    const sql = String(body.sql || '').trim()
+    if (!/^\s*(select|with|show|describe|desc|explain)\b/i.test(sql)) {
+      return send(res, 400, { code: 'QUERY_SQL_INVALID', status: 400, message: 'SQL 不合法', hint: '只允许单条只读语句', details: {}, traceId: 'mock' })
+    }
+    const fp = 'mockfp' + (sql.length.toString(16)) + (mockFavorites.length + 1)
+    const existing = mockFavorites.find((f) => f.sql === sql)
+    if (existing) return send(res, 200, existing)
+    const created = { id: ++mockFavoriteSeq, name: String(body.name || '').trim() || '未命名查询', sqlFp: fp, sql, createdMs: Date.now() }
+    mockFavorites.unshift(created)
+    return send(res, 200, created)
+  }
+  if (p.startsWith('/api/query/favorites/') && method === 'DELETE') {
+    const rawId = decodeURIComponent(p.slice('/api/query/favorites/'.length))
+    const id = Number(rawId)
+    const index = mockFavorites.findIndex((f) => f.id === id)
+    if (index < 0) return send(res, 404, { code: 'CLIENT_NOT_FOUND', status: 404, message: '没有这个收藏', hint: '', details: { favoriteId: rawId }, traceId: 'mock' })
+    mockFavorites.splice(index, 1)
+    return send(res, 200, { removed: true, favoriteId: id })
+  }
+  if (p === '/api/query/templates' && method === 'GET') {
+    return send(res, 200, MOCK_TEMPLATES)
+  }
+  if (p === '/api/query/templates/render' && method === 'POST') {
+    let body = {}
+    try { body = JSON.parse((await readBody(req)) || '{}') } catch { /* 用空对象 */ }
+    const template = MOCK_TEMPLATES.find((t) => t.id === body.templateId)
+    if (!template) {
+      return send(res, 400, { code: 'QUERY_SQL_INVALID', status: 400, message: `没有这个模板: ${body.templateId || ''}`, hint: '', details: {}, traceId: 'mock' })
+    }
+    return send(res, 200, { templateId: template.id, sql: templateSql(body) })
+  }
+  if (p === '/api/query/export' && method === 'POST') {
+    let body = {}
+    try { body = JSON.parse((await readBody(req)) || '{}') } catch { /* 用空对象 */ }
+    if (!String(body.sql || '').trim()) {
+      return send(res, 400, { code: 'QUERY_SQL_INVALID', status: 400, message: 'SQL 不合法', hint: '', details: {}, traceId: 'mock' })
+    }
+    res.writeHead(200, {
+      'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      'Content-Disposition': 'attachment; filename="query-mock.xlsx"',
+      'X-Truncated': 'false',
+      'Cache-Control': 'no-store'
+    })
+    return res.end(Buffer.from('mock xlsx placeholder'))
   }
 
   if (p.startsWith('/api/tables/') && p.endsWith('/sample')) {

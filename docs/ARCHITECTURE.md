@@ -112,6 +112,16 @@ Iceberg 是存储/表格式层（format-version=2）；catalog：本地为 hadoo
     日志侧约定：5xx 打 error 带堆栈；4xx 不打堆栈，但用 info 打出 `code / traceId / operatorHint`，
     保证默认日志级别下就能看到框架给的原始原因（英文 reason 绝不进响应体）。
 
+14. **自助查询门户 P1/P2：个人数据按 actor 隔离，模板只做白名单替换**。
+    `GET /api/query/history` 只聚合当前 actor 的 `query.execute` 审计事件（审计库读失败降级到本实例内存缓冲并标 `degraded=true`），
+    SQL 原文仅在原文保险箱开启且原文归属人就是当前 actor 时按 `event_id` 读回；个人收藏写状态库
+    `lake_batch.query_favorites`（`UNIQUE(actor, sql_fp)` 保幂等），所有读写都带 actor 条件，删除越权按 404 处理。
+    参数化模板目录在 `platform-common` 的 `QueryTemplateCatalog`（SQL 资源外置在 `sql/templates/`），
+    渲染器只接受目录声明的 `${var}` 与内置 `catalog/database`：日期渲染成 `DATE 'yyyy-MM-dd'`、字符串按单引号转义、
+    数值只接受整数字面量；渲染结果仍过 `SqlGuard` 并走 `POST /api/query` 同一配额/审计链路。
+    查询结果导出 `POST /api/query/export` 复用 `ResultExportWriter` 生成 `.xlsx`，写高价值事件 `query.export`
+    （同步等写入，事件入队后才保存原文）；前端图表复用已有 ECharts 依赖按数值列自动生成柱状/折线。
+
 ## 4. 模块依赖关系
 
 ```

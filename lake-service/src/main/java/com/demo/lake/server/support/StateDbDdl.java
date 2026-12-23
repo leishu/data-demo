@@ -47,6 +47,7 @@ public final class StateDbDdl {
     private static final String BATCH_RUNS_DROP_LEGACY_LOGICAL_INDEX =
             "sql/state/45_batch_runs_drop_legacy_index.sql";
     private static final String PIPELINE_LOCKS = "sql/state/46_batch_pipeline_locks.sql";
+    private static final String QUERY_FAVORITES = "sql/state/47_query_favorites.sql";
     private static final String QUERY_TEXT = "sql/state/50_query_text.sql";
     private static final String AUDIT_EVENTS = "sql/state/51_audit_events.sql";
     private static final String AUDIT_EVENTS_INDEXES = "sql/state/52_audit_events_indexes.sql";
@@ -61,7 +62,7 @@ public final class StateDbDdl {
             BATCH_RUNS_ADD_LOGICAL_DATE, BATCH_RUNS_ADD_RUN_KIND,
             BATCH_LOG_LINES, BATCH_RUNS_ADD_FAILURE_CLASS, BATCH_RUNS_LOGICAL_INDEX,
             BATCH_RUNS_ADD_RUN_SEQ, BATCH_RUNS_DROP_LEGACY_LOGICAL_INDEX,
-            PIPELINE_LOCKS, QUERY_TEXT, AUDIT_EVENTS, AUDIT_EVENTS_INDEXES, RESTORE_RESET));
+            PIPELINE_LOCKS, QUERY_FAVORITES, QUERY_TEXT, AUDIT_EVENTS, AUDIT_EVENTS_INDEXES, RESTORE_RESET));
 
     private StateDbDdl() {
     }
@@ -181,6 +182,10 @@ public final class StateDbDdl {
 
     public static String pipelineLocks() {
         return one(PIPELINE_LOCKS);
+    }
+
+    public static String queryFavorites() {
+        return one(QUERY_FAVORITES);
     }
 
     public static String queryText() {

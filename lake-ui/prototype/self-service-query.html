@@ -1,0 +1,895 @@
+<!doctype html>
+<!-- 原型说明：开发交接条目见 docs/自助查询门户开发交接说明.md（PRD §3.3 自助查询门户；数据为模拟） -->
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>原型 · 自助查询门户</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0a0d12;
+      --panel: #11161e;
+      --panel-2: #151c26;
+      --panel-3: #1a2230;
+      --border: #232c3a;
+      --border-soft: #1b2330;
+      --text: #e7ecf4;
+      --muted: #8b95a7;
+      --faint: #5a6474;
+      --accent: #5aa2f0;
+      --accent-weak: rgba(90, 162, 240, 0.13);
+      --ok: #3ddc97;
+      --warn: #f0b74c;
+      --err: #ff6f6f;
+      --violet: #b18cff;
+      --radius: 10px;
+      --font: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
+        "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+      --mono: ui-monospace, SFMono-Regular, "JetBrains Mono", Menlo, Consolas,
+        "Liberation Mono", monospace;
+    }
+    * { box-sizing: border-box; }
+    html, body { height: 100%; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      font: 14px/1.6 var(--font);
+      -webkit-font-smoothing: antialiased;
+    }
+    button, input, select, textarea { font: inherit; color: inherit; }
+    button { cursor: pointer; }
+    ::-webkit-scrollbar { width: 8px; height: 8px; }
+    ::-webkit-scrollbar-thumb { background: #2a3444; border-radius: 99px; }
+    ::-webkit-scrollbar-track { background: transparent; }
+
+    /* ---------- 控制台外壳（贴近现有 AppShell） ---------- */
+    .rp-app {
+      display: grid;
+      grid-template-columns: 220px minmax(0, 1fr);
+      height: 100vh;
+      height: 100dvh;
+      overflow: hidden;
+    }
+    .rp-sidebar {
+      display: flex; flex-direction: column; gap: 16px;
+      padding: 18px 12px;
+      border-right: 1px solid var(--border);
+      background: linear-gradient(180deg, #0e131b 0%, #0a0d12 100%);
+      min-height: 0; overflow: auto;
+    }
+    .rp-brand { display: flex; align-items: center; gap: 10px; padding: 4px 8px; }
+    .rp-brand-mark {
+      width: 30px; height: 30px; flex: none; border-radius: 8px;
+      background: var(--accent-weak); color: var(--accent);
+      display: grid; place-items: center;
+    }
+    .rp-brand-text { display: flex; flex-direction: column; line-height: 1.15; }
+    .rp-brand-text strong { font-size: 14px; letter-spacing: .01em; }
+    .rp-brand-text span {
+      font-size: 11px; color: var(--faint); letter-spacing: .14em; text-transform: uppercase;
+    }
+    .rp-nav { display: flex; flex-direction: column; gap: 2px; }
+    .rp-nav-item {
+      display: flex; align-items: center; gap: 8px;
+      padding: 9px 10px; border-radius: 8px;
+      color: #a4aebd; font-size: 13px; text-decoration: none;
+      border: 1px solid transparent; background: none; text-align: left; width: 100%;
+    }
+    .rp-nav-item .idx {
+      width: 14px; text-align: center; font-family: var(--mono);
+      font-size: 11px; color: var(--faint);
+    }
+    .rp-nav-item.active {
+      color: var(--accent); background: var(--accent-weak);
+      border-color: rgba(90, 162, 240, .25);
+    }
+    .rp-nav-item.active .idx { color: var(--accent); }
+    .rp-nav-item .new-tag {
+      margin-left: auto; font-size: 10px; line-height: 1;
+      padding: 3px 5px; border-radius: 4px; background: rgba(61, 220, 151, .14);
+      color: var(--ok); font-family: var(--mono);
+    }
+    .rp-sidebar-foot {
+      margin-top: auto; padding: 10px; border-top: 1px solid var(--border-soft);
+      color: var(--faint); font-size: 11.5px; line-height: 1.8;
+    }
+    .rp-sidebar-foot code { color: var(--muted); font-family: var(--mono); font-size: 11px; }
+
+    .rp-main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+    .rp-topbar {
+      min-height: 66px; flex: none; display: flex; align-items: center;
+      justify-content: space-between; gap: 16px; padding: 10px 22px;
+      border-bottom: 1px solid var(--border);
+      background: rgba(10, 13, 18, .86);
+    }
+    .rp-topbar h1 { margin: 0; font-size: 15px; font-weight: 600; }
+    .rp-topbar p { margin: 2px 0 0; font-size: 11.5px; color: var(--muted); }
+    .rp-topbar-right { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .rp-chip {
+      display: inline-flex; align-items: center; gap: 5px;
+      padding: 3px 8px; border-radius: 99px; font-size: 11.5px;
+      border: 1px solid var(--border); color: var(--muted); background: var(--panel);
+    }
+    .rp-chip.primary { color: var(--accent); border-color: rgba(90, 162, 240, .35); background: var(--accent-weak); }
+    .rp-chip.ok { color: var(--ok); border-color: rgba(61, 220, 151, .3); }
+    .rp-chip.warn { color: var(--warn); border-color: rgba(240, 183, 76, .3); }
+    .rp-chip .dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+    .rp-proto-flag {
+      font-family: var(--mono); font-size: 10.5px; letter-spacing: .04em;
+      padding: 3px 8px; border-radius: 6px;
+      background: #2a2112; color: var(--warn); border: 1px solid #4a3a1a;
+    }
+
+    .rp-view { flex: 1; min-height: 0; overflow: auto; padding: 16px 22px 96px; }
+
+    /* 演示控制条 */
+    .demo-bar {
+      flex: none; display: flex; align-items: center; gap: 16px; flex-wrap: wrap;
+      padding: 9px 22px; border-bottom: 1px solid var(--border-soft);
+      background: var(--panel); font-size: 11.5px;
+    }
+    .demo-group { display: inline-flex; align-items: center; gap: 6px; }
+    .demo-group > span { color: var(--faint); margin-right: 2px; }
+    .demo-btn {
+      padding: 3px 9px; border-radius: 6px; font-size: 11.5px;
+      border: 1px solid var(--border); background: var(--panel-2); color: var(--muted);
+    }
+    .demo-btn.on { color: var(--accent); border-color: rgba(90, 162, 240, .4); background: var(--accent-weak); }
+    .demo-btn.err.on { color: var(--err); border-color: rgba(255, 111, 111, .4); background: rgba(255, 111, 111, .1); }
+
+    /* ---------- 通用元件 ---------- */
+    .rp-card {
+      background: var(--panel); border: 1px solid var(--border);
+      border-radius: var(--radius); padding: 16px;
+    }
+    .rp-card + .rp-card { margin-top: 14px; }
+    .rp-card-head {
+      display: flex; align-items: center; justify-content: space-between;
+      gap: 12px; margin-bottom: 12px; flex-wrap: wrap;
+    }
+    .rp-card-head h3 { margin: 0; font-size: 13px; font-weight: 600; }
+    .head-left { display: flex; align-items: center; gap: 8px; }
+    .rp-faint { color: var(--faint); font-size: 11.5px; }
+    .rp-muted { color: var(--muted); }
+    .rp-mono { font-family: var(--mono); }
+    .rp-tag {
+      display: inline-flex; align-items: center; gap: 4px;
+      padding: 2px 7px; border-radius: 5px; font-size: 10.5px;
+      border: 1px solid var(--border); color: var(--muted); background: var(--panel-2);
+      white-space: nowrap;
+    }
+    .rp-tag.accent { color: var(--accent); border-color: rgba(90, 162, 240, .35); background: var(--accent-weak); }
+    .rp-tag.ok { color: var(--ok); border-color: rgba(61, 220, 151, .3); }
+    .rp-tag.warn { color: var(--warn); border-color: rgba(240, 183, 76, .35); background: rgba(240, 183, 76, .1); }
+    .rp-tag.err { color: var(--err); border-color: rgba(255, 111, 111, .35); background: rgba(255, 111, 111, .1); }
+    .rp-tag.violet { color: var(--violet); border-color: rgba(177, 140, 255, .35); }
+    .rp-btn {
+      display: inline-flex; align-items: center; gap: 6px;
+      padding: 6px 12px; border-radius: 7px; font-size: 12px;
+      border: 1px solid var(--border); background: var(--panel-2); color: var(--text);
+    }
+    .rp-btn:hover { border-color: #344154; background: var(--panel-3); }
+    .rp-btn.primary {
+      border-color: rgba(90, 162, 240, .45);
+      background: linear-gradient(180deg, #4d93dc, #3c7fc7); color: #fff; font-weight: 600;
+    }
+    .rp-btn.primary:hover { filter: brightness(1.08); }
+    .rp-btn.sm { padding: 3px 9px; font-size: 11.5px; }
+    .rp-btn.text { border-color: transparent; background: transparent; color: var(--muted); }
+    .rp-btn:disabled { opacity: .5; cursor: not-allowed; }
+    .rp-select, .rp-input {
+      padding: 5px 9px; border-radius: 6px; font-size: 12px;
+      border: 1px solid var(--border); background: var(--panel-2); color: var(--text);
+    }
+    .rp-note {
+      margin-top: 12px; padding: 8px 11px; border-radius: 7px;
+      border: 1px solid var(--border-soft); background: var(--panel-2);
+      color: var(--muted); font-size: 11.5px; line-height: 1.7;
+    }
+    .rp-note.warn { border-color: rgba(240, 183, 76, .28); background: rgba(240, 183, 76, .08); color: #e6c78d; }
+    .rp-note.accent { border-color: rgba(90, 162, 240, .28); background: rgba(90, 162, 240, .07); color: #a9c9ec; }
+    .p1-banner {
+      display: flex; align-items: center; justify-content: space-between; gap: 12px;
+      padding: 10px 14px; margin-bottom: 14px; border-radius: 8px;
+      border: 1px dashed rgba(177, 140, 255, .45); background: rgba(177, 140, 255, .08);
+      color: #d5c4ff; font-size: 12px;
+    }
+
+    /* ---------- SQL 编辑器 ---------- */
+    .sql-editor {
+      width: 100%; min-height: 176px; resize: vertical;
+      padding: 12px 14px; border-radius: 8px;
+      font: 13px/1.7 var(--mono); color: #dbe4f0; background: #0c1118;
+      border: 1px solid var(--border); tab-size: 2;
+    }
+    .sql-editor:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px rgba(90, 162, 240, .14); }
+    .toolbar {
+      display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+      margin: 12px -16px -16px; padding: 10px 16px;
+      border-top: 1px solid var(--border-soft);
+    }
+    .kbd-hint { display: inline-flex; gap: 3px; }
+    .kbd-hint kbd {
+      font-family: var(--mono); font-size: 10.5px; padding: 1px 5px;
+      border: 1px solid var(--border); border-bottom-width: 2px;
+      border-radius: 4px; color: var(--muted); background: var(--panel-2);
+    }
+    .spacer { margin-left: auto; }
+    .chip-row { display: flex; gap: 8px; flex-wrap: wrap; }
+    .example-chip {
+      padding: 5px 11px; border-radius: 99px; font-size: 11.5px;
+      border: 1px solid var(--border); background: var(--panel-2); color: var(--muted);
+    }
+    .example-chip:hover { color: var(--accent); border-color: rgba(90, 162, 240, .4); }
+
+    /* ---------- 结果表 ---------- */
+    .result-extra { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .table-wrap { max-height: 420px; overflow: auto; border: 1px solid var(--border-soft); border-radius: 8px; }
+    table.grid { width: 100%; border-collapse: collapse; font-size: 12px; }
+    table.grid th, table.grid td {
+      padding: 7px 11px; border-bottom: 1px solid var(--border-soft); text-align: left;
+      white-space: nowrap;
+    }
+    table.grid th {
+      position: sticky; top: 0; z-index: 1;
+      background: var(--panel-2); color: var(--muted); font-weight: 600;
+      border-bottom: 1px solid var(--border);
+    }
+    table.grid tr:last-child td { border-bottom: none; }
+    table.grid tr:hover td { background: rgba(90, 162, 240, .05); }
+    table.grid .idx { color: var(--faint); font-family: var(--mono); text-align: right; width: 44px; }
+    table.grid .num { text-align: right; font-family: var(--mono); }
+    table.grid .col-sub { display: block; font-size: 10px; color: var(--faint); font-family: var(--mono); font-weight: 400; }
+    .null-cell { color: var(--faint); font-style: italic; font-family: var(--mono); }
+    .mask-cell { color: var(--violet); font-family: var(--mono); font-size: 11px; }
+    .stream-tag { animation: pulse 1.4s ease-in-out infinite; }
+    @keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: .45; } }
+    .state-box {
+      display: flex; align-items: center; gap: 12px; padding: 28px 10px; color: var(--muted); font-size: 12.5px;
+    }
+    .spinner {
+      width: 16px; height: 16px; border-radius: 50%;
+      border: 2px solid var(--border); border-top-color: var(--accent);
+      animation: spin .8s linear infinite; flex: none;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    .error-box {
+      border: 1px solid rgba(255, 111, 111, .35); background: rgba(255, 111, 111, .07);
+      border-radius: 8px; padding: 12px 14px;
+    }
+    .error-box .ecode { font-family: var(--mono); font-size: 11.5px; color: var(--err); font-weight: 600; }
+    .error-box .emsg { font-size: 13px; margin: 4px 0 2px; }
+    .error-box .ehint { font-size: 11.5px; color: var(--muted); }
+    .error-box .etrace { font-family: var(--mono); font-size: 10.5px; color: var(--faint); margin-top: 6px; }
+    .raw {
+      margin: 10px 0 0; padding: 12px; border-radius: 8px;
+      border: 1px solid var(--border); background: #0c1118;
+      color: #cfe0f5; font: 11.5px/1.65 var(--mono); overflow: auto; max-height: 220px;
+    }
+
+    /* ---------- 表浏览 ---------- */
+    .browser { display: grid; grid-template-columns: 276px minmax(0, 1fr); gap: 14px; align-items: start; }
+    .browser .rp-card + .rp-card { margin-top: 0; }
+    .tlist { max-height: 66vh; overflow: auto; margin: 0 -6px; }
+    .titem { padding: 8px 9px; border-radius: 8px; cursor: pointer; transition: background .12s ease; }
+    .titem:hover { background: var(--panel-2); }
+    .titem.active { background: rgba(90, 162, 240, .13); }
+    .tline { display: flex; align-items: center; gap: 8px; min-width: 0; }
+    .tname { flex: 1; font-family: var(--mono); font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .tbadges { display: flex; gap: 4px; flex-wrap: wrap; margin-top: 6px; }
+    .gov-strip {
+      display: flex; flex-wrap: wrap; gap: 6px 18px; padding: 9px 11px; margin-bottom: 12px;
+      border: 1px solid var(--border); border-radius: 8px; background: var(--panel-2);
+      font-size: 12px; line-height: 1.5;
+    }
+    .gov-strip b { color: var(--muted); font-weight: 500; margin-right: 5px; }
+
+    /* ---------- 历史 / 模板（P1 草案） ---------- */
+    .split { display: grid; grid-template-columns: 280px minmax(0, 1fr); gap: 14px; align-items: start; }
+    .split .rp-card + .rp-card { margin-top: 0; }
+    .list-item {
+      padding: 9px 10px; border-radius: 8px; border: 1px solid transparent; cursor: pointer;
+    }
+    .list-item:hover { background: var(--panel-2); }
+    .list-item.active { background: rgba(90, 162, 240, .13); border-color: rgba(90, 162, 240, .28); }
+    .list-item .li-title { font-size: 12.5px; font-weight: 600; display: flex; align-items: center; gap: 6px; }
+    .list-item .li-sub { font-size: 11px; color: var(--faint); font-family: var(--mono); margin-top: 3px; }
+    .hist-row {
+      display: grid; grid-template-columns: 1fr auto; gap: 10px; align-items: start;
+      padding: 10px 0; border-bottom: 1px solid var(--border-soft);
+    }
+    .hist-row:last-child { border-bottom: none; }
+    .hist-sql {
+      font-family: var(--mono); font-size: 11.5px; color: #cfe0f5;
+      background: #0c1118; border: 1px solid var(--border-soft); border-radius: 6px;
+      padding: 7px 10px; margin-top: 5px; white-space: pre-wrap; word-break: break-all;
+    }
+    .form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 14px; }
+    .form-item { display: flex; flex-direction: column; gap: 4px; }
+    .form-item label { font-size: 11.5px; color: var(--muted); }
+    .form-item .rp-input { width: 100%; }
+
+    /* ---------- 底部原型切换条（同 report-dashboard.html） ---------- */
+    .proto-bar {
+      position: fixed; left: 50%; bottom: 14px; transform: translateX(-50%);
+      z-index: 20; display: flex; align-items: center; gap: 10px;
+      padding: 6px 10px; border-radius: 99px;
+      background: rgba(21, 28, 38, .96); border: 1px solid #324054;
+      box-shadow: 0 10px 30px rgba(0, 0, 0, .45);
+      font-size: 11.5px;
+    }
+    .proto-bar button {
+      border: none; background: var(--panel-2); color: var(--muted);
+      width: 26px; height: 26px; border-radius: 50%; font-size: 15px;
+    }
+    .proto-bar button:disabled { opacity: .35; cursor: not-allowed; }
+    .proto-label { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+    .proto-label strong {
+      font-family: var(--mono); color: var(--accent);
+      background: var(--accent-weak); padding: 2px 6px; border-radius: 5px;
+    }
+    .proto-pills { display: inline-flex; gap: 4px; }
+    .proto-pills button {
+      width: auto; height: auto; border-radius: 6px; padding: 3px 8px;
+      font-family: var(--mono); font-size: 11px;
+    }
+    .proto-pills button.on { color: #fff; background: #3c7fc7; }
+    .proto-hint { color: var(--faint); font-size: 10.5px; white-space: nowrap; }
+
+    @media (max-width: 900px) {
+      .browser, .split { grid-template-columns: minmax(0, 1fr); }
+      .rp-app { grid-template-columns: 1fr; }
+      .rp-sidebar { display: none; }
+    }
+  </style>
+</head>
+<body>
+  <div class="rp-app">
+    <aside class="rp-sidebar">
+      <div class="rp-brand">
+        <span class="rp-brand-mark" aria-hidden="true">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 3 3 7.5l9 4.5 9-4.5L12 3Z"/>
+            <path d="m3 12.5 9 4.5 9-4.5"/>
+            <path d="m3 17 9 4.5L21 17"/>
+          </svg>
+        </span>
+        <span class="rp-brand-text"><strong>Lakehouse</strong><span>console</span></span>
+      </div>
+      <nav class="rp-nav" aria-label="控制台导航">
+        <a class="rp-nav-item active" href="#" data-nav="query" data-nav-key="query"><span class="idx">1</span><span>查询台</span><span class="new-tag">P1</span></a>
+        <a class="rp-nav-item" href="#" data-nav="tables" data-nav-key="tables"><span class="idx">2</span><span>表浏览</span></a>
+        <a class="rp-nav-item" href="#" data-nav="query" data-nav-key="reports"><span class="idx">3</span><span>经营报表</span></a>
+        <a class="rp-nav-item" href="#" data-nav="query" data-nav-key="semantics"><span class="idx">4</span><span>指标</span></a>
+        <a class="rp-nav-item" href="#" data-nav="query" data-nav-key="jobs"><span class="idx">5</span><span>批作业</span></a>
+        <a class="rp-nav-item" href="#" data-nav="query" data-nav-key="pipeline"><span class="idx">6</span><span>到达与处理</span></a>
+        <a class="rp-nav-item" href="#" data-nav="query" data-nav-key="audit"><span class="idx">7</span><span>审计</span></a>
+        <a class="rp-nav-item" href="#" data-nav="query" data-nav-key="governance"><span class="idx">8</span><span>治理</span></a>
+        <a class="rp-nav-item" href="#" data-nav="query" data-nav-key="config"><span class="idx">9</span><span>配置</span></a>
+      </nav>
+      <div class="rp-sidebar-foot">
+        <div>Spark · Iceberg · Trino</div>
+        <code>prototype only</code>
+      </div>
+    </aside>
+
+    <div class="rp-main">
+      <header class="rp-topbar">
+        <div>
+          <h1 id="topbar-title">查询台</h1>
+          <p id="topbar-sub">走 Trino 执行只读 SQL，结果直接看 · 单条语句 · 并发 4 / 每分钟 60</p>
+        </div>
+        <div class="rp-topbar-right">
+          <span class="rp-proto-flag">PROTOTYPE · 数据为模拟</span>
+          <span class="rp-chip ok"><span class="dot"></span>Trino UP</span>
+          <span class="rp-chip primary" id="role-chip">QUERY</span>
+          <span class="rp-chip" id="user-chip">viewer</span>
+        </div>
+      </header>
+
+      <div class="demo-bar">
+        <span class="demo-group">
+          <span>权限档位</span>
+          <button class="demo-btn on" type="button" data-role="viewer">仅 QUERY（viewer）</button>
+          <button class="demo-btn" type="button" data-role="analyst">QUERY+ANALYST</button>
+          <button class="demo-btn" type="button" data-role="auditor">AUDITOR</button>
+        </span>
+        <span class="demo-group">
+          <span>模拟响应</span>
+          <button class="demo-btn on" type="button" data-state="ok">正常</button>
+          <button class="demo-btn err" type="button" data-state="invalid">400 校验</button>
+          <button class="demo-btn err" type="button" data-state="quota">429 限流</button>
+          <button class="demo-btn err" type="button" data-state="engine">503 引擎</button>
+        </span>
+      </div>
+
+      <main class="rp-view" id="view"></main>
+    </div>
+  </div>
+
+  <div class="proto-bar" role="group" aria-label="原型视图切换">
+    <button type="button" data-proto="prev" aria-label="上一个视图">‹</button>
+    <span class="proto-label"><strong id="proto-key">A</strong><span class="proto-name" id="proto-name"></span></span>
+    <div class="proto-pills" id="proto-pills"></div>
+    <span class="proto-hint">← → 切换 · ?view=query/tables/history/templates</span>
+    <button type="button" data-proto="next" aria-label="下一个视图">›</button>
+  </div>
+
+  <script>
+    /* ============================================================
+       原型说明：PRD §3.3 自助查询门户四个视图，?view=query|tables|history|templates 切换。
+       A 查询台（既有基线） / B 表浏览与采样（既有基线）
+       C 查询历史与收藏（P1 草案） / D 参数化查询模板（P1 草案）
+       ?role=viewer|analyst|auditor、?state=ok|invalid|quota|engine 可切换演示态。
+       开发交接见 docs/自助查询门户开发交接说明.md。
+       ============================================================ */
+    const CATALOG = 'iceberg.lake';
+    const EXAMPLES = [
+      { label: '每日营收', sql: `select dt,\n       sum(order_cnt)     as orders,\n       sum(gmv)           as gmv,\n       sum(net_revenue)   as net_revenue\nfrom ${CATALOG}.gold_daily_revenue\ngroup by dt\norder by dt desc` },
+      { label: '商户 Top 10', sql: `select merchant_id, sum(gmv) as gmv, sum(order_cnt) as orders\nfrom ${CATALOG}.gold_daily_revenue\ngroup by merchant_id\norder by gmv desc\nlimit 10` },
+      { label: '原始订单采样', sql: `select order_id, merchant_id, category, amount, status, event_time\nfrom ${CATALOG}.silver_orders\norder by event_time desc\nlimit 50` }
+    ];
+    const RESULTS = {
+      '每日营收': {
+        columns: [{name:'dt',type:'date'},{name:'orders',type:'bigint'},{name:'gmv',type:'decimal(38,2)'},{name:'net_revenue',type:'decimal(38,2)'}],
+        rows: [
+          ['2026-12-22','12840','859251.93','792318.41'],
+          ['2026-12-21','12016','972195.74','901044.12'],
+          ['2026-12-20','11302','814620.05','752190.88'],
+          ['2026-12-19','10884','768932.60','711408.22'],
+          ['2026-12-18','11620','903411.27','835912.09'],
+          ['2026-12-17','10951','826774.33','764210.55']
+        ], elapsedMs: 67, truncated: false, stats: 'Trino QueryStats: planTime=18ms, scheduledTime=42ms, inputRows=68,412, peakMemory=12.4MB'
+      },
+      '商户 Top 10': {
+        columns: [{name:'merchant_id',type:'varchar'},{name:'gmv',type:'decimal(38,2)'},{name:'orders',type:'bigint'}],
+        rows: [
+          ['M001','482910.55','7241'],['M002','376120.10','5628'],['M003','298440.88','4412'],
+          ['M004','241903.72','3615'],['M005','218774.31','3270'],['M006','195412.06','2918'],
+          ['M007','172098.44','2564'],['M008','158730.90','2361'],['M009','141205.63','2104'],['M010','129884.27','1932']
+        ], elapsedMs: 93, truncated: false, stats: 'Trino QueryStats: planTime=22ms, scheduledTime=61ms, inputRows=68,412'
+      },
+      '原始订单采样': {
+        columns: [{name:'order_id',type:'varchar'},{name:'merchant_id',type:'varchar'},{name:'category',type:'varchar'},{name:'amount',type:'decimal(18,2)'},{name:'status',type:'varchar'},{name:'event_time',type:'timestamp(3)'}],
+        rows: [
+          ['a91f3c***','M001','数码','800','PAID','2026-12-22 21:48:03.120'],
+          ['7d20ab***','M002','服饰','200','PAID','2026-12-22 21:47:51.884'],
+          ['c08e19***','M003','家居','600','REFUNDED','2026-12-22 21:47:30.412'],
+          ['33fa71***','M001','数码','400','PAID','2026-12-22 21:46:58.770']
+        ], elapsedMs: 112, truncated: true, stats: 'Trino QueryStats: truncated by max-rows / max-result-chars'
+      }
+    };
+    const STATES = {
+      ok: null,
+      invalid: { code: 'QUERY_SQL_INVALID', status: 400, message: 'SQL 不合法', hint: '只允许单条只读语句（select / with / show / describe / explain）', traceId: 'b3f19c8a-2d04-4b7a' },
+      quota: { code: 'QUOTA_EXCEEDED', status: 429, message: '查询配额已用尽', hint: '稍后重试，或联系管理员调整配额（Retry-After: 3s）', traceId: 'e77d41c0-8a12-4f9e' },
+      engine: { code: 'QUERY_ENGINE_UNAVAILABLE', status: 503, message: '查询引擎暂不可用', hint: '稍后重试；持续失败请联系运维并提供 traceId', traceId: '2a94ee17-5c30-49b1' }
+    };
+    const TABLES = [
+      { table: 'bronze_orders', type: 'BASE TABLE', layer: 'ODS', sensitivity: 'RESTRICTED L4', freshness: '新鲜', owner: '数据平台', domain: '交易', retentionDays: 90, freshnessSlaHours: 24, sensitive: true },
+      { table: 'silver_orders', type: 'BASE TABLE', layer: 'DWD', sensitivity: 'RESTRICTED L4', freshness: '新鲜', owner: '数据平台', domain: '交易', retentionDays: 180, freshnessSlaHours: 12, sensitive: true },
+      { table: 'gold_daily_revenue', type: 'BASE TABLE', layer: 'ADS', sensitivity: 'INTERNAL L2', freshness: '新鲜', owner: '经营分析', domain: '经营', retentionDays: 730, freshnessSlaHours: 6, sensitive: false },
+      { table: 'bronze_orders_masked', type: 'VIEW', layer: 'VIEW', sensitivity: 'ANALYST', freshness: '—', owner: '数据平台', domain: '安全', retentionDays: 0, freshnessSlaHours: 0, sensitive: true },
+      { table: 'silver_orders_restricted', type: 'VIEW', layer: 'VIEW', sensitivity: 'QUERY', freshness: '—', owner: '数据平台', domain: '安全', retentionDays: 0, freshnessSlaHours: 0, sensitive: true }
+    ];
+    const TEMPLATES = [
+      { file: '01_daily_revenue.sql', name: '每日大盘', desc: '按天看 GMV / 退款 / 净收入 / 退款率', params: ['from'], sql: (p) => `SELECT dt, SUM(order_cnt) AS orders, SUM(gmv) AS gmv,\n       SUM(refund_amount) AS refund_amount,\n       SUM(net_revenue) AS net_revenue,\n       ROUND(SUM(refund_amount) / NULLIF(SUM(gmv), 0), 4) AS refund_rate\nFROM iceberg.lake.gold_daily_revenue\nWHERE dt >= DATE '${p.from}'\nGROUP BY dt ORDER BY dt` },
+      { file: '02_top_merchants.sql', name: '商户排行', desc: '按商户聚合 GMV 与订单数，取 Top N', params: ['from', 'to', 'merchant_id'], sql: (p) => `SELECT merchant_id, SUM(gmv) AS gmv, SUM(order_cnt) AS orders\nFROM iceberg.lake.gold_daily_revenue\nWHERE dt >= DATE '${p.from}' AND dt <= DATE '${p.to}'\n  AND merchant_id = '${p.merchant_id}'\nGROUP BY merchant_id ORDER BY gmv DESC LIMIT 10` },
+      { file: '06_refund_by_category.sql', name: '品类退款', desc: '按品类看退款金额与退款率', params: ['from', 'to'], sql: (p) => `SELECT category, SUM(refund_amount) AS refunded, SUM(gmv) AS gmv\nFROM iceberg.lake.gold_daily_revenue\nWHERE dt >= DATE '${p.from}' AND dt <= DATE '${p.to}'\nGROUP BY category ORDER BY refunded DESC` },
+      { file: '07_channel_mix.sql', name: '渠道结构', desc: '按渠道看订单与 GMV 占比', params: ['from', 'to'], sql: (p) => `SELECT channel, SUM(gmv) AS gmv, SUM(order_cnt) AS orders\nFROM iceberg.lake.gold_daily_revenue\nWHERE dt >= DATE '${p.from}' AND dt <= DATE '${p.to}'\nGROUP BY channel ORDER BY gmv DESC` }
+    ];
+
+    const state = {
+      view: 'query', role: 'viewer', err: 'ok',
+      sql: EXAMPLES[0].sql, example: '每日营收', maxRows: 500,
+      running: false, live: null, statsOpen: false, copied: false,
+      selectedTable: 'silver_orders', sampleLimit: 50,
+      selectedTemplate: '01_daily_revenue.sql',
+      tplParams: { from: '2026-12-16', to: '2026-12-22', merchant_id: 'M001' },
+      favoriteIds: new Set([2])
+    };
+    const VARIANTS = {
+      query: { key: 'A', name: '查询台', title: '查询台', sub: '走 Trino 执行只读 SQL，结果直接看 · 单条语句 · 并发 4 / 每分钟 60', render: renderQuery },
+      tables: { key: 'B', name: '表浏览', title: '表浏览', sub: 'Iceberg 三层表的清单与采样预览 · 按角色自动选择脱敏视图', render: renderTables },
+      history: { key: 'C', name: '历史收藏（P1）', title: '查询历史与收藏', sub: '仅当前用户的最近查询与收藏，按 sql_fp 去重 · 不展示他人 SQL 原文', render: renderHistory },
+      templates: { key: 'D', name: '参数模板（P1）', title: '参数化查询模板', sub: 'sql/adhoc/ 脚本登记 + ${var} 白名单变量安全替换 · 仍走 /api/query 同链路', render: renderTemplates }
+    };
+    const ORDER = ['query', 'tables', 'history', 'templates'];
+
+    function esc(s) {
+      return String(s ?? '').replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+    }
+    function readParam(name, valid, fallback) {
+      const v = new URLSearchParams(location.search).get(name);
+      return valid.includes(v) ? v : fallback;
+    }
+    state.view = readParam('view', ORDER, 'query');
+    state.role = readParam('role', ['viewer','analyst','auditor'], 'viewer');
+    state.err = readParam('state', Object.keys(STATES), 'ok');
+
+    function writeUrl() {
+      try {
+        const url = new URL(location.href);
+        url.searchParams.set('view', state.view);
+        url.searchParams.set('role', state.role);
+        if (state.err !== 'ok') url.searchParams.set('state', state.err);
+        else url.searchParams.delete('state');
+        history.replaceState(null, '', url);
+      } catch (e) { /* file:// 下可能受限，不影响原型 */ }
+    }
+
+    function roleMeta() {
+      if (state.role === 'auditor') return { access: 'AUDITOR', label: '基础表明文', roles: 'AUDITOR（需单独授权）', user: 'auditor' };
+      if (state.role === 'analyst') return { access: 'ANALYST', label: '*_masked 视图', roles: 'QUERY, ANALYST', user: 'analyst' };
+      return { access: 'RESTRICTED', label: '*_restricted 视图', roles: 'QUERY', user: 'viewer' };
+    }
+
+    function resultTableHtml(result, { comments = {}, maskedColumns = [] } = {}) {
+      const numType = (t) => /^(bigint|int|integer|decimal|double|real|smallint|tinyint)/i.test(t || '');
+      const maskedSet = new Set(maskedColumns);
+      const th = result.columns.map((c) => {
+        const cn = comments[c.name];
+        return `<th>${cn ? esc(cn) : esc(c.name)}${cn ? `<span class="col-sub">${esc(c.name)} · ${esc(c.type)}</span>` : `<span class="col-sub">${esc(c.type)}</span>`}</th>`;
+      }).join('');
+      const trs = result.rows.map((row, i) => {
+        const tds = row.map((v, j) => {
+          const c = result.columns[j];
+          const cls = [numType(c.type) ? 'num' : '', maskedSet.has(c.name) && v !== null ? 'mask-cell' : ''].filter(Boolean).join(' ');
+          const display = v === null ? '<span class="null-cell">NULL</span>' : esc(v);
+          return `<td class="${cls}">${display}</td>`;
+        }).join('');
+        return `<tr><td class="idx">${i + 1}</td>${tds}</tr>`;
+      }).join('');
+      return `<div class="table-wrap"><table class="grid"><thead><tr><th class="idx">#</th>${th}</tr></thead><tbody>${trs || '<tr><td colspan="12" class="rp-faint" style="text-align:center;padding:24px">该语句没有返回任何行</td></tr>'}</tbody></table></div>`;
+    }
+
+    function errorHtml(err) {
+      return `<div class="error-box">
+        <div class="ecode">${esc(err.code)} · HTTP ${err.status}</div>
+        <div class="emsg">${esc(err.message)}</div>
+        <div class="ehint">${esc(err.hint)}</div>
+        <div class="etrace">traceId: ${esc(err.traceId)} · 页面按 code 分支，不按中文文案</div>
+        <div style="margin-top:10px"><button class="rp-btn sm" type="button" data-action="retry">重试</button></div>
+      </div>`;
+    }
+
+    /* ---------- A 查询台 ---------- */
+    function renderQuery() {
+      const err = STATES[state.err];
+      const result = state.live;
+      let body = '';
+      if (err) {
+        body = errorHtml(err);
+      } else if (state.running && !result) {
+        body = `<div class="state-box"><span class="spinner"></span><div><strong>正在执行</strong><div class="rp-faint">查询会走 Trino coordinator，大表慢查询请自行加分区条件</div></div></div>`;
+      } else if (result) {
+        const streaming = state.running;
+        body = `${resultTableHtml(result)}
+          ${state.statsOpen && result.stats ? `<pre class="raw">${esc(result.stats)}</pre>` : ''}`;
+      } else {
+        body = `<div class="state-box" style="flex-direction:column;justify-content:center;text-align:center;gap:14px">
+          <div class="rp-faint">还没有结果，写一条 SQL 或选个示例</div>
+          <div class="chip-row">${EXAMPLES.map((e) => `<button class="example-chip" type="button" data-action="example" data-example="${esc(e.label)}">${esc(e.label)}</button>`).join('')}</div>
+        </div>`;
+      }
+      const meta = `${result ? `${result.rowCount} 行${!state.running ? ` · ${result.elapsedMs} ms` : ''}` : ''}`;
+      return `
+        <div class="rp-card">
+          <div class="rp-card-head">
+            <div class="head-left"><h3>SQL 编辑器</h3><span class="rp-tag accent">只读</span></div>
+            <span class="rp-faint">单条语句 · 服务端超时 60s</span>
+          </div>
+          <textarea class="sql-editor" id="sql-input" spellcheck="false" placeholder="select * from iceberg.lake.gold_daily_revenue limit 20">${esc(state.sql)}</textarea>
+          <div class="toolbar">
+            <button class="rp-btn primary" type="button" data-action="run">${state.running ? '执行中…' : '▶ 执行'}</button>
+            <span class="kbd-hint"><kbd>Ctrl</kbd><kbd>↵</kbd></span>
+            <span class="spacer"></span>
+            <span class="rp-faint">返回上限</span>
+            <select class="rp-select" id="max-rows">
+              ${[100,500,1000].map((n) => `<option value="${n}" ${n === state.maxRows ? 'selected' : ''}>${n} 行</option>`).join('')}
+            </select>
+            <button class="rp-btn text sm" type="button" data-action="clear">清空</button>
+          </div>
+        </div>
+        <div class="rp-card">
+          <div class="rp-card-head">
+            <div class="head-left">
+              <h3>结果</h3>
+              ${result && !err ? `<span class="rp-faint">${meta}</span>` : ''}
+              ${state.running ? '<span class="rp-tag accent stream-tag">流式接收中</span>' : ''}
+              ${result && result.truncated ? '<span class="rp-tag warn">已截断</span>' : ''}
+            </div>
+            <div class="result-extra">
+              ${result && !state.running ? `<button class="rp-btn sm" type="button" data-action="copy">${state.copied ? '已复制 TSV ✓' : '复制 TSV'}</button>` : ''}
+              ${result && result.stats ? `<button class="rp-btn text sm" type="button" data-action="stats">${state.statsOpen ? '收起 QueryStats' : 'QueryStats'}</button>` : ''}
+            </div>
+          </div>
+          ${body}
+          ${result && result.truncated && !err ? '<div class="rp-note">结果已达到行数或字符预算上限并截断，请加 where 条件或调小返回上限。</div>' : ''}
+        </div>
+        <div class="rp-note accent">流式事件：<code>meta → rows（每批 200 行）→ done</code>；失败发 <code>error</code> 事件（字段同统一错误体）。客户端断开会取消 Trino 语句并记 <code>query.execute(outcome=cancelled)</code> 审计。</div>`;
+    }
+
+    function runSimulated() {
+      if (state.running) return;
+      state.running = true;
+      state.live = null;
+      state.statsOpen = false;
+      state.copied = false;
+      const name = EXAMPLES.find((e) => e.sql === state.sql)?.label || '每日营收';
+      const full = RESULTS[name];
+      render();
+      if (STATES[state.err]) return; // 模拟首帧前失败：真实 HTTP 状态码
+      const half = Math.max(1, Math.ceil(full.rows.length / 2));
+      setTimeout(() => {
+        state.live = { columns: full.columns, rows: full.rows.slice(0, half), rowCount: half, elapsedMs: 0, truncated: false, stats: '' };
+        render();
+        setTimeout(() => {
+          state.live = { ...full, rows: full.rows, rowCount: full.rows.length };
+          state.running = false;
+          render();
+        }, 420);
+      }, 300);
+    }
+
+    /* ---------- B 表浏览 ---------- */
+    function sampleOf(table) {
+      const meta = roleMeta();
+      if (table === 'gold_daily_revenue') {
+        return {
+          columns: [{name:'dt',type:'date',comment:'业务日期'},{name:'merchant_id',type:'varchar',comment:'商户号'},{name:'category',type:'varchar',comment:'品类'},{name:'channel',type:'varchar',comment:'下单渠道'},{name:'order_cnt',type:'bigint',comment:'有效订单数'},{name:'gmv',type:'decimal(18,2)',comment:'成交总额'}],
+          rows: [
+            ['2026-12-22','M001','数码','APP','412','398211.40'],
+            ['2026-12-22','M002','服饰','MINI_APP','368','271904.22'],
+            ['2026-12-22','M003','家居','WEB','291','188430.75']
+          ], comments: true, masked: []
+        };
+      }
+      // 明细表按角色切视图
+      const rawId = 'a91f3c8e77d2';
+      const rawUid = '7bd91e4f0c3a2258';
+      const orderId = meta.access === 'AUDITOR' ? rawId : rawId.slice(0, 6) + '***';
+      const userId = meta.access === 'AUDITOR' ? rawUid : '9f4c1a2b8e5d7c31';
+      const amount = meta.access === 'AUDITOR' ? '869.50' : '800';
+      const merchant = meta.access === 'RESTRICTED' ? 'b4e19c77a0f2' : 'M001';
+      const masked = [];
+      if (meta.access !== 'AUDITOR') masked.push('user_id', 'order_id', 'amount');
+      if (meta.access === 'RESTRICTED') masked.push('merchant_id');
+      return {
+        columns: [
+          {name:'order_id',type:'varchar',comment:'订单号'},{name:'user_id',type:'varchar',comment:'用户 ID'},
+          {name:'merchant_id',type:'varchar',comment:'商户号'},{name:'category',type:'varchar',comment:'品类'},
+          {name:'amount',type:'decimal(18,2)',comment:'订单金额'},{name:'status',type:'varchar',comment:'订单状态'}
+        ],
+        rows: [
+          [orderId,userId,merchant,'数码',amount,'PAID'],
+          [orderId.replace('a','c'),userId.replace('9','3'),merchant === 'M001' ? 'M002' : 'e2a07d91bc44','服饰',amount,'PAID']
+        ], comments: true, masked
+      };
+    }
+
+    function renderTables() {
+      const meta = roleMeta();
+      const asset = TABLES.find((t) => t.table === state.selectedTable);
+      const sample = sampleOf(state.selectedTable);
+      const comments = Object.fromEntries(sample.columns.map((c) => [c.name, c.comment]));
+      const err = STATES[state.err];
+      return `
+        <div class="browser">
+          <div class="rp-card">
+            <div class="rp-card-head">
+              <div class="head-left"><h3>表清单</h3><span class="rp-tag">${TABLES.length} 张</span></div>
+              <button class="rp-btn text sm" type="button" data-action="refresh">刷新</button>
+            </div>
+            <div class="tlist">
+              ${TABLES.map((t) => `<div class="titem ${t.table === state.selectedTable ? 'active' : ''}" data-action="select-table" data-table="${esc(t.table)}">
+                <div class="tline"><span class="tname">${esc(t.table)}</span><span class="rp-tag">${esc(t.type)}</span></div>
+                <div class="tbadges">
+                  <span class="rp-tag accent">${esc(t.layer)}</span>
+                  <span class="rp-tag ${t.sensitive ? 'warn' : 'ok'}">${esc(t.sensitivity)}</span>
+                  <span class="rp-tag">${esc(t.freshness)}</span>
+                </div>
+              </div>`).join('')}
+            </div>
+          </div>
+          <div class="rp-card">
+            <div class="rp-card-head">
+              <h3 class="rp-mono">${CATALOG}.${esc(state.selectedTable)}</h3>
+              <div class="result-extra">
+                <span class="rp-faint">采样</span>
+                <select class="rp-select" id="sample-limit">
+                  ${[20,50,200].map((n) => `<option value="${n}" ${n === state.sampleLimit ? 'selected' : ''}>${n} 行</option>`).join('')}
+                </select>
+                <button class="rp-btn sm" type="button" data-action="resample">重新采样</button>
+                <button class="rp-btn primary sm" type="button" data-action="open-query">在查询台打开</button>
+              </div>
+            </div>
+            <div class="gov-strip">
+              <span><b>负责人</b>${esc(asset.owner)}</span>
+              <span><b>业务域</b>${esc(asset.domain)}</span>
+              <span><b>分层</b>${esc(asset.layer)}</span>
+              <span><b>敏感级别</b>${esc(asset.sensitivity)}</span>
+              <span><b>保留</b>${asset.retentionDays ? asset.retentionDays + ' 天' : '—'}</span>
+              <span><b>新鲜度 SLA</b>${asset.freshnessSlaHours ? asset.freshnessSlaHours + ' 小时' : '—'}</span>
+            </div>
+            <div class="rp-note accent" style="margin-top:0;margin-bottom:12px">
+              当前角色 ${esc(meta.roles)} → 目标 <span class="rp-mono">${esc(meta.access === 'AUDITOR' ? asset.table : (asset.sensitive ? asset.table + (meta.access === 'ANALYST' ? '_masked' : '_restricted') : asset.table))}</span>（${esc(meta.label)}）· 每次采样成功/失败均写 <code>table.sample</code> 审计
+            </div>
+            ${err ? errorHtml(err) : resultTableHtml(sample, { comments, maskedColumns: sample.masked })}
+            ${state.role === 'auditor' ? '<div class="rp-note warn">AUDITOR 档读基础表明文需单独给 lake_service 基础表 SELECT；默认 rules.json 只给 GRANT_SELECT，生产默认不开。</div>' : ''}
+          </div>
+        </div>`;
+    }
+
+    /* ---------- C 查询历史 / 收藏（P1 草案） ---------- */
+    const HISTORY = [
+      { id: 1, time: '2026-12-23 09:12:44', sql: EXAMPLES[0].sql, rows: 6, ms: 67, outcome: 'success', actor: 'viewer' },
+      { id: 2, time: '2026-12-23 08:55:10', sql: 'select merchant_id, sum(gmv) as gmv\nfrom iceberg.lake.gold_daily_revenue\ngroup by merchant_id order by gmv desc limit 10', rows: 10, ms: 93, outcome: 'success', actor: 'viewer' },
+      { id: 3, time: '2026-12-22 18:31:02', sql: 'select * from iceberg.lake.silver_orders limit 20', rows: 0, ms: 4, outcome: 'error', actor: 'viewer' },
+      { id: 4, time: '2026-12-22 16:08:37', sql: 'select count(*) from iceberg.lake.bronze_orders', rows: 0, ms: 0, outcome: 'cancelled', actor: 'viewer' }
+    ];
+    function renderHistory() {
+      return `
+        <div class="p1-banner"><span><strong>P1 设计草案 · 尚未实现</strong>　按当前用户聚合 <code>query.execute</code> 审计 + 独立收藏；不展示他人 SQL 原文</span><span class="rp-tag violet">PRD §3.3 功能 4</span></div>
+        <div class="rp-card">
+          <div class="rp-card-head">
+            <div class="head-left"><h3>最近查询</h3><span class="rp-tag">当前用户 viewer</span><span class="rp-faint">按 sql_fp 去重 · 仅本人</span></div>
+            <div class="result-extra">
+              <input class="rp-input" placeholder="按 SQL / sql_fp 搜索" style="width:200px" />
+              <button class="rp-btn sm">只看收藏 (${state.favoriteIds.size})</button>
+            </div>
+          </div>
+          ${HISTORY.map((h) => `<div class="hist-row">
+            <div>
+              <div style="display:flex;align-items:center;gap:8px">
+                <button class="rp-btn text sm" type="button" data-action="fav" data-id="${h.id}" title="收藏">${state.favoriteIds.has(h.id) ? '★' : '☆'}</button>
+                <span class="rp-mono rp-faint">${esc(h.time)}</span>
+                <span class="rp-tag ${h.outcome === 'success' ? 'ok' : h.outcome === 'cancelled' ? 'warn' : 'err'}">${esc(h.outcome)}</span>
+                ${h.rows ? `<span class="rp-faint">${h.rows} 行 · ${h.ms} ms</span>` : ''}
+              </div>
+              <div class="hist-sql">${esc(h.sql)}</div>
+            </div>
+            <div style="display:flex;gap:6px;align-items:center">
+              <button class="rp-btn sm" type="button" data-action="load-sql" data-id="${h.id}">载入</button>
+              <button class="rp-btn primary sm" type="button" data-action="rerun" data-id="${h.id}">再执行</button>
+            </div>
+          </div>`).join('')}
+        </div>
+        <div class="rp-note warn">隔离约束：历史与收藏按 actor 严格隔离；默认只引用 sql_fp 与本人原文；原文保险箱开启且本人有权时才可读回，AUDITOR 调阅需再记 <code>audit.text_access</code>。</div>`;
+    }
+
+    /* ---------- D 参数化查询模板（P1 草案） ---------- */
+    function renderTemplates() {
+      const tpl = TEMPLATES.find((t) => t.file === state.selectedTemplate) || TEMPLATES[0];
+      const preview = tpl.sql(state.tplParams);
+      return `
+        <div class="p1-banner"><span><strong>P1 设计草案 · 尚未实现</strong>　登记 <code>sql/adhoc/</code> 脚本为模板，界面输入参数并安全替换；禁止拼接任意 SQL 片段</span><span class="rp-tag violet">PRD §3.3 功能 5</span></div>
+        <div class="split">
+          <div class="rp-card">
+            <div class="rp-card-head"><h3>模板目录</h3><span class="rp-tag">${TEMPLATES.length} 个</span></div>
+            ${TEMPLATES.map((t) => `<div class="list-item ${t.file === tpl.file ? 'active' : ''}" data-action="pick-tpl" data-file="${esc(t.file)}">
+              <div class="li-title">${esc(t.name)}</div>
+              <div class="li-sub">${esc(t.file)}</div>
+              <div class="rp-faint" style="margin-top:3px;font-size:11px">${esc(t.desc)}</div>
+            </div>`).join('')}
+          </div>
+          <div class="rp-card">
+            <div class="rp-card-head">
+              <div class="head-left"><h3>${esc(tpl.name)}</h3><span class="rp-tag accent">${esc(tpl.file)}</span></div>
+              <span class="rp-faint">参数变量：${tpl.params.map((p) => `<code>\${${esc(p)}}</code>`).join(' ')}</span>
+            </div>
+            <div class="form-grid">
+              ${tpl.params.includes('from') ? `<div class="form-item"><label>起始业务日 from（DATE yyyy-MM-dd）</label><input class="rp-input rp-mono" data-param="from" value="${esc(state.tplParams.from)}" /></div>` : ''}
+              ${tpl.params.includes('to') ? `<div class="form-item"><label>结束业务日 to（DATE yyyy-MM-dd）</label><input class="rp-input rp-mono" data-param="to" value="${esc(state.tplParams.to)}" /></div>` : ''}
+              ${tpl.params.includes('merchant_id') ? `<div class="form-item"><label>商户 merchant_id（字符串转义）</label><input class="rp-input rp-mono" data-param="merchant_id" value="${esc(state.tplParams.merchant_id)}" /></div>` : ''}
+            </div>
+            <div class="rp-card-head" style="margin:16px 0 8px">
+              <h3>替换后的只读 SQL（预览）</h3>
+              <button class="rp-btn primary sm" type="button" data-action="tpl-run">用查询台执行</button>
+            </div>
+            <pre class="raw" style="margin:0">${esc(preview)}</pre>
+            <div class="rp-note">安全边界：只替换模板声明的 <code>\${var}</code> 白名单变量；日期渲染为 <code>DATE 'yyyy-MM-dd'</code>、字符串单引号转义、数值按字面量；生成 SQL 仍过 <code>SqlGuard</code>，执行仍走 <code>POST /api/query</code> 同一条配额/审计/原文保险箱链路。</div>
+          </div>
+        </div>`;
+    }
+
+    function render() {
+      const v = VARIANTS[state.view];
+      document.getElementById('view').innerHTML = v.render();
+      document.getElementById('topbar-title').textContent = v.title;
+      document.getElementById('topbar-sub').textContent = v.sub;
+      document.getElementById('proto-key').textContent = v.key;
+      document.getElementById('proto-name').textContent = '· ' + v.name;
+      const rm = roleMeta();
+      document.getElementById('role-chip').textContent = rm.roles;
+      document.getElementById('user-chip').textContent = rm.user;
+      document.getElementById('proto-pills').innerHTML = ORDER.map((k) =>
+        `<button type="button" class="${k === state.view ? 'on' : ''}" data-proto="pick" data-key="${k}">${VARIANTS[k].key}</button>`
+      ).join('');
+      document.querySelectorAll('.demo-btn[data-role]').forEach((b) => b.classList.toggle('on', b.dataset.role === state.role));
+      document.querySelectorAll('.demo-btn[data-state]').forEach((b) => b.classList.toggle('on', b.dataset.state === state.err));
+      const navKey = state.view === 'tables' ? 'tables' : 'query';
+      document.querySelectorAll('.rp-nav-item').forEach((a) => {
+        a.classList.toggle('active', a.dataset.navKey === navKey);
+      });
+      writeUrl();
+    }
+    function setView(key) { if (VARIANTS[key]) { state.view = key; state.err = 'ok'; render(); } }
+    function cycleView(step) {
+      const i = ORDER.indexOf(state.view);
+      setView(ORDER[(i + step + ORDER.length) % ORDER.length]);
+    }
+
+    /* ---------- 事件 ---------- */
+    document.addEventListener('click', (e) => {
+      const proto = e.target.closest('[data-proto]');
+      if (proto) {
+        const k = proto.dataset.proto;
+        if (k === 'prev') cycleView(-1);
+        else if (k === 'next') cycleView(1);
+        else if (k === 'pick') setView(proto.dataset.key);
+        return;
+      }
+      const nav = e.target.closest('[data-nav]');
+      if (nav) { e.preventDefault(); setView(nav.dataset.nav); return; }
+      const role = e.target.closest('[data-role]');
+      if (role) { state.role = role.dataset.role; render(); return; }
+      const errBtn = e.target.closest('[data-state]');
+      if (errBtn) { state.err = errBtn.dataset.state; render(); return; }
+      const act = e.target.closest('[data-action]');
+      if (!act) return;
+      const a = act.dataset.action;
+      if (a === 'run' || a === 'retry' || a === 'rerun') {
+        const sa = document.getElementById('sql-input');
+        if (sa) state.sql = sa.value;
+        if (a === 'rerun') { const h = HISTORY.find((x) => x.id === Number(act.dataset.id)); if (h) state.sql = h.sql; setView('query'); }
+        runSimulated();
+      } else if (a === 'example') {
+        const ex = EXAMPLES.find((x) => x.label === act.dataset.example);
+        if (ex) { state.sql = ex.sql; state.example = ex.label; state.err = 'ok'; runSimulated(); }
+      } else if (a === 'clear') {
+        state.sql = ''; state.live = null; state.err = 'ok'; render();
+      } else if (a === 'stats') {
+        state.statsOpen = !state.statsOpen; render();
+      } else if (a === 'copy') {
+        state.copied = true; render();
+      } else if (a === 'select-table') {
+        state.selectedTable = act.dataset.table; state.err = 'ok'; render();
+      } else if (a === 'resample' || a === 'refresh') {
+        render();
+      } else if (a === 'open-query') {
+        state.sql = `select *\nfrom ${CATALOG}.${state.selectedTable}\nlimit 100`;
+        setView('query');
+      } else if (a === 'fav') {
+        const id = Number(act.dataset.id);
+        if (state.favoriteIds.has(id)) state.favoriteIds.delete(id); else state.favoriteIds.add(id);
+        render();
+      } else if (a === 'load-sql') {
+        const h = HISTORY.find((x) => x.id === Number(act.dataset.id));
+        if (h) { state.sql = h.sql; setView('query'); }
+      } else if (a === 'pick-tpl') {
+        state.selectedTemplate = act.dataset.file; render();
+      } else if (a === 'tpl-run') {
+        const tpl = TEMPLATES.find((t) => t.file === state.selectedTemplate);
+        if (tpl) { state.sql = tpl.sql(state.tplParams); state.err = 'ok'; setView('query'); }
+      }
+    });
+    document.addEventListener('change', (e) => {
+      if (e.target.id === 'max-rows') state.maxRows = Number(e.target.value);
+      if (e.target.id === 'sample-limit') { state.sampleLimit = Number(e.target.value); render(); }
+      const p = e.target.dataset?.param;
+      if (p) { state.tplParams[p] = e.target.value; render(); }
+    });
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'ArrowLeft' && document.activeElement?.id !== 'sql-input') cycleView(-1);
+      if (e.key === 'ArrowRight' && document.activeElement?.id !== 'sql-input') cycleView(1);
+      if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && document.activeElement?.id === 'sql-input') {
+        e.preventDefault(); state.sql = document.activeElement.value; runSimulated();
+      }
+    });
+    render();
+  </script>
+</body>
+</html>
