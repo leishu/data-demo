@@ -62,6 +62,53 @@ public class PipelineAlertNotificationService {
         }
     }
 
+    /**
+     * 质量检查失败通知（P1）：按检查项责任人（GovernanceCatalog owner）发到同一个 webhook 出口。
+     * 未配置 webhook 时只记日志（status=LOGGED），与管道告警口径一致。
+     */
+    public NotifyOutcome notifyQualityFailure(
+            String check,
+            String owner,
+            String message,
+            String detail,
+            String runId) {
+        LakeProperties.Pipeline conf = properties.getPipeline();
+        String webhookUrl = conf.getAlertWebhookUrl();
+        if (webhookUrl == null || webhookUrl.isBlank()) {
+            log.warn("质量检查失败 [{}] owner={} run_id={}：{}", check, owner, runId, message);
+            return new NotifyOutcome("LOGGED", null);
+        }
+        String payload = "{"
+                + "\"type\":\"DQ_CHECK_FAILED\","
+                + "\"check\":\"" + escape(check) + "\","
+                + "\"owner\":\"" + escape(owner) + "\","
+                + "\"runId\":\"" + escape(runId) + "\","
+                + "\"message\":\"" + escape(message) + "\","
+                + "\"detail\":\"" + escape(detail) + "\""
+                + "}";
+        try {
+            int timeoutMs = Math.max(500, conf.getAlertWebhookTimeoutMs());
+            HttpClient client = HttpClient.newBuilder()
+                    .connectTimeout(Duration.ofMillis(timeoutMs))
+                    .build();
+            HttpRequest request = HttpRequest.newBuilder(URI.create(webhookUrl.trim()))
+                    .timeout(Duration.ofMillis(timeoutMs))
+                    .header("Content-Type", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofString(payload))
+                    .build();
+            HttpResponse<Void> response = client.send(request, HttpResponse.BodyHandlers.discarding());
+            if (response.statusCode() >= 200 && response.statusCode() < 300) {
+                return new NotifyOutcome("SENT", null);
+            }
+            return new NotifyOutcome("FAILED", "webhook HTTP " + response.statusCode());
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return new NotifyOutcome("FAILED", "通知被中断");
+        } catch (RuntimeException | java.io.IOException e) {
+            return new NotifyOutcome("FAILED", e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage());
+        }
+    }
+
     private static String payload(PipelineAlertView alertView) {
         return "{"
                 + "\"id\":\"" + escape(alertView.id()) + "\","
@@ -80,9 +127,20 @@ public class PipelineAlertNotificationService {
         if (value == null) {
             return "";
         }
-        return value.replace("\\", "\\\\")
-                .replace("\"", "\\\"")
-                .replace("\n", " ")
-                .replace("\r", " ");
+        StringBuilder out = new StringBuilder(value.length());
+        for (int i = 0; i < value.length(); i++) {
+            char ch = value.charAt(i);
+            if (ch == '\\') {
+                out.append("\\\\");
+            } else if (ch == '"') {
+                out.append("\\\"");
+            } else if (ch < 0x20) {
+                // 换行、制表符等控制字符统一换空格，保证手工拼的 JSON 合法
+                out.append(' ');
+            } else {
+                out.append(ch);
+            }
+        }
+        return out.toString();
     }
 }

@@ -6,6 +6,7 @@ import lombok.Getter;
 import lombok.Setter;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -137,6 +138,11 @@ public class LakeProperties {
         private Map<String, String> readinessSources = new HashMap<>();
         /** 运行依赖：job -> 前置 job（逗号分隔），提交时检查前置是否 SUCCEEDED */
         private Map<String, String> dependencies = new HashMap<>();
+        /**
+         * 发布质量闸门：这些 job 提交前要求同逻辑日没有 ERROR 级质量失败（读 ops.dq_results）。
+         * 默认卡发布作业 show；留空关闭（依赖门 quality: transform 仍生效）。
+         */
+        private List<String> qualityGateJobs = new ArrayList<>(List.of("show"));
 
         @Getter
         @Setter

@@ -55,6 +55,12 @@ class ApiAuthWebFilterTest {
         assertEquals(List.of("QUERY"), ApiAuthWebFilter.requiredRoles("/api/semantics/export", HttpMethod.POST));
         assertEquals(List.of("QUERY"), ApiAuthWebFilter.requiredRoles("/api/config", HttpMethod.GET));
         assertEquals(List.of("QUERY"), ApiAuthWebFilter.requiredRoles("/api/governance/assets", HttpMethod.GET));
+        // 质量阈值：读配置 QUERY，改阈值/恢复默认 BATCH
+        assertEquals(List.of("QUERY"), ApiAuthWebFilter.requiredRoles("/api/governance/dq/thresholds", HttpMethod.GET));
+        assertEquals(List.of("BATCH"),
+                ApiAuthWebFilter.requiredRoles("/api/governance/dq/thresholds/silver_unique", HttpMethod.PUT));
+        assertEquals(List.of("BATCH"),
+                ApiAuthWebFilter.requiredRoles("/api/governance/dq/thresholds/silver_unique", HttpMethod.DELETE));
         // 经营报表三个入口都要求 QUERY 角色
         assertEquals(List.of("QUERY"), ApiAuthWebFilter.requiredRoles("/api/reports/overview", HttpMethod.POST));
         assertEquals(List.of("QUERY"), ApiAuthWebFilter.requiredRoles("/api/reports/merchants", HttpMethod.GET));

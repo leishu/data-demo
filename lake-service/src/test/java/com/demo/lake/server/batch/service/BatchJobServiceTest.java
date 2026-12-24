@@ -13,6 +13,11 @@ import com.demo.lake.server.batch.store.RunStateStore;
 import com.demo.lake.server.config.LakeProperties;
 import com.demo.lake.server.exception.ApiException;
 import com.demo.lake.server.exception.ErrorCode;
+import com.demo.lake.server.governance.model.DqResultView;
+import com.demo.lake.server.governance.service.DqResultService;
+import com.demo.lake.server.governance.service.DqThresholdService;
+import com.demo.lake.server.governance.service.QualityOwnerService;
+import reactor.core.publisher.Mono;
 import com.demo.lake.server.observability.store.AuditBuffer;
 import com.demo.lake.server.observability.service.AuditService;
 import com.demo.lake.server.observability.store.AuditTextStore;
@@ -555,6 +560,22 @@ class BatchJobServiceTest {
     }
 
     @Test
+    void 回填批次同链前置豁免只对内生效() {
+        LakeProperties properties = props("/bin/echo {job}");
+        properties.getBatch().setDependencies(Map.of(LakeJobs.TRANSFORM, LakeJobs.INGEST));
+        BatchJobService service = newService(properties);
+        LocalDate date = LocalDate.parse("2026-12-08");
+
+        // 普通提交（含 HTTP 入口）仍要受依赖门拦截
+        assertThrows(ApiException.class, () -> service.submit(LakeJobs.TRANSFORM, null, date, "backfill"));
+
+        // 回填批次内部已按 DAG 序把 ingest 排入队列，transform 可同批入队
+        BatchRun submitted = service.submit(LakeJobs.TRANSFORM, null, date, "backfill",
+                "operator", null, java.util.Set.of(LakeJobs.INGEST));
+        assertEquals(BatchRunStatus.QUEUED, submitted.status());
+    }
+
+    @Test
     void 前置作业用客户端幂等键提交时下游依然放行() {
         LakeProperties properties = props("/bin/echo {job}");
         properties.getBatch().setDependencies(Map.of(LakeJobs.TRANSFORM, LakeJobs.INGEST));
@@ -644,6 +665,86 @@ class BatchJobServiceTest {
     }
 
     /** 内存版共享日志，用于验证 tail / watcher 的读取顺序 */
+    private DqResultView failedCheck(String severity) {
+        return new DqResultView("r-1", "893", "silver_unique", "DAY", severity,
+                3.0, 0.0, "DQ-DUP", 1766462700000L, LocalDate.parse("2026-12-24"), false);
+    }
+
+    private DqResultService gate(java.util.function.Function<LocalDate, Mono<List<DqResultView>>> handler) {
+        return new DqResultService(null, null, Schedulers.immediate()) {
+            @Override
+            public Mono<List<DqResultView>> failedByLogicalDate(LocalDate logicalDate) {
+                return handler.apply(logicalDate);
+            }
+        };
+    }
+
+    @Test
+    void 发布质量闸门遇到同逻辑日ERROR失败时拒绝提交() {
+        LakeProperties properties = props("/bin/echo {job}");
+        BatchJobService service = newService(properties);
+        service.setQualityOwnerService(new QualityOwnerService());
+        service.setDqResultService(gate(date -> Mono.just(List.of(failedCheck("ERROR")))));
+
+        ApiException error = assertThrows(ApiException.class,
+                () -> service.submit(LakeJobs.SHOW, null, LocalDate.parse("2026-12-24"), "daily"));
+        assertEquals(ErrorCode.BATCH_NOT_READY, error.code());
+        assertTrue(error.getMessage().contains("silver_unique"));
+        assertTrue(error.getMessage().contains("数据平台组"), "reasons 要带检查项责任人");
+        assertEquals(0, store.recent(10).size(), "被闸门拒绝时不得落运行记录");
+    }
+
+    @Test
+    void 发布质量闸门只有WARN失败时放行() {
+        BatchJobService service = newService(props("/bin/echo {job}"));
+        service.setDqResultService(gate(date -> Mono.just(List.of(failedCheck("WARN")))));
+
+        BatchRun submitted = service.submit(LakeJobs.SHOW, null, LocalDate.parse("2026-12-24"), "daily");
+        assertEquals(BatchRunStatus.QUEUED, submitted.status());
+    }
+
+    @Test
+    void 发布质量闸门查询异常时降级放行() {
+        BatchJobService service = newService(props("/bin/echo {job}"));
+        service.setDqResultService(gate(date -> Mono.error(new IllegalStateException("Trino 不可用"))));
+
+        BatchRun submitted = service.submit(LakeJobs.SHOW, null, LocalDate.parse("2026-12-24"), "daily");
+        assertEquals(BatchRunStatus.QUEUED, submitted.status(), "质量门读失败不能阻断发布");
+    }
+
+    @Test
+    void 发布质量闸门可通过配置关闭() {
+        LakeProperties properties = props("/bin/echo {job}");
+        properties.getBatch().setQualityGateJobs(List.of());
+        BatchJobService service = newService(properties);
+        service.setDqResultService(gate(date -> Mono.just(List.of(failedCheck("ERROR")))));
+
+        BatchRun submitted = service.submit(LakeJobs.SHOW, null, LocalDate.parse("2026-12-24"), "daily");
+        assertEquals(BatchRunStatus.QUEUED, submitted.status());
+    }
+
+    @Test
+    void 阈值覆盖下发到quality与all且不重复追加() {
+        BatchJobService service = newService(props("/bin/echo {job}"));
+        service.setDqThresholdService(new DqThresholdService(null, null, null, Schedulers.immediate()) {
+            @Override
+            public Map<String, Double> effectiveOverrides() {
+                return Map.of("silver_unique", 0.05, "gold_refund_rate", 1.5);
+            }
+        });
+
+        String quality = service.withDqThresholds("bin/dev-batch.sh --job quality", "quality");
+        assertEquals("bin/dev-batch.sh --job quality --dq-thresholds \"gold_refund_rate=1.5,silver_unique=0.05\"",
+                quality);
+        String all = service.withDqThresholds("bin/dev-batch.sh --job all", "all");
+        assertTrue(all.contains("--dq-thresholds"), all);
+        String already = service.withDqThresholds(
+                "bin/dev-batch.sh --job quality --dq-thresholds \"silver_unique=0.1\"", "quality");
+        assertEquals("bin/dev-batch.sh --job quality --dq-thresholds \"silver_unique=0.1\"", already);
+        assertEquals("bin/dev-batch.sh --job transform",
+                service.withDqThresholds("bin/dev-batch.sh --job transform", "transform"));
+    }
+
     static class InMemoryLogStore implements LogStore {
         private final Map<String, List<LogLine>> lines = new ConcurrentHashMap<>();
 

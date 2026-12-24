@@ -26,7 +26,9 @@ import java.sql.Date;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 /**
  * 数据质量检查：跑 common 登记的检查项（见 {@link QualityChecks#ALL}），结果写 {@code ops.dq_results}。
@@ -107,11 +109,12 @@ public class QualityJob implements LakeJob {
             assertDayHasData(spark, platformConfig, range, allowEmptyDay);
         }
 
+        List<QualityCheck> checks = applyThresholds(QualityChecks.ALL, parseThresholds(args.get("dq-thresholds")));
         List<Row> rows = new ArrayList<>();
         if (range != null) {
-            runChecks(spark, platformConfig, runId, QualityChecks.ALL, range, rows);
+            runChecks(spark, platformConfig, runId, checks, range, rows);
         } else {
-            runDailyChecks(spark, platformConfig, args, runId, rows);
+            runDailyChecks(spark, platformConfig, args, runId, checks, rows);
         }
 
         write(spark, results, rows);
@@ -138,6 +141,7 @@ public class QualityJob implements LakeJob {
             PlatformConfig platformConfig,
             Args args,
             String runId,
+            List<QualityCheck> checks,
             List<Row> rows) {
         int days = args.getInt("days", DEFAULT_WINDOW_DAYS);
         if (days <= 0) {
@@ -146,12 +150,12 @@ public class QualityJob implements LakeJob {
         LocalDate today = LocalDate.now(ZoneOffset.UTC);
         LocalDate first = today.minusDays(days - 1L);
         // 全表口径项（FULL_TABLE）只能跑一次，logical_date 写 NULL（页面不把它并入任何一天）
-        List<QualityCheck> fullTableChecks = QualityChecks.ALL.stream()
+        List<QualityCheck> fullTableChecks = checks.stream()
                 .filter(check -> check.scope() == QualityScope.FULL_TABLE)
                 .toList();
         runChecks(spark, platformConfig, runId, fullTableChecks, null, rows);
 
-        List<QualityCheck> dailyChecks = QualityChecks.ALL.stream()
+        List<QualityCheck> dailyChecks = checks.stream()
                 .filter(check -> check.scope() == QualityScope.DAY)
                 .toList();
         List<LocalDate> daysWithData = daysWithOrdersData(spark, platformConfig, first, today);
@@ -160,6 +164,59 @@ public class QualityJob implements LakeJob {
         for (LocalDate day : daysWithData) {
             runChecks(spark, platformConfig, runId, dailyChecks, LogicalDateRange.ofDay(day), rows);
         }
+    }
+
+    /**
+     * 解析服务端下发的阈值覆盖参数：{@code --dq-thresholds check=value,check2=value2}。
+     * 空值返回空表；未知检查项 / 非法数值直接拒绝（宁可不跑，不能默默用错阈值）。
+     */
+    static Map<String, Double> parseThresholds(String raw) {
+        Map<String, Double> overrides = new LinkedHashMap<>();
+        if (raw == null || raw.isBlank()) {
+            return overrides;
+        }
+        for (String part : raw.split(",")) {
+            String item = part.trim();
+            if (item.isEmpty()) {
+                continue;
+            }
+            int split = item.indexOf('=');
+            if (split <= 0 || split == item.length() - 1) {
+                throw new IllegalArgumentException("非法阈值参数项（应为 check=value）: " + item);
+            }
+            String name = item.substring(0, split).trim();
+            if (QualityChecks.get(name) == null) {
+                throw new IllegalArgumentException("未知质量检查项: " + name);
+            }
+            double threshold;
+            try {
+                threshold = Double.parseDouble(item.substring(split + 1).trim());
+            } catch (NumberFormatException e) {
+                throw new IllegalArgumentException("阈值不是数字: " + item, e);
+            }
+            if (Double.isNaN(threshold) || Double.isInfinite(threshold) || threshold < 0) {
+                throw new IllegalArgumentException("阈值必须是非负有限数: " + item);
+            }
+            overrides.put(name, threshold);
+        }
+        return overrides;
+    }
+
+    /** 把覆盖阈值套回注册表检查项（生成新的 record，不改注册表常量）。 */
+    static List<QualityCheck> applyThresholds(
+            List<QualityCheck> checks,
+            Map<String, Double> overrides) {
+        if (overrides == null || overrides.isEmpty()) {
+            return checks;
+        }
+        List<QualityCheck> effective = new ArrayList<>(checks.size());
+        for (QualityCheck check : checks) {
+            Double override = overrides.get(check.name());
+            effective.add(override == null ? check : new QualityCheck(
+                    check.name(), check.label(), check.severity(), check.scope(), check.source(),
+                    check.resource(), check.table(), override, check.lookbackDays()));
+        }
+        return effective;
     }
 
     /**

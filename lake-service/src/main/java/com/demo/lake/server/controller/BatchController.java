@@ -137,8 +137,9 @@ public class BatchController {
     }
 
     @Operation(summary = "创建回填批次", description = """
-            按逻辑日区间逐日提交 runKind=backfill 作业，返回批次视图；单日被拒（如前置未就绪）
-            记录在批次明细的 REJECTED 行，不阻断其他日期。需要 BATCH 角色。
+            按 lake.batch.dependencies 把目标作业的前置依赖展开成完整作业链（如选 quality 会连带
+            ingest、transform），再按逻辑日为主序、DAG 拓扑序为内序逐日逐作业提交 runKind=backfill。
+            某一天/某一步被拒记录在批次明细的 REJECTED 行，不阻断其他日期与作业。需要 BATCH 角色。
             """)
     @ApiResponses({
             @ApiResponse(responseCode = "200", description = "回填批次已创建并逐日提交，返回批次进度"),
@@ -163,13 +164,29 @@ public class BatchController {
                 .subscribeOn(blocking);
     }
 
-    @Operation(summary = "回填批次列表", description = "按创建时间倒序返回批次与逐日运行进度；需要 QUERY 角色")
+    @Operation(summary = "回填批次列表", description = "按创建时间倒序返回批次与逐日逐作业运行进度；需要 QUERY 角色")
     @GetMapping("/backfill-batches")
     public Mono<BackfillBatchView.ListView> backfillBatches(
             @Parameter(description = "最多返回多少个批次，默认 20")
             @RequestParam(defaultValue = "20")
             int limit) {
         return Mono.fromCallable(() -> backfillBatchService.list(limit)).subscribeOn(blocking);
+    }
+
+    @Operation(summary = "回填批次列表流（SSE）", description = """
+            event:batches 推完整批次列表（内容不变不重复推），每 10s 一条注释心跳；
+            页面不必手动点刷新即可跟随批次进度。需要 QUERY 角色。
+            """)
+    @GetMapping(value = "/backfill-batches/events", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
+    public Flux<ServerSentEvent<BackfillBatchView.ListView>> backfillBatchEvents(
+            @Parameter(description = "最多返回多少个批次，默认 20")
+            @RequestParam(defaultValue = "20")
+            int limit) {
+        return backfillBatchService.streamList(limit)
+                .map(view -> ServerSentEvent.builder(view)
+                        .event("batches").id(BackfillBatchService.version(view)).build())
+                .mergeWith(Flux.interval(Duration.ofSeconds(10))
+                        .map(tick -> ServerSentEvent.<BackfillBatchView.ListView>builder().comment("ping").build()));
     }
 
     @Operation(summary = "运行记录列表", description = """

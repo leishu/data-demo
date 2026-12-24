@@ -46,7 +46,7 @@ public class AuditEventWriter {
     private static final List<String> HIGH_VALUE_EVENTS = List.of(
             "auth.denied", "auth.failed", "table.sample", "audit.read",
             "audit.text_access", "audit.text_hold", "actuator.write", "semantic.export",
-            "query.export");
+            "query.export", "dq.threshold.update");
 
     private final AuditEventStore store;
     private final LakeProperties properties;

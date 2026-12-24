@@ -4,7 +4,7 @@ import { useRoute } from 'vue-router'
 import { ElMessage } from 'element-plus/es/components/message/index.mjs'
 import { ElMessageBox } from 'element-plus/es/components/message-box/index.mjs'
 import { Loading } from '@element-plus/icons-vue'
-import { api, watchRun, watchRuns } from '@/api'
+import { api, watchBackfillBatches, watchRun, watchRuns } from '@/api'
 import { loadConfig, store } from '@/store'
 import { fmtDay, fmtDuration, fmtFailureClass, fmtJobStatus, fmtTime, statusTone, tagType } from '@/utils'
 import ErrorNotice from '@/components/ErrorNotice.vue'
@@ -29,6 +29,8 @@ const batchWarnings = ref([])
 const batchError = ref(null)
 const batchesLoading = ref(false)
 const creatingBatch = ref(false)
+/** 回填批次 SSE 是否在跟随：断线退避期间为 false */
+const batchWatching = ref(false)
 const batchForm = ref({ job: '', from: '', to: '', batchKey: '' })
 const submitting = ref(null)
 const canceling = ref(null)
@@ -43,6 +45,11 @@ let listWatch = null
 let listSeq = 0
 let listRetryTimer = null
 let listRetryDelay = 1000
+/** 回填批次 SSE 连接与断线重连状态 */
+let batchWatch = null
+let batchSeq = 0
+let batchRetryTimer = null
+let batchRetryDelay = 1000
 /** 列表请求是否在飞：首帧/手动刷新共用，刷新按钮的 loading 也绑它 */
 const runsLoading = ref(false)
 
@@ -61,6 +68,26 @@ const pipelineJobs = computed(() => jobCards.value.filter((j) => j.group !== 'ot
 const otherJobs = computed(() => jobCards.value.filter((j) => j.group === 'other'))
 const batchEnabled = computed(() => store.config?.batch?.enabled !== false)
 const backfillJobs = computed(() => jobCards.value.filter((job) => !job.cliOnly))
+/** 与后端 BackfillBatchService.expandPipeline 同口径：按依赖展开目标作业的完整回填链 */
+const batchPipeline = computed(() => {
+  const target = batchForm.value.job
+  if (!target) return []
+  const dependencies = store.config?.batch?.dependencies || {}
+  const visible = new Set(backfillJobs.value.map((j) => j.name))
+  const order = []
+  const visiting = new Set()
+  const dfs = (job) => {
+    if (order.includes(job) || visiting.has(job)) return
+    visiting.add(job)
+    for (const dep of String(dependencies[job] || '').split(',').map((s) => s.trim())) {
+      if (dep && visible.has(dep)) dfs(dep)
+    }
+    visiting.delete(job)
+    order.push(job)
+  }
+  dfs(target)
+  return order
+})
 const commandTemplate = computed(() => store.config?.batch?.commandTemplate || '—')
 const logText = computed(() => (logTail.value.length ? logTail.value.join('\n') : '暂无日志'))
 /** 未选中时也渲染同样的详情骨架，避免点击时卡片高度突变导致页面闪一下 */
@@ -184,13 +211,64 @@ async function loadBatches() {
   batchError.value = null
   try {
     const res = await api.backfillBatches(20)
-    batches.value = res?.batches || []
-    batchWarnings.value = res?.warnings || []
+    applyBatches(res)
   } catch (e) {
     batchError.value = e
   } finally {
     batchesLoading.value = false
   }
+}
+
+/** 回填批次 SSE 的统一落库口：首帧 REST 与后续 batches 事件共用 */
+function applyBatches(view) {
+  batches.value = view?.batches || []
+  batchWarnings.value = view?.warnings || []
+  batchError.value = null
+  batchWatching.value = true
+}
+
+/** 停掉回填批次流与待执行的重连；序号让迟到事件失效 */
+function stopBatchWatch() {
+  batchSeq++
+  if (batchRetryTimer) {
+    clearTimeout(batchRetryTimer)
+    batchRetryTimer = null
+  }
+  if (batchWatch) {
+    batchWatch.close()
+    batchWatch = null
+  }
+}
+
+/** 回填批次流：服务端按内容版本号去重，断线按 1s/2s/4s/5s 重连 */
+function startBatchWatch() {
+  stopBatchWatch()
+  if (document.hidden) return
+  const seq = ++batchSeq
+  batchRetryDelay = 1000
+  batchWatch = watchBackfillBatches(20, {
+    onList(view) {
+      if (seq !== batchSeq) return
+      applyBatches(view)
+      batchRetryDelay = 1000
+    },
+    onError() {
+      if (seq !== batchSeq) return
+      batchWatch = null
+      batchWatching.value = false
+      scheduleBatchReconnect(seq)
+    }
+  })
+}
+
+function scheduleBatchReconnect(seq) {
+  if (document.hidden || batchRetryTimer) return
+  batchRetryTimer = setTimeout(() => {
+    batchRetryTimer = null
+    if (document.hidden || seq !== batchSeq) return
+    startBatchWatch()
+  }, batchRetryDelay)
+  batchRetryDelay = Math.min(batchRetryDelay * 2, 5000)
 }
 
 async function createBackfillBatch() {
@@ -223,7 +301,10 @@ async function createBackfillBatch() {
     const payload = { job: form.job, from: form.from, to: form.to }
     if (batchKey) payload.batchKey = batchKey
     const batch = await api.createBackfillBatch(payload)
-    ElMessage.success(`已创建回填批次 ${batch.batchId}（${batch.counts?.total || 0} 天）`)
+    const chain = batchPipeline.value.length > 1
+      ? `，含前置 ${batchPipeline.value.slice(0, -1).join(' → ')}`
+      : ''
+    ElMessage.success(`已创建回填批次 ${batch.batchId}（${batch.counts?.total || 0} 项${chain}）`)
     batchForm.value.from = ''
     batchForm.value.to = ''
     batchForm.value.batchKey = ''
@@ -452,12 +533,15 @@ function scheduleListReconnect(seq) {
 
 function onVisibility() {
   if (document.hidden) {
-    // 后台两条流都停掉，不白占连接
+    // 后台三条流都停掉，不白占连接
     stopListWatch()
+    stopBatchWatch()
+    batchWatching.value = false
     stopFollow()
     return
   }
   loadRuns().then(startListWatch)
+  loadBatches().then(startBatchWatch)
   if (!activeRun.value) return
   if (isActive.value) {
     follow(activeRun.value.id)
@@ -480,11 +564,13 @@ onMounted(async () => {
     else await showDetail(String(target))
   }
   startListWatch()
+  startBatchWatch()
   document.addEventListener('visibilitychange', onVisibility)
 })
 
 onUnmounted(() => {
   stopListWatch()
+  stopBatchWatch()
   stopFollow()
   document.removeEventListener('visibilitychange', onVisibility)
 })
@@ -575,7 +661,9 @@ onUnmounted(() => {
           <span class="card-title">回填批次</span>
           <el-tag size="small" effect="light" type="info">多日 BACKFILL 进度</el-tag>
         </div>
-        <el-button size="small" text :loading="batchesLoading" @click="loadBatches">刷新</el-button>
+        <span :class="batchWatching ? 'faint note' : 'warn-text note'">
+          {{ batchWatching ? '● 实时跟随' : '○ 重连中…' }}
+        </span>
       </div>
     </template>
 
@@ -620,6 +708,9 @@ onUnmounted(() => {
         创建回填批次
       </el-button>
     </div>
+    <div v-if="batchPipeline.length > 1" class="faint note batch-chain">
+      将按依赖顺序连带回填：{{ batchPipeline.join(' → ') }}
+    </div>
 
     <el-alert
       v-for="(warning, index) in batchWarnings"
@@ -638,6 +729,9 @@ onUnmounted(() => {
           <el-table :data="row.days || []" size="small">
             <el-table-column label="逻辑日" width="110">
               <template #default="{ row: day }"><span class="mono faint">{{ day.logicalDate }}</span></template>
+            </el-table-column>
+            <el-table-column label="作业" width="100">
+              <template #default="{ row: day }"><span class="mono">{{ day.job || '—' }}</span></template>
             </el-table-column>
             <el-table-column label="提交" width="90">
               <template #default="{ row: day }">
@@ -668,21 +762,28 @@ onUnmounted(() => {
           <div class="faint note">{{ row.batchId }} · {{ row.createdBy }}</div>
         </template>
       </el-table-column>
-      <el-table-column label="作业" width="90">
-        <template #default="{ row }"><span class="mono">{{ row.job }}</span></template>
+      <el-table-column label="作业链" min-width="150">
+        <template #default="{ row }">
+          <span class="mono">{{ (row.jobs || [row.job]).join(' → ') }}</span>
+        </template>
       </el-table-column>
       <el-table-column label="逻辑日区间" width="190">
         <template #default="{ row }"><span class="mono faint">{{ row.from }} → {{ row.to }}</span></template>
       </el-table-column>
-      <el-table-column label="进度" min-width="240">
+      <el-table-column label="进度" min-width="300">
         <template #default="{ row }">
-          <span class="ok-text">成功 {{ row.counts.succeeded }}</span>
-          <span class="err-text">失败 {{ row.counts.failed }}</span>
-          <span class="warn-text">运行中 {{ row.counts.running }}</span>
-          <span class="faint">排队 {{ row.counts.queued }}</span>
-          <span class="faint">待跑 {{ row.counts.pending }}</span>
-          <span class="faint">被拒 {{ row.counts.rejected }}</span>
-          <span class="faint">/ 共 {{ row.counts.total }} 天</span>
+          <div class="batch-progress">
+            <div>
+              <span class="ok-text">成功 {{ row.counts.succeeded }}</span><span class="faint">，</span>
+              <span class="err-text">失败 {{ row.counts.failed }}</span><span class="faint">，</span>
+              <span class="warn-text">运行中 {{ row.counts.running }}</span><span class="faint">；</span>
+            </div>
+            <div>
+              <span>排队 {{ row.counts.queued }}</span><span class="faint">，</span><span>待跑 {{ row.counts.pending }}</span><span class="faint">，</span>
+              <span>被拒 {{ row.counts.rejected }}</span><span class="faint">。共 </span>
+              <span class="mono">{{ row.counts.total }}</span><span class="faint"> 次</span>
+            </div>
+          </div>
         </template>
       </el-table-column>
     </el-table>
@@ -915,6 +1016,17 @@ onUnmounted(() => {
 
 .backfill-card {
   margin-bottom: 12px;
+}
+
+.batch-chain {
+  margin: -4px 0 10px;
+}
+
+.batch-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  line-height: 1.6;
 }
 
 .batches {

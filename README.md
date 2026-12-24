@@ -179,7 +179,11 @@ open http://localhost:8088/swagger-ui.html # 接口文档（OpenAPI 3 / Swagger 
 | `GET /api/tables` | 当前库的表清单 + 字段清单（读 Trino 的 `information_schema`，字段 `comment` 即 DDL 里的中文名） |
 | `GET /api/governance/assets` | 治理资产清单：`GovernanceCatalog` ∪ `information_schema` ∪ Iceberg 指标，含 owner / 域 / 分层 / 敏感级别 / 保留天数 / 新鲜度 SLA / 多久没更新 |
 | `GET /api/governance/dq?limit=50&offset=0&failedOnly=false` | 质量检查结果（`ops.dq_results`）历史明细分页，含 observed / threshold / 证据 / 所属 run_id；`failedOnly=true` 只返回失败行；`total` 是当前筛选下的历史行数；表不存在返回空页 |
-| `GET /api/governance/dq/latest` | 质量检查最新状态：每项检查取最新一次观测（DAY 项只认逻辑日非空、FULL_TABLE 项只认 `logical_date IS NULL`），行数 = 检查项数，失败在前；治理页徒标与「最新状态」表格都读它 |
+| `GET /api/governance/dq/latest` | 质量检查最新状态：每项检查取最新一次观测（DAY 项只认逻辑日非空、FULL_TABLE 项只认 `logical_date IS NULL`），行数 ≤ 检查项数（只含有观测记录的项），失败在前；治理页徽标与「最新状态」表格都读它 |
+| `GET /api/governance/dq/checks` | 已登记的质量检查项（`QualityChecks` 注册表 12 项）：name / label / severity / scope / source / table / threshold（默认阈值）/ owner（资产目录责任人）；治理页「检查项总数 / 未检查」的分母 |
+| `GET /api/governance/dq/thresholds` | 质量阈值配置：12 项检查的注册表默认阈值 + 状态库覆盖值（生效值 / 是否覆盖 / 理由 / 修改人 / 时间 / 责任人）；读接口需要 `QUERY` |
+| `PUT /api/governance/dq/thresholds/{check}` | 修改某检查项阈值（body `{threshold, reason}`，理由必填）：写覆盖表 + 高价值审计 `dq.threshold.update`；需要 `BATCH`；新阈值在下次提交 `quality`/`all` 时以 `--dq-thresholds` 下发 |
+| `DELETE /api/governance/dq/thresholds/{check}?reason=` | 删除覆盖、恢复注册表默认阈值，写 `dq.threshold.update`（reset=true）；需要 `BATCH` |
 | `GET /api/governance/lineage?table=gold_daily_revenue&limit=50&offset=0` | 表级/列级血缘（声明在转换 SQL 注释里）+ 该表最近写入的 run_id / snapshot_id（`ops.lineage_runs`，分页信封在 `runs`）；`limit` / `offset` 只作用于最近写入 |
 | `GET /api/governance/retention?limit=50&offset=0` | 保留作业执行前后的审计事件（`ops.retention_audit`）分页，含 dry_run / 命中分区与行数 |
 | `GET /api/tables/{t}/sample?limit=10` | 采样一张表 |
@@ -221,8 +225,12 @@ open http://localhost:8088/swagger-ui.html # 接口文档（OpenAPI 3 / Swagger 
   日常按 `--days` 窗口给每个有数据（`bronze ∪ silver` 按 `event_time` 取日期并集）的日子写一组检查（`logical_date=D`），无数据日跳过，
   `FULL_TABLE` 项的 `gold_row_count` 保持全表口径（`NULL`）；
   ERROR 项失败即作业 FAILED，WARN 只记录。`--inject-faults` 注入重复单与负金额（dt 与 event_time 都落在昨天），
-  `--inject-missing-rows <n>` 按 `event_time` 删掉 silver 昨天的 n 行验对账阻断；
-  治理页 `#/governance` 能看到失败证据并点 run_id 跳回作业日志，行上展开看近 30 天趋势（`/api/governance/dq/trend`）。
+  `--inject-missing-rows <n>` 按 `event_time` 删掉 silver 昨天最多 n 个订单号对应的行验对账阻断；
+  治理页 `#/governance` 能看到失败证据并点 run_id 跳回作业日志，行上展开看近 30 天趋势（`/api/governance/dq/trend`）；
+  **阈值配置化（P1）**：状态库表 `lake_batch.dq_thresholds` 存覆盖项，治理页「阈值设置」（仅 BATCH 角色可见）可修改/恢复默认，
+  修改必填理由并写审计 `dq.threshold.update`；服务提交 `quality` / `all` 时把覆盖值拼成 `--dq-thresholds name=value,...` 下发作业。
+  **质量失败通知与发布闸门（P1）**：`quality` 作业 FAILED 时按检查项责任人（`GovernanceCatalog` owner）经 webhook/日志逐项通知并写 `dq.failed.notified` 审计；
+  `lake.batch.quality-gate-jobs`（默认 `show`）在提交前检查同逻辑日 ERROR 级失败并 409 `BATCH_NOT_READY` 阻断。
 - **有版本级血缘与保留治理**。每个写数据的作业结束把 `run_id → table → snapshot_id` 写进 `ops.lineage_runs`（建表/维护不记），
   不改业务表结构；表级/列级血缘声明就写在 `sql/transform/*.sql` 头部的 `@lineage` 注释里，
   `LineageCatalogTest` 防止改了 SQL 忘改声明。`bin/dev-batch.sh --job retention` 默认 dry-run 列出待删分区，

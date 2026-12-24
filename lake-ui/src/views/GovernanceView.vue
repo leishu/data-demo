@@ -4,6 +4,7 @@ import { Loading } from '@element-plus/icons-vue'
 import { api } from '@/api'
 import { fmtDay, fmtMinute, fmtTime } from '@/utils'
 import ErrorNotice from '@/components/ErrorNotice.vue'
+import { auth } from '@/auth'
 
 const PAGE_SIZES = [10, 20, 50]
 
@@ -18,10 +19,33 @@ const showAll = ref(false)
 //   latest  = 每项检查最新一次观测（一行一项，行数上界=检查项数，不分页），页头徽标和表格都用它
 //   history = ops.dq_results 历史明细分页（一行=某次运行的一项检查，回填再乘逻辑日）
 const dqViewMode = ref('latest')
+const dqChecks = ref([])
 const dqLatestRows = ref([])
 const dqLatestFailedChecks = computed(() => dqLatestRows.value.filter((r) => !r.passed).length)
 const dqLatestErrorChecks = computed(
   () => dqLatestRows.value.filter((r) => !r.passed && r.severity === 'ERROR').length)
+// 看板分母用注册表（/dq/checks）：/dq/latest 只返回有观测记录的项，不能当总数
+const dqTotalChecks = computed(() => dqChecks.value.length)
+const dqPassedChecks = computed(() => dqLatestRows.value.filter((r) => r.passed).length)
+const dqUnobservedChecks = computed(
+  () => Math.max(0, dqTotalChecks.value - dqLatestRows.value.length))
+const dqLatestCheckedMs = computed(() => {
+  const times = dqLatestRows.value
+    .map((r) => r.checkedMs)
+    .filter((ms) => typeof ms === 'number' && ms > 0)
+  return times.length ? Math.max(...times) : null
+})
+const canBatch = computed(() => (auth.roles || []).includes('BATCH'))
+
+// 阈值配置（P1）：默认阈值 + 状态库覆盖值，修改必须带理由并写审计
+const thresholdVisible = ref(false)
+const thresholdRows = ref([])
+const thresholdLoading = ref(false)
+const thresholdError = ref(null)
+const thresholdSaving = ref(false)
+const thresholdMessage = ref('')
+const thresholdForm = ref({ check: '', label: '', threshold: '', reason: '' })
+
 const dqRows = ref([])
 const dqTotal = ref(0)
 const dqPageNumber = ref(1)
@@ -152,9 +176,86 @@ const dqSpans = computed(() => ({
 }))
 
 function dqSpanMethod({ rowIndex, column }) {
+  // 只有最新状态表格合并同一次运行的元信息列；历史明细一行一次检查，逐行展示不合并
+  if (dqViewMode.value !== 'latest') return { rowspan: 1, colspan: 1 }
   const spans = dqSpans.value[column.property]
   if (!spans) return { rowspan: 1, colspan: 1 }
   return { rowspan: spans[rowIndex] || 0, colspan: 1 }
+}
+
+async function loadThresholds() {
+  thresholdLoading.value = true
+  thresholdError.value = null
+  try {
+    thresholdRows.value = (await api.dqThresholds()) || []
+  } catch (e) {
+    thresholdRows.value = []
+    thresholdError.value = e
+  } finally {
+    thresholdLoading.value = false
+  }
+}
+
+function openThresholds() {
+  thresholdMessage.value = ''
+  thresholdForm.value = { check: '', label: '', threshold: '', reason: '' }
+  thresholdVisible.value = true
+  loadThresholds()
+}
+
+function editThreshold(row) {
+  thresholdMessage.value = ''
+  thresholdForm.value = {
+    check: row.check,
+    label: row.label,
+    threshold: String(row.effectiveThreshold),
+    reason: ''
+  }
+}
+
+async function saveThreshold() {
+  const form = thresholdForm.value
+  if (!form.check) return
+  const value = Number(form.threshold)
+  if (!form.threshold || Number.isNaN(value) || value < 0) {
+    thresholdMessage.value = '阈值必须是非负数字'
+    return
+  }
+  if (!form.reason.trim()) {
+    thresholdMessage.value = '请填写修改理由（用于审计留痕）'
+    return
+  }
+  thresholdSaving.value = true
+  thresholdError.value = null
+  thresholdMessage.value = ''
+  try {
+    await api.updateDqThreshold(form.check, { threshold: value, reason: form.reason.trim() })
+    thresholdMessage.value = `${form.label} 阈值已更新为 ${value}`
+    thresholdForm.value = { check: '', label: '', threshold: '', reason: '' }
+    await loadThresholds()
+  } catch (e) {
+    thresholdError.value = e
+  } finally {
+    thresholdSaving.value = false
+  }
+}
+
+async function resetThreshold(row) {
+  thresholdSaving.value = true
+  thresholdError.value = null
+  thresholdMessage.value = ''
+  try {
+    await api.resetDqThreshold(row.check)
+    thresholdMessage.value = `${row.label} 已恢复默认阈值 ${row.defaultThreshold}`
+    if (thresholdForm.value.check === row.check) {
+      thresholdForm.value = { check: '', label: '', threshold: '', reason: '' }
+    }
+    await loadThresholds()
+  } catch (e) {
+    thresholdError.value = e
+  } finally {
+    thresholdSaving.value = false
+  }
 }
 
 async function loadDq() {
@@ -260,13 +361,15 @@ async function load() {
   error.value = null
   try {
     // 目录/血缘/审计读不到不挡质量页：它们都是补充信息（各自内部兑底）
-    const [latestRows, assetRows] = await Promise.all([
+    const [latestRows, checkRows, assetRows] = await Promise.all([
       api.dqLatest(),
+      api.dqChecks(),
       api.governanceAssets().catch(() => []),
       loadRetention(),
       loadLineage()
     ])
     dqLatestRows.value = Array.isArray(latestRows) ? latestRows : []
+    dqChecks.value = Array.isArray(checkRows) ? checkRows : []
     assets.value = Array.isArray(assetRows) ? assetRows : []
     if (dqViewMode.value === 'history') {
       await loadDq()
@@ -319,7 +422,13 @@ onMounted(load)
               >
                 {{ dqLatestFailedChecks }} 项失败
               </el-tag>
-              <span class="faint note" title="只统计有观测记录的检查项">已观测 {{ dqLatestRows.length }} 项</span>
+              <span
+                class="faint note"
+                title="检查项总数为注册表项数；通过/失败为最新观测统计；未检查=注册表登记但还没有观测记录"
+              >
+                共 {{ dqTotalChecks }} 项 · 通过 {{ dqPassedChecks }} · 失败 {{ dqLatestFailedChecks }} ·
+                未检查 {{ dqUnobservedChecks }} · 最近检查 {{ dqLatestCheckedMs ? fmtMinute(dqLatestCheckedMs) : '—' }}
+              </span>
             </div>
             <div class="extra">
               <el-radio-group v-model="dqViewMode" size="small" @change="onDqModeChange">
@@ -334,6 +443,14 @@ onMounted(load)
               >
 显示全部
 </el-checkbox>
+              <el-button
+                v-if="canBatch"
+                size="small"
+                text
+                @click="openThresholds"
+              >
+                阈值设置
+              </el-button>
               <el-button size="small" text :loading="loading" @click="load">刷新</el-button>
             </div>
           </div>
@@ -461,6 +578,81 @@ v-for="p in trend.data.points" :key="p.logicalDate" class="trend-point mono"
               </a>
             </div>
           </template>
+        </div>
+      </el-dialog>
+
+      <el-dialog v-model="thresholdVisible" title="质量检查阈值设置" width="760px">
+        <div class="trend-head">
+          <span class="faint">
+            默认阈值来自 QualityChecks 注册表；修改写入覆盖表并记审计 dq.threshold.update（需 BATCH 角色）
+          </span>
+          <el-button size="small" text :loading="thresholdLoading" @click="loadThresholds">刷新</el-button>
+        </div>
+        <div v-if="thresholdError" class="trend-error">
+          <span class="faint">{{ thresholdError?.message || '读不到阈值配置' }}</span>
+          <el-button size="small" text @click="loadThresholds">重新加载阈值</el-button>
+        </div>
+        <div v-if="thresholdMessage" class="faint note" style="margin-bottom: 8px">
+          {{ thresholdMessage }}
+        </div>
+        <el-table v-loading="thresholdLoading" :data="thresholdRows" size="small" max-height="320">
+          <el-table-column prop="label" label="检查项" min-width="150">
+            <template #default="{ row }">
+              <div>{{ row.label }}</div>
+              <div class="faint mono" style="font-size: 11px">{{ row.check }}</div>
+            </template>
+          </el-table-column>
+          <el-table-column prop="severity" label="级别" width="80" />
+          <el-table-column prop="owner" label="责任人" width="110" />
+          <el-table-column label="默认" width="90">
+            <template #default="{ row }"><span class="mono">{{ num(row.defaultThreshold) }}</span></template>
+          </el-table-column>
+          <el-table-column label="生效" width="110">
+            <template #default="{ row }">
+              <span class="mono" :class="{ 'threshold-overridden': row.overridden }">
+                {{ num(row.effectiveThreshold) }}
+              </span>
+            </template>
+          </el-table-column>
+          <el-table-column label="覆盖信息" min-width="170">
+            <template #default="{ row }">
+              <span v-if="row.overridden" class="faint" style="font-size: 11.5px">
+                {{ row.updatedBy }} · {{ fmtMinute(row.updatedMs) }}<br />{{ row.reason || '—' }}
+              </span>
+              <span v-else class="faint">未覆盖</span>
+            </template>
+          </el-table-column>
+          <el-table-column label="操作" width="130">
+            <template #default="{ row }">
+              <el-button size="small" text @click="editThreshold(row)">修改</el-button>
+              <el-button
+                v-if="row.overridden"
+                size="small"
+                text
+                :disabled="thresholdSaving"
+                @click="resetThreshold(row)"
+              >
+                恢复默认
+              </el-button>
+            </template>
+          </el-table-column>
+        </el-table>
+        <div v-if="thresholdForm.check" class="threshold-form">
+          <span class="faint note">
+            修改 {{ thresholdForm.label }}（{{ thresholdForm.check }}）
+          </span>
+          <el-input v-model="thresholdForm.threshold" size="small" placeholder="新阈值" style="width: 120px" />
+          <el-input v-model="thresholdForm.reason" size="small" placeholder="修改理由（必填）" style="flex: 1" />
+          <el-button size="small" type="primary" :loading="thresholdSaving" @click="saveThreshold">
+            保存
+          </el-button>
+          <el-button
+            size="small"
+            text
+            @click="thresholdForm = { check: '', label: '', threshold: '', reason: '' }"
+          >
+            取消
+          </el-button>
         </div>
       </el-dialog>
 
@@ -603,6 +795,22 @@ v-for="p in trend.data.points" :key="p.logicalDate" class="trend-point mono"
     </template>
   </div>
 </template>
+
+<style scoped>
+.threshold-form {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border-soft, #1b2330);
+}
+.threshold-overridden {
+  color: #f0b74c;
+  font-weight: 600;
+}
+</style>
 
 <style scoped>
 .governance {

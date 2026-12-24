@@ -58,6 +58,7 @@ public final class StateDbDdl {
             "sql/state/56_pipeline_alerts_fingerprint_index.sql";
     private static final String PIPELINE_ALERTS_WINDOW_INDEX =
             "sql/state/57_pipeline_alerts_window_index.sql";
+    private static final String DQ_THRESHOLDS = "sql/state/61_dq_thresholds.sql";
     private static final String RESTORE_RESET = "sql/state/60_restore_reset.sql";
 
     private static final List<String> ALL = Collections.unmodifiableList(Arrays.asList(
@@ -71,7 +72,8 @@ public final class StateDbDdl {
             BATCH_RUNS_ADD_RUN_SEQ, BATCH_RUNS_DROP_LEGACY_LOGICAL_INDEX,
             PIPELINE_LOCKS, QUERY_FAVORITES, QUERY_TEXT, AUDIT_EVENTS, AUDIT_EVENTS_INDEXES,
             PIPELINE_ALERTS, BACKFILL_BATCHES, BACKFILL_BATCH_RUNS,
-            PIPELINE_ALERTS_FINGERPRINT_INDEX, PIPELINE_ALERTS_WINDOW_INDEX, RESTORE_RESET));
+            PIPELINE_ALERTS_FINGERPRINT_INDEX, PIPELINE_ALERTS_WINDOW_INDEX,
+            RESTORE_RESET, DQ_THRESHOLDS));
 
     private StateDbDdl() {
     }
@@ -91,6 +93,11 @@ public final class StateDbDdl {
 
     public static String serverLocks() {
         return one(SERVER_LOCKS);
+    }
+
+    /** 质量检查阈值覆盖表（P1）。 */
+    public static String dqThresholds() {
+        return one(DQ_THRESHOLDS);
     }
 
     public static String queryLeases() {

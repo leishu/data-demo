@@ -80,6 +80,18 @@ public class DqResultService {
               FROM %s
             ) WHERE rn = 1
             """;
+    /** 某逻辑日按检查项取最新一次观测（判断质量门用） */
+    private static final String LATEST_BY_LOGICAL_DATE = """
+            SELECT run_id, snapshot_id, "check", severity, observed, threshold, detail, checked_ms, logical_date
+            FROM (
+              SELECT run_id, snapshot_id, "check", severity, observed, threshold, detail, checked_ms, logical_date,
+                     row_number() OVER (PARTITION BY "check" ORDER BY checked_ms DESC, run_id DESC) AS rn
+              FROM %s
+              WHERE logical_date = DATE '%s'
+            ) WHERE rn = 1
+            """;
+    private static final String FAILED_BY_RUN = "SELECT " + COLUMNS + " FROM %s WHERE run_id = '%s' AND"
+            + FAILED_PREDICATE + " ORDER BY checked_ms DESC, \"check\" ASC";
     private static final Pattern IDENTIFIER = Pattern.compile("[A-Za-z_][A-Za-z0-9_]*");
     private static final int MAX_LIMIT = 100;
     private static final int MAX_TREND_DAYS = 90;
@@ -140,6 +152,36 @@ public class DqResultService {
      */
     public Mono<List<DqResultView>> latestPerCheck() {
         return Mono.fromCallable(this::loadLatestPerCheck).subscribeOn(blocking);
+    }
+
+    /** 某逻辑日最新观测里失败的项（发布质量门用；读失败要抛，由调用方决定是否阻断）。 */
+    public Mono<List<DqResultView>> failedByLogicalDate(LocalDate logicalDate) {
+        return Mono.fromCallable(() -> {
+            String sql = String.format(LATEST_BY_LOGICAL_DATE, table(), logicalDate);
+            QueryResult result = queryService.executeQuiet(sql, null);
+            List<DqResultView> failed = new ArrayList<>();
+            for (List<String> row : result.rows()) {
+                DqResultView view = toView(row);
+                if (!view.passed()) {
+                    failed.add(view);
+                }
+            }
+            return List.copyOf(failed);
+        }).subscribeOn(blocking);
+    }
+
+    /** 某次运行里失败的检查项（质量失败通知用）。 */
+    public Mono<List<DqResultView>> failedOfRun(String runId) {
+        return Mono.fromCallable(() -> {
+            if (runId == null || runId.isBlank()) {
+                return List.<DqResultView>of();
+            }
+            String safeRunId = runId.replace("'", "''");
+            String sql = String.format(FAILED_BY_RUN, table(), safeRunId);
+            return queryService.executeQuiet(sql, null).rows().stream()
+                    .map(DqResultService::toView)
+                    .toList();
+        }).subscribeOn(blocking);
     }
 
     /**

@@ -222,6 +222,27 @@ class DqResultServiceTest {
         assertEquals(ErrorCode.GOV_QUALITY_CHECK_UNKNOWN, fullTable.code());
     }
 
+    @Test
+    void 质量门查询取该逻辑日最新观测并只留失败项() {
+        FakeQueries fakeQueries = fake(false);
+        List<DqResultView> failed = service(fakeQueries)
+                .failedByLogicalDate(LocalDate.parse(DAY)).block();
+
+        assertEquals(1, failed.size(), "两条里只有 silver_unique 是失败行");
+        assertEquals("silver_unique", failed.getFirst().check());
+        String sql = fakeQueries.sqlContaining("logical_date = DATE '2026-12-01'");
+        assertTrue(sql.contains("row_number() OVER (PARTITION BY \"check\""), sql);
+    }
+
+    @Test
+    void 通知查询按run_id取失败行并转义单引号() {
+        FakeQueries fakeQueries = fake(false);
+        service(fakeQueries).failedOfRun("r'1").block();
+
+        String sql = fakeQueries.sqlContaining("run_id = 'r''1'");
+        assertTrue(sql.contains("observed IS NULL OR threshold IS NULL OR observed > threshold"), sql);
+    }
+
     /**
      * 不连 Trino：只替掉 executeQuiet，按 SQL 形状分发——分页读一次要打三条 SQL
      * （本页、count、最新观测汇总），固定返回同一个结果会把条数断言全带偏。

@@ -422,6 +422,8 @@ public class QueryController {
         batch.put("allowedJobs", properties.getBatch().getAllowedJobs());
         // 页面卡片：白名单 ∩ LakeJobs.METAS。标题/描述只在 common 维护一份，前端纯渲染
         batch.put("jobs", JobView.of(LakeJobs.visible(properties.getBatch().getAllowedJobs())));
+        // 回填批次展示 DAG 作业链用（选目标作业时前端可预先看到会连带哪些前置）
+        batch.put("dependencies", properties.getBatch().getDependencies());
         if (internal) {
             batch.put("commandTemplate", properties.getBatch().getCommandTemplate());
             batch.put("ingestSource", properties.getBatch().getIngestSource());

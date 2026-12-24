@@ -25,6 +25,8 @@ public final class StateDbTables {
     public static final String PIPELINE_LOCKS = "lake_batch.batch_pipeline_locks";
     /** 到达与处理监控告警事件（P1）：按 fingerprint 归并、条件消失后 RESOLVED */
     public static final String PIPELINE_ALERTS = "lake_batch.pipeline_alerts";
+    /** 质量检查阈值覆盖（P1）：只存改过的检查项，改阈值留审计 */
+    public static final String DQ_THRESHOLDS = "lake_batch.dq_thresholds";
     /** 回填批次与每日运行明细（P1） */
     public static final String BACKFILL_BATCHES = "lake_batch.backfill_batches";
     public static final String BACKFILL_BATCH_RUNS = "lake_batch.backfill_batch_runs";

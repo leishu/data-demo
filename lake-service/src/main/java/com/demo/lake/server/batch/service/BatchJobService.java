@@ -14,6 +14,10 @@ import com.demo.lake.server.batch.model.RunsView;
 import com.demo.lake.server.batch.store.LogStore;
 import com.demo.lake.server.batch.store.RunStateStore;
 import com.demo.lake.server.config.LakeProperties;
+import com.demo.lake.server.governance.model.DqResultView;
+import com.demo.lake.server.governance.service.DqResultService;
+import com.demo.lake.server.governance.service.DqThresholdService;
+import com.demo.lake.server.governance.service.QualityOwnerService;
 import com.demo.lake.server.observability.model.AuditContext;
 import com.demo.lake.server.observability.service.AuditService;
 import com.demo.lake.server.observability.store.AuditTextStore;
@@ -22,6 +26,7 @@ import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import reactor.core.Disposable;
 import reactor.core.Disposables;
@@ -46,6 +51,8 @@ import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.stream.Collectors;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.regex.Pattern;
@@ -84,6 +91,8 @@ public class BatchJobService {
     /** 第几次运行：由服务端在提交锁内分配，子进程只负责原样写进归档 */
     static final String ENV_RUN_SEQ = "BATCH_RUN_SEQ";
     private static final String INGEST_SOURCE_ARG = "--ingest-source";
+    /** 质量阈值覆盖下发参数：{@code --dq-thresholds check=value,...} */
+    static final String DQ_THRESHOLDS_ARG = "--dq-thresholds";
 
     private final LakeProperties properties;
     private final BatchHistoryService history;
@@ -97,6 +106,25 @@ public class BatchJobService {
     private final ReadinessService readinessService;
     private final Scheduler blocking;
     private final Disposable.Composite maintenance = Disposables.composite();
+    /** 阈值配置与质量门是可选协作组件：单测不注入时保持默认阈值 / 跳过质量门 */
+    private DqThresholdService dqThresholdService;
+    private DqResultService dqResultService;
+    private QualityOwnerService qualityOwnerService;
+
+    @Autowired(required = false)
+    void setDqThresholdService(DqThresholdService dqThresholdService) {
+        this.dqThresholdService = dqThresholdService;
+    }
+
+    @Autowired(required = false)
+    void setDqResultService(DqResultService dqResultService) {
+        this.dqResultService = dqResultService;
+    }
+
+    @Autowired(required = false)
+    void setQualityOwnerService(QualityOwnerService qualityOwnerService) {
+        this.qualityOwnerService = qualityOwnerService;
+    }
 
     /**
      * 列表 SSE 的共享源：每个服务实例只有一条轮询流，扇出给所有订阅者。
@@ -113,6 +141,14 @@ public class BatchJobService {
 
     /** 连续失联周期计数：runId -> 已连续多少轮没拿到湖表终态 */
     private final ConcurrentMap<String, Integer> lostCycles = new ConcurrentHashMap<>();
+
+    /** 生产装配 fail-fast：可选注入只为单测直接 new；Spring 容器里这三个协作者必须存在。 */
+    @PostConstruct
+    void verifyCollaborators() {
+        if (dqThresholdService == null || dqResultService == null || qualityOwnerService == null) {
+            throw new IllegalStateException("质量阈值/质量门协作者未注入（DqThresholdService / DqResultService / QualityOwnerService）");
+        }
+    }
 
     @PostConstruct
     void startMaintenance() {
@@ -293,6 +329,24 @@ public class BatchJobService {
             String runKindHeader,
             String actor,
             AuditContext auditContext) {
+        return submit(job, idempotencyKey, logicalDateRaw, runKindHeader, actor, auditContext, Set.of());
+    }
+
+    /**
+     * 回填批次内部使用：{@code satisfiedDependencies} 里的前置作业已由本批次按 DAG 拓扑序排入队列，
+     * 不用再要求它们此刻已经 SUCCEEDED（否则同一批次里 transform 刚入队就会被依赖门拒掉）。
+     *
+     * <p>这个参数不对外暴露：HTTP 入口恒传空集，无法借此绕过普通提交的依赖门。
+     * 执行顺序由 orders 管道租约 + 按入队时刻（started_ms）升序认领共同保证。</p>
+     */
+    public BatchRun submit(
+            String job,
+            String idempotencyKey,
+            LocalDate logicalDateRaw,
+            String runKindHeader,
+            String actor,
+            AuditContext auditContext,
+            Set<String> satisfiedDependencies) {
         String auditActor = actor == null || actor.isBlank() ? "batch-service" : actor;
         AuditContext context = auditContext == null ? AuditContext.system() : auditContext;
         LakeProperties.Batch conf = properties.getBatch();
@@ -356,12 +410,14 @@ public class BatchJobService {
         }
 
         // 前置校验（纵深防御）：运行依赖 + 就绪依赖
-        checkDependencies(job, logicalDate, runKind);
+        checkDependencies(job, logicalDate, runKind, satisfiedDependencies);
 
-        String command = withIngestSource(
-                conf.getCommandTemplate().replace("{job}", job),
-                job,
-                conf.getIngestSource());
+        String command = withDqThresholds(
+                withIngestSource(
+                        conf.getCommandTemplate().replace("{job}", job),
+                        job,
+                        conf.getIngestSource()),
+                job);
         String id = RunIds.generate();
         Path logFile = Paths.get(conf.getLogDir()).toAbsolutePath().resolve(id + ".log");
         try {
@@ -410,16 +466,18 @@ public class BatchJobService {
      * 前置校验（纵深防御）：DAG 依赖的事实源是调度器，这里只做提交时的兜底检查。
      *
      * <p>1. 运行依赖：同逻辑日前置 job 有 SUCCEEDED；
-     * 2. 就绪依赖：readiness-jobs 里的 job 要求同日期就绪信号 ready=true。</p>
+     * 2. 就绪依赖：readiness-jobs 里的 job 要求同日期就绪信号 ready=true；
+     * 3. 发布质量闸门：quality-gate-jobs 里的 job 要求同逻辑日没有 ERROR 级质量失败
+     * （读 {@code ops.dq_results}；查询失败降级放行并打 warning）。</p>
      *
-     * <p>质量门不单独查 {@code ops.dq_results}：quality 作业在 ERROR 项超标时以
-     * {@code BlockingJobException}（退出码 4）失败，运行依赖的 SUCCEEDED 检查已经阻断下游。
-     * 再查一遍质量表只会把同一事实源复制成两份。</p>
+     * <p>依赖门（1）看 quality 作业是否 SUCCEEDED；质量闸门（3）用于没有配 quality 依赖的
+     * 发布类作业（默认 show），避免为了卡发布而篡改整个依赖图。</p>
      */
     private void checkDependencies(
             String job,
             LocalDate logicalDate,
-            RunKind runKind) {
+            RunKind runKind,
+            Set<String> satisfiedDependencies) {
         LakeProperties.Batch conf = properties.getBatch();
         String dateStr = logicalDate.toString();
         // 1. 运行依赖
@@ -428,6 +486,10 @@ public class BatchJobService {
             for (String dep : upstream.split(",")) {
                 String depJob = dep.trim();
                 if (depJob.isEmpty()) {
+                    continue;
+                }
+                // 同批次里已按 DAG 序提交的前置，靠管道租约 + 入队顺序保证执行在其之前
+                if (satisfiedDependencies != null && satisfiedDependencies.contains(depJob)) {
                     continue;
                 }
                 boolean upstreamSucceeded;
@@ -468,6 +530,43 @@ public class BatchJobService {
                         Map.of("job", job, "date", dateStr, "reasons", view.reasons()));
             }
         }
+        // 3. 发布质量闸门：同逻辑日有 ERROR 级质量失败时阻断（读 ops.dq_results，读失败不阻断）
+        checkQualityGate(job, logicalDate, conf);
+    }
+
+    private void checkQualityGate(
+            String job,
+            LocalDate logicalDate,
+            LakeProperties.Batch conf) {
+        List<String> gateJobs = conf.getQualityGateJobs();
+        if (dqResultService == null || gateJobs == null || !gateJobs.contains(job)) {
+            return;
+        }
+        List<DqResultView> failed;
+        try {
+            failed = dqResultService.failedByLogicalDate(logicalDate).block(Duration.ofSeconds(5));
+        } catch (RuntimeException e) {
+            log.warn("质量门查询失败，放行 {}（date={}）: {}", job, logicalDate, e.getMessage());
+            return;
+        }
+        if (failed == null || failed.isEmpty()) {
+            return;
+        }
+        List<String> reasons = failed.stream()
+                .filter(row -> "ERROR".equals(row.severity()))
+                .map(row -> row.check() + " observed=" + row.observed() + " > threshold=" + row.threshold()
+                        + "（责任人 " + ownerOf(row.check()) + "，run_id " + row.runId() + "）")
+                .toList();
+        if (reasons.isEmpty()) {
+            return;
+        }
+        String message = "质量门未通过: " + String.join("; ", reasons);
+        throw new ApiException(ErrorCode.BATCH_NOT_READY, message,
+                Map.of("job", job, "date", logicalDate.toString(), "reasons", reasons));
+    }
+
+    private String ownerOf(String check) {
+        return qualityOwnerService == null ? "-" : qualityOwnerService.ownerOf(check);
     }
 
     /** 客户端显式传 key 时保持原有契约；没传 key 时按 job/date/kind 推导。 */
@@ -725,6 +824,31 @@ public class BatchJobService {
             log.warn("非法日志路径: {}", path);
             return null;
         }
+    }
+
+    /**
+     * 给 {@code quality} / {@code all} 作业追加生效阈值覆盖（{@code --dq-thresholds name=value,...}）。
+     * 阈值只存在状态库覆盖表里的项才拼进去；命令模板已带该参数时保持原样。
+     */
+    String withDqThresholds(
+            String command,
+            String job) {
+        if (dqThresholdService == null
+                || !(LakeJobs.QUALITY.equals(job) || LakeJobs.ALL.equals(job))) {
+            return command;
+        }
+        if (tokenize(command).contains(DQ_THRESHOLDS_ARG)) {
+            return command;
+        }
+        Map<String, Double> overrides = dqThresholdService.effectiveOverrides();
+        if (overrides.isEmpty()) {
+            return command;
+        }
+        String joined = overrides.entrySet().stream()
+                .sorted(Map.Entry.comparingByKey())
+                .map(entry -> entry.getKey() + "=" + entry.getValue())
+                .collect(Collectors.joining(","));
+        return command + " " + DQ_THRESHOLDS_ARG + " \"" + joined + "\"";
     }
 
     /**

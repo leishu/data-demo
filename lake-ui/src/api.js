@@ -231,6 +231,18 @@ export const api = {
     request(`/api/governance/dq?limit=${limit}&offset=${offset}&failedOnly=${failedOnly}`),
   // 每项检查的最新一次观测（一级一项，不分页），治理页「最新状态」表格与徒标用
   dqLatest: () => request('/api/governance/dq/latest'),
+  dqChecks: () => request('/api/governance/dq/checks'),
+  dqThresholds: () => request('/api/governance/dq/thresholds'),
+  updateDqThreshold: (check, payload) =>
+    request(`/api/governance/dq/thresholds/${encodeURIComponent(check)}`, {
+      method: 'PUT',
+      body: payload
+    }),
+  resetDqThreshold: (check, reason = '') =>
+    request(
+      `/api/governance/dq/thresholds/${encodeURIComponent(check)}${reason ? `?reason=${encodeURIComponent(reason)}` : ''}`,
+      { method: 'DELETE' }
+    ),
   dqTrend: (check, days = 30) =>
     request(`/api/governance/dq/trend?check=${encodeURIComponent(check)}&days=${days}`),
   lineage: (table, { limit = 50, offset = 0 } = {}) =>
@@ -503,6 +515,42 @@ export function watchRuns(limit = 20, { onList, onError } = {}) {
     onEvent({ event, data }) {
       if (closed) return
       if (event === 'runs') onList?.(data)
+    }
+  })
+    .catch((e) => {
+      if (closed) return
+      close()
+      onError?.(e)
+    })
+    .then(() => {
+      if (!closed) {
+        close()
+        onError?.()
+      }
+    })
+
+  return { close }
+}
+
+/**
+ * 回填批次列表流：event:batches 推完整 ListView，内容不变时服务端不推。
+ * 与 watchRuns 一样用 fetch 流携带 Authorization 头，断线由调用方退避重连。
+ */
+export function watchBackfillBatches(limit = 20, { onList, onError } = {}) {
+  const controller = new AbortController()
+  let closed = false
+  const close = () => {
+    if (!closed) {
+      closed = true
+      controller.abort()
+    }
+  }
+
+  openSse(`/api/batch/backfill-batches/events?limit=${limit}`, {
+    signal: controller.signal,
+    onEvent({ event, data }) {
+      if (closed) return
+      if (event === 'batches') onList?.(data)
     }
   })
     .catch((e) => {

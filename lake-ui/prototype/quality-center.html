@@ -1,0 +1,1056 @@
+<!doctype html>
+<!-- 原型说明：开发交接条目见 docs/数据质量中心开发交接说明.md（PRD §3.5 数据质量中心；数据为模拟） -->
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>原型 · 数据质量中心</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0a0d12;
+      --panel: #11161e;
+      --panel-2: #151c26;
+      --panel-3: #1a2230;
+      --border: #232c3a;
+      --border-soft: #1b2330;
+      --text: #e7ecf4;
+      --muted: #8b95a7;
+      --faint: #5a6474;
+      --accent: #5aa2f0;
+      --accent-weak: rgba(90, 162, 240, 0.13);
+      --ok: #3ddc97;
+      --ok-weak: rgba(61, 220, 151, 0.12);
+      --warn: #f0b74c;
+      --warn-weak: rgba(240, 183, 76, 0.12);
+      --err: #ff6f6f;
+      --err-weak: rgba(255, 111, 111, 0.12);
+      --violet: #b18cff;
+      --radius: 10px;
+      --font: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
+        "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+      --mono: ui-monospace, SFMono-Regular, "JetBrains Mono", Menlo, Consolas,
+        "Liberation Mono", monospace;
+    }
+    * { box-sizing: border-box; }
+    html, body { height: 100%; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      font: 14px/1.6 var(--font);
+      -webkit-font-smoothing: antialiased;
+    }
+    button, input, select, textarea { font: inherit; color: inherit; }
+    button { cursor: pointer; }
+    a { color: var(--accent); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    ::-webkit-scrollbar { width: 8px; height: 8px; }
+    ::-webkit-scrollbar-thumb { background: #2a3444; border-radius: 99px; }
+    ::-webkit-scrollbar-track { background: transparent; }
+
+    /* ---------- 控制台外壳 ---------- */
+    .rp-app {
+      display: grid;
+      grid-template-columns: 220px minmax(0, 1fr);
+      height: 100vh;
+      height: 100dvh;
+      overflow: hidden;
+    }
+    .rp-sidebar {
+      display: flex; flex-direction: column; gap: 16px;
+      padding: 18px 12px;
+      border-right: 1px solid var(--border);
+      background: linear-gradient(180deg, #0e131b 0%, #0a0d12 100%);
+      min-height: 0; overflow: auto;
+    }
+    .rp-brand { display: flex; align-items: center; gap: 10px; padding: 4px 8px; }
+    .rp-brand-mark {
+      width: 30px; height: 30px; flex: none; border-radius: 8px;
+      background: var(--accent-weak); color: var(--accent);
+      display: grid; place-items: center;
+    }
+    .rp-brand-text { display: flex; flex-direction: column; line-height: 1.15; }
+    .rp-brand-text strong { font-size: 14px; }
+    .rp-brand-text span { font-size: 11px; color: var(--faint); letter-spacing: .14em; text-transform: uppercase; }
+    .rp-nav { display: flex; flex-direction: column; gap: 2px; }
+    .rp-nav-item {
+      display: flex; align-items: center; gap: 8px;
+      padding: 9px 10px; border-radius: 8px;
+      color: #a4aebd; font-size: 13px; text-decoration: none;
+      border: 1px solid transparent; background: none; text-align: left; width: 100%;
+    }
+    .rp-nav-item .idx { width: 14px; text-align: center; font-family: var(--mono); font-size: 11px; color: var(--faint); }
+    .rp-nav-item.active {
+      color: var(--accent); background: var(--accent-weak);
+      border-color: rgba(90, 162, 240, .25);
+    }
+    .rp-nav-item.active .idx { color: var(--accent); }
+    .rp-sidebar-foot {
+      margin-top: auto; padding: 10px; border-top: 1px solid var(--border-soft);
+      color: var(--faint); font-size: 11.5px; line-height: 1.8;
+    }
+    .rp-sidebar-foot code { color: var(--muted); font-family: var(--mono); font-size: 11px; }
+
+    .rp-main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+    .rp-topbar {
+      min-height: 66px; flex: none; display: flex; align-items: center;
+      justify-content: space-between; gap: 16px; padding: 10px 22px;
+      border-bottom: 1px solid var(--border);
+      background: rgba(10, 13, 18, .86);
+    }
+    .rp-topbar h1 { margin: 0; font-size: 15px; font-weight: 600; }
+    .rp-topbar p { margin: 2px 0 0; font-size: 11.5px; color: var(--muted); }
+    .rp-topbar-right { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .rp-chip {
+      display: inline-flex; align-items: center; gap: 5px;
+      padding: 3px 8px; border-radius: 99px; font-size: 11.5px;
+      border: 1px solid var(--border); color: var(--muted); background: var(--panel);
+    }
+    .rp-chip.primary { color: var(--accent); border-color: rgba(90, 162, 240, .35); background: var(--accent-weak); }
+    .rp-chip.ok { color: var(--ok); border-color: rgba(61, 220, 151, .3); }
+    .rp-chip.warn { color: var(--warn); border-color: rgba(240, 183, 76, .3); }
+    .rp-chip.err { color: var(--err); border-color: rgba(255, 111, 111, .3); }
+    .rp-chip .dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+    .rp-proto-flag {
+      font-family: var(--mono); font-size: 10.5px; letter-spacing: .04em;
+      padding: 3px 8px; border-radius: 6px;
+      background: #2a2112; color: var(--warn); border: 1px solid #4a3a1a;
+    }
+
+    /* 演示控制条 */
+    .demo-bar {
+      flex: none; display: flex; align-items: center; gap: 16px; flex-wrap: wrap;
+      padding: 9px 22px; border-bottom: 1px solid var(--border-soft);
+      background: var(--panel); font-size: 11.5px;
+    }
+    .demo-group { display: inline-flex; align-items: center; gap: 6px; }
+    .demo-group > span { color: var(--faint); margin-right: 2px; }
+    .demo-btn {
+      padding: 3px 9px; border-radius: 6px; font-size: 11.5px;
+      border: 1px solid var(--border); background: var(--panel-2); color: var(--muted);
+    }
+    .demo-btn.on { color: var(--accent); border-color: rgba(90, 162, 240, .4); background: var(--accent-weak); }
+    .demo-btn.err.on { color: var(--err); border-color: rgba(255, 111, 111, .4); background: var(--err-weak); }
+    .demo-note { color: var(--faint); margin-left: auto; }
+
+    .rp-view { flex: 1; min-height: 0; overflow: auto; padding: 16px 22px 132px; }
+    .stack { display: flex; flex-direction: column; gap: 14px; }
+
+    /* ---------- 通用卡片 ---------- */
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      overflow: hidden;
+    }
+    .card-head {
+      display: flex; align-items: center; justify-content: space-between;
+      gap: 12px; flex-wrap: wrap;
+      padding: 12px 16px; border-bottom: 1px solid var(--border-soft);
+    }
+    .head-left { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; min-width: 0; }
+    .card-title { font-size: 13.5px; font-weight: 600; }
+    .faint { color: var(--faint); }
+    .muted { color: var(--muted); }
+    .mono { font-family: var(--mono); }
+    .note { font-size: 11.5px; }
+    .extra { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .card-body { padding: 14px 16px; }
+
+    .tag {
+      display: inline-flex; align-items: center; gap: 4px;
+      padding: 2px 7px; border-radius: 5px; font-size: 11.5px;
+      border: 1px solid transparent; line-height: 1.5;
+    }
+    .tag.ok { color: var(--ok); background: var(--ok-weak); border-color: rgba(61, 220, 151, .25); }
+    .tag.err { color: var(--err); background: var(--err-weak); border-color: rgba(255, 111, 111, .25); }
+    .tag.warn { color: var(--warn); background: var(--warn-weak); border-color: rgba(240, 183, 76, .25); }
+    .tag.dim { color: var(--muted); background: var(--panel-3); border-color: var(--border); }
+
+    .btn {
+      padding: 4px 10px; border-radius: 7px; font-size: 12px;
+      border: 1px solid var(--border); background: var(--panel-2); color: var(--muted);
+    }
+    .btn:hover { color: var(--text); border-color: #33415a; }
+    .btn.on { color: var(--accent); border-color: rgba(90, 162, 240, .4); background: var(--accent-weak); }
+    .btn.text { border-color: transparent; background: none; color: var(--accent); padding: 2px 4px; }
+    .seg { display: inline-flex; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+    .seg button { border: 0; border-radius: 0; background: var(--panel-2); padding: 4px 10px; font-size: 12px; color: var(--muted); }
+    .seg button.on { background: var(--accent-weak); color: var(--accent); }
+    .checkline { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--muted); }
+
+    /* ---------- 看板汇总 ---------- */
+    .kpi-row {
+      display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px;
+      padding: 12px 16px; border-bottom: 1px solid var(--border-soft);
+    }
+    .kpi {
+      padding: 10px 12px; border-radius: 8px; background: var(--panel-2);
+      border: 1px solid var(--border-soft); min-width: 0;
+    }
+    .kpi .k-label { font-size: 11.5px; color: var(--faint); display: flex; align-items: center; gap: 5px; }
+    .kpi .k-value { font-size: 20px; font-weight: 600; line-height: 1.25; margin-top: 3px; }
+    .kpi .k-sub { font-size: 11px; color: var(--faint); margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .kpi.ok .k-value { color: var(--ok); }
+    .kpi.err .k-value { color: var(--err); }
+    .kpi.warn .k-value { color: var(--warn); }
+    .kpi.dim .k-value { color: var(--muted); }
+
+    /* ---------- 表格 ---------- */
+    .table-wrap { overflow-x: auto; }
+    table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+    thead th {
+      text-align: left; font-weight: 500; color: var(--faint); font-size: 11.5px;
+      padding: 9px 10px; border-bottom: 1px solid var(--border);
+      background: #0e141c; white-space: nowrap;
+    }
+    tbody td {
+      padding: 9px 10px; border-bottom: 1px solid var(--border-soft);
+      vertical-align: top;
+    }
+    tbody tr:last-child td { border-bottom: 0; }
+    tbody tr:hover td { background: rgba(90, 162, 240, .04); }
+    tbody tr.failed td { background: rgba(255, 111, 111, .035); }
+    .ev {
+      display: block; max-width: 260px; overflow: hidden; text-overflow: ellipsis;
+      white-space: nowrap; color: var(--muted); font-family: var(--mono); font-size: 11.5px;
+    }
+    .run-link { font-family: var(--mono); font-size: 11.5px; color: var(--accent); }
+    .num-bad { color: var(--err); font-weight: 600; }
+    .num-ok { color: var(--muted); }
+    .pager {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      padding: 10px 16px; border-top: 1px solid var(--border-soft); font-size: 11.5px;
+    }
+    .pager .pages { display: inline-flex; gap: 4px; }
+    .pager .pages button { min-width: 26px; height: 26px; border-radius: 6px; border: 1px solid var(--border); background: var(--panel-2); color: var(--muted); font-size: 11.5px; }
+    .pager .pages button.on { color: var(--accent); border-color: rgba(90, 162, 240, .4); background: var(--accent-weak); }
+
+    /* ---------- 趋势 ---------- */
+    .trend-panel { padding: 14px 16px; border-bottom: 1px solid var(--border-soft); background: #0d1219; }
+    .trend-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-bottom: 8px; font-size: 11.5px; }
+    .spark-box { position: relative; }
+    svg.spark { width: 100%; max-width: 760px; height: 120px; display: block; }
+    .spark-line { fill: none; stroke: var(--accent); stroke-width: 1.6; }
+    .spark-threshold { stroke: var(--warn); stroke-width: 1; stroke-dasharray: 4 4; }
+    .spark-dot { fill: var(--ok); stroke: var(--bg); stroke-width: 1.5; cursor: pointer; }
+    .spark-dot.bad { fill: var(--err); }
+    .spark-dot.sel { stroke: var(--accent); stroke-width: 2; }
+    .trend-points { display: flex; flex-wrap: wrap; gap: 6px 12px; margin-top: 8px; font-size: 11px; }
+    .trend-points a { color: var(--muted); font-family: var(--mono); }
+    .trend-points a.bad { color: var(--err); }
+    .trend-points a.sel { color: var(--accent); text-decoration: underline; }
+
+    /* ---------- 状态与提示 ---------- */
+    .state-box {
+      display: flex; flex-direction: column; align-items: center; justify-content: center;
+      gap: 8px; padding: 42px 16px; color: var(--faint); text-align: center; font-size: 12.5px;
+    }
+    .state-box .big { font-size: 24px; color: var(--muted); }
+    .notice {
+      display: flex; align-items: flex-start; gap: 10px;
+      margin: 12px 16px; padding: 10px 12px; border-radius: 8px;
+      border: 1px solid rgba(255, 111, 111, .3); background: var(--err-weak);
+      color: #ffd7d7; font-size: 12px;
+    }
+    .notice.warn { border-color: rgba(240, 183, 76, .3); background: var(--warn-weak); color: #ffe8bd; }
+    .notice .title { font-weight: 600; color: var(--text); }
+    .notice code { font-family: var(--mono); font-size: 11px; color: var(--muted); }
+
+    /* ---------- 下方治理区块（装饰，对照真实页） ---------- */
+    .mini-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+    .mini {
+      padding: 12px; border-radius: 8px; background: var(--panel-2); border: 1px solid var(--border-soft);
+      font-size: 12px;
+    }
+    .mini h4 { margin: 0 0 6px; font-size: 12.5px; font-weight: 600; }
+    .mini .kv { display: flex; justify-content: space-between; gap: 8px; color: var(--muted); padding: 2px 0; }
+    .mini .kv span:last-child { color: var(--text); font-family: var(--mono); font-size: 11.5px; }
+
+    /* ---------- 403 ---------- */
+    .forbidden { padding: 60px 20px; text-align: center; }
+    .forbidden .code { font-family: var(--mono); font-size: 42px; color: var(--err); }
+    .forbidden h2 { margin: 8px 0 6px; font-size: 16px; }
+    .forbidden p { margin: 0; color: var(--muted); font-size: 12.5px; }
+
+    /* 底部原型切换条 */
+    .proto-bar {
+      position: fixed; left: 50%; transform: translateX(-50%); bottom: 14px;
+      display: flex; align-items: center; gap: 10px; padding: 7px 12px;
+      border-radius: 99px; border: 1px solid var(--border);
+      background: rgba(13, 18, 26, .92); backdrop-filter: blur(8px);
+      font-size: 11.5px; color: var(--muted); z-index: 20;
+    }
+    .proto-bar a { color: var(--muted); }
+    .proto-bar a.on { color: var(--accent); }
+
+    @media (max-width: 1080px) {
+      .rp-app { grid-template-columns: 1fr; }
+      .rp-sidebar { display: none; }
+      .kpi-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .mini-grid { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+<div class="rp-app">
+  <aside class="rp-sidebar">
+    <div class="rp-brand">
+      <div class="rp-brand-mark" aria-hidden="true">
+        <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
+          <path d="M8 1.5 14 5v6l-6 3.5L2 11V5l6-3.5Z" stroke="currentColor" stroke-width="1.3"/>
+          <path d="M2 5l6 3.5L14 5M8 8.5V14.5" stroke="currentColor" stroke-width="1.3"/>
+        </svg>
+      </div>
+      <div class="rp-brand-text"><strong>湖仓控制台</strong><span>Lakehouse</span></div>
+    </div>
+    <nav class="rp-nav">
+      <a class="rp-nav-item" href="#"><span class="idx">1</span><span>查询台</span></a>
+      <a class="rp-nav-item" href="#"><span class="idx">2</span><span>表浏览</span></a>
+      <a class="rp-nav-item" href="#"><span class="idx">3</span><span>经营报表</span></a>
+      <a class="rp-nav-item" href="#"><span class="idx">4</span><span>指标</span></a>
+      <a class="rp-nav-item" href="#"><span class="idx">5</span><span>批作业</span></a>
+      <a class="rp-nav-item" href="#"><span class="idx">6</span><span>到达与处理</span></a>
+      <a class="rp-nav-item" href="#"><span class="idx">7</span><span>审计</span></a>
+      <a class="rp-nav-item active" href="#" aria-current="page"><span class="idx">8</span><span>治理</span></a>
+      <a class="rp-nav-item" href="#"><span class="idx">9</span><span>配置</span></a>
+    </nav>
+    <div class="rp-sidebar-foot">
+      原型 · 模拟数据<br />
+      交接说明见 <code>docs/数据质量中心开发交接说明.md</code>
+    </div>
+  </aside>
+
+  <div class="rp-main">
+    <header class="rp-topbar">
+      <div>
+        <h1>数据治理</h1>
+        <p>质量看板（最新状态 / 历史明细 / 趋势）与资产档案；只读，需要 QUERY 角色</p>
+      </div>
+      <div class="rp-topbar-right">
+        <span class="rp-chip primary"><span class="dot"></span>治理 · #/governance</span>
+        <span class="rp-chip" id="roleChip">viewer · QUERY</span>
+        <span class="rp-proto-flag">PROTOTYPE</span>
+      </div>
+    </header>
+
+    <div class="demo-bar">
+      <div class="demo-group">
+        <span>视图</span>
+        <button class="demo-btn on" data-view="latest">最新状态</button>
+        <button class="demo-btn" data-view="history">历史明细</button>
+        <button class="demo-btn" data-view="trend">趋势</button>
+        <button class="demo-btn" data-view="threshold">阈值设置</button>
+        <button class="demo-btn" data-view="empty">空表</button>
+        <button class="demo-btn" data-view="degraded">降级</button>
+      </div>
+      <div class="demo-group">
+        <span>角色</span>
+        <button class="demo-btn on" data-role="viewer">viewer</button>
+        <button class="demo-btn" data-role="operator">operator</button>
+        <button class="demo-btn err" data-role="auditor">auditor</button>
+      </div>
+      <span class="demo-note">右侧汇总与表格对应 <code>GET /api/governance/dq/checks · /dq/latest · /dq · /dq/trend</code></span>
+    </div>
+
+    <main class="rp-view" id="viewRoot"></main>
+  </div>
+</div>
+
+<div class="proto-bar">
+  <span>原型对照</span>
+  <a href="pipeline-monitor.html">运维监控</a>
+  <a href="self-service-query.html">自助查询</a>
+  <a href="report-dashboard.html">经营报表</a>
+  <a class="on" href="quality-center.html">数据质量中心</a>
+</div>
+
+<script>
+  const params = new URLSearchParams(location.search);
+  const state = {
+    view: params.get('view') || 'latest',
+    role: params.get('role') || 'viewer',
+    trendCheck: 'silver_unique',
+    trendSelectedDate: null,
+    page: 1,
+    showAll: false
+  };
+
+  const CHECKS = [
+    { name: 'silver_unique', label: '订单号唯一性', severity: 'ERROR', scope: 'DAY', table: 'silver_orders', threshold: 0.0, owner: '数据平台组' },
+    { name: 'silver_not_null', label: '关键字段非空', severity: 'ERROR', scope: 'DAY', table: 'silver_orders', threshold: 0.0, owner: '数据平台组' },
+    { name: 'silver_amount_range', label: '订单金额范围', severity: 'ERROR', scope: 'DAY', table: 'silver_orders', threshold: 0.0, owner: '数据平台组' },
+    { name: 'silver_bronze_reconcile', label: 'bronze↔silver 行数对账', severity: 'ERROR', scope: 'DAY', table: 'silver_orders', threshold: 1.2, owner: '数据平台组' },
+    { name: 'silver_gold_reconcile', label: 'silver↔gold 金额对账', severity: 'ERROR', scope: 'DAY', table: 'gold_daily_revenue', threshold: 0.001, owner: '经营分析组' },
+    { name: 'silver_status_domain', label: '订单状态值域', severity: 'ERROR', scope: 'DAY', table: 'silver_orders', threshold: 0.0, owner: '数据平台组' },
+    { name: 'bronze_duplicate_rate', label: 'bronze 重复率', severity: 'WARN', scope: 'DAY', table: 'bronze_orders', threshold: 0.2, owner: '数据平台组' },
+    { name: 'gold_refund_rate', label: '退款率 0~1', severity: 'ERROR', scope: 'DAY', table: 'gold_daily_revenue', threshold: 1.0, owner: '经营分析组' },
+    { name: 'gold_net_revenue', label: '净收入一致性', severity: 'ERROR', scope: 'DAY', table: 'gold_daily_revenue', threshold: 0.01, owner: '经营分析组' },
+    { name: 'silver_lookup_domain', label: '品类/币种值域', severity: 'WARN', scope: 'DAY', table: 'silver_orders', threshold: 0.0, owner: '数据平台组' },
+    { name: 'gold_share_anomaly', label: '单商户占比突变', severity: 'WARN', scope: 'DAY', table: 'gold_daily_revenue', threshold: 3.0, owner: '经营分析组' },
+    { name: 'gold_row_count', label: '行数波动(相邻天)', severity: 'WARN', scope: 'FULL_TABLE', table: 'gold_daily_revenue', threshold: 2.0, owner: '经营分析组' }
+  ];
+
+  // /dq/latest 模拟：9 项有观测、3 项未检查；失败项按 ERROR 优先排前
+  const LATEST = [
+    {
+      check: 'silver_unique', severity: 'ERROR', observed: 6.0, threshold: 0.0,
+      detail: '重复订单号：DQ-DUP×3, DQ-DUP-2×2, DQ-DUP-3', logicalDate: '2026-12-23',
+      snapshotId: '8934211', runId: 'r-7f3a91c2', checkedMs: 1766462700000, passed: false
+    },
+    {
+      check: 'silver_gold_reconcile', severity: 'ERROR', observed: 0.0124, threshold: 0.001,
+      detail: "差额 1284.50 元（范围 '2026-12-23'）", logicalDate: '2026-12-23',
+      snapshotId: '8934211', runId: 'r-7f3a91c2', checkedMs: 1766462700000, passed: false
+    },
+    {
+      check: 'gold_share_anomaly', severity: 'WARN', observed: 3.6, threshold: 3.0,
+      detail: "商户 M023 占比 0.41，前日 0.11（'2026-12-22~2026-12-23'）", logicalDate: '2026-12-23',
+      snapshotId: '8934200', runId: 'r-7f3a91c2', checkedMs: 1766462700000, passed: false
+    },
+    {
+      check: 'silver_not_null', severity: 'ERROR', observed: 0.0, threshold: 0.0,
+      detail: '范围 2026-12-23', logicalDate: '2026-12-23',
+      snapshotId: '8934211', runId: 'r-7f3a91c2', checkedMs: 1766462700000, passed: true
+    },
+    {
+      check: 'silver_amount_range', severity: 'ERROR', observed: 0.0, threshold: 0.0,
+      detail: '范围 2026-12-23', logicalDate: '2026-12-23',
+      snapshotId: '8934211', runId: 'r-7f3a91c2', checkedMs: 1766462700000, passed: true
+    },
+    {
+      check: 'silver_bronze_reconcile', severity: 'ERROR', observed: 1.05, threshold: 1.2,
+      detail: 'bronze 去重 4185，silver 4394（范围 2026-12-23）', logicalDate: '2026-12-23',
+      snapshotId: '8934211', runId: 'r-7f3a91c2', checkedMs: 1766462700000, passed: true
+    },
+    {
+      check: 'silver_status_domain', severity: 'ERROR', observed: 0.0, threshold: 0.0,
+      detail: '范围 2026-12-23', logicalDate: '2026-12-23',
+      snapshotId: '8934211', runId: 'r-7f3a91c2', checkedMs: 1766462700000, passed: true
+    },
+    {
+      check: 'gold_refund_rate', severity: 'ERROR', observed: 0.318, threshold: 1.0,
+      detail: '范围 2026-12-23', logicalDate: '2026-12-23',
+      snapshotId: '8934200', runId: 'r-7f3a91c2', checkedMs: 1766462700000, passed: true
+    },
+    {
+      check: 'gold_net_revenue', severity: 'ERROR', observed: 0.0, threshold: 0.01,
+      detail: '范围 2026-12-23', logicalDate: '2026-12-23',
+      snapshotId: '8934200', runId: 'r-7f3a91c2', checkedMs: 1766462700000, passed: true
+    }
+  ];
+
+  // 历史明细模拟：只看失败时 3 行，显示全部再补 6 行
+  const HISTORY_FAILED = LATEST.filter((r) => !r.passed).map((r) => ({ ...r, logicalDate: '2026-12-23' }));
+  const HISTORY_ALL = LATEST.map((r) => ({ ...r, logicalDate: '2026-12-23' }));
+
+  const TREND = {
+    check: 'silver_unique',
+    threshold: 0.0,
+    points: [
+      { logicalDate: '2026-11-24', observed: 0.0, passed: true, runId: 'r-3a1c0b11' },
+      { logicalDate: '2026-11-25', observed: 0.0, passed: true, runId: 'r-3a1c0b12' },
+      { logicalDate: '2026-11-26', observed: 0.0, passed: true, runId: 'r-3a1c0b13' },
+      { logicalDate: '2026-11-27', observed: 1.0, passed: false, runId: 'r-3a1c0b14' },
+      { logicalDate: '2026-11-28', observed: 0.0, passed: true, runId: 'r-3a1c0b15' },
+      { logicalDate: '2026-11-29', observed: 0.0, passed: true, runId: 'r-3a1c0b16' },
+      { logicalDate: '2026-11-30', observed: 0.0, passed: true, runId: 'r-3a1c0b17' },
+      { logicalDate: '2026-12-01', observed: 0.0, passed: true, runId: 'r-3a1c0b18' },
+      { logicalDate: '2026-12-02', observed: 2.0, passed: false, runId: 'r-3a1c0b19' },
+      { logicalDate: '2026-12-03', observed: 0.0, passed: true, runId: 'r-3a1c0b20' },
+      { logicalDate: '2026-12-04', observed: 0.0, passed: true, runId: 'r-3a1c0b21' },
+      { logicalDate: '2026-12-05', observed: 0.0, passed: true, runId: 'r-3a1c0b22' },
+      { logicalDate: '2026-12-06', observed: 0.0, passed: true, runId: 'r-3a1c0b23' },
+      { logicalDate: '2026-12-07', observed: 0.0, passed: true, runId: 'r-3a1c0b24' },
+      { logicalDate: '2026-12-08', observed: 0.0, passed: true, runId: 'r-3a1c0b25' },
+      { logicalDate: '2026-12-09', observed: 1.0, passed: false, runId: 'r-3a1c0b26' },
+      { logicalDate: '2026-12-10', observed: 0.0, passed: true, runId: 'r-3a1c0b27' },
+      { logicalDate: '2026-12-11', observed: 0.0, passed: true, runId: 'r-3a1c0b28' },
+      { logicalDate: '2026-12-12', observed: 0.0, passed: true, runId: 'r-3a1c0b29' },
+      { logicalDate: '2026-12-13', observed: 0.0, passed: true, runId: 'r-3a1c0b30' },
+      { logicalDate: '2026-12-14', observed: 0.0, passed: true, runId: 'r-3a1c0b31' },
+      { logicalDate: '2026-12-15', observed: 0.0, passed: true, runId: 'r-3a1c0b32' },
+      { logicalDate: '2026-12-16', observed: 0.0, passed: true, runId: 'r-3a1c0b33' },
+      { logicalDate: '2026-12-17', observed: 1.0, passed: false, runId: 'r-3a1c0b34' },
+      { logicalDate: '2026-12-18', observed: 0.0, passed: true, runId: 'r-3a1c0b35' },
+      { logicalDate: '2026-12-19', observed: 0.0, passed: true, runId: 'r-3a1c0b36' },
+      { logicalDate: '2026-12-20', observed: 0.0, passed: true, runId: 'r-3a1c0b37' },
+      { logicalDate: '2026-12-21', observed: 0.0, passed: true, runId: 'r-3a1c0b38' },
+      { logicalDate: '2026-12-22', observed: 2.0, passed: false, runId: 'r-3a1c0b39' },
+      { logicalDate: '2026-12-23', observed: 6.0, passed: false, runId: 'r-7f3a91c2' }
+    ]
+  };
+
+  const fmtNum = (v) => (v === null || v === undefined ? '—' : Number(v).toFixed(4));
+  const shortTime = (ms) => {
+    const d = new Date(ms);
+    return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  };
+  const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => (
+    { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]
+  ));
+
+  function summary(rows) {
+    const failed = rows.filter((r) => !r.passed).length;
+    const errorFailed = rows.filter((r) => !r.passed && r.severity === 'ERROR').length;
+    const passed = rows.filter((r) => r.passed).length;
+    const total = CHECKS.length;
+    const unobserved = Math.max(0, total - rows.length);
+    const lastMs = rows.length ? Math.max(...rows.map((r) => r.checkedMs)) : null;
+    return { total, passed, failed, errorFailed, unobserved, lastMs };
+  }
+
+  function renderKpis(rows) {
+    const s = summary(rows);
+    return `
+      <div class="kpi-row">
+        <div class="kpi">
+          <div class="k-label">检查项总数</div>
+          <div class="k-value">${s.total}</div>
+          <div class="k-sub">QualityChecks 注册表（/dq/checks）</div>
+        </div>
+        <div class="kpi ok">
+          <div class="k-label">通过</div>
+          <div class="k-value">${s.passed}</div>
+          <div class="k-sub">最新观测 observed ≤ threshold</div>
+        </div>
+        <div class="kpi err">
+          <div class="k-label">失败</div>
+          <div class="k-value">${s.failed}</div>
+          <div class="k-sub">其中 ERROR ${s.errorFailed} 项</div>
+        </div>
+        <div class="kpi dim">
+          <div class="k-label">未检查</div>
+          <div class="k-value">${s.unobserved}</div>
+          <div class="k-sub">已登记但无观测记录</div>
+        </div>
+        <div class="kpi warn">
+          <div class="k-label">最近检查时间</div>
+          <div class="k-value" style="font-size:17px">${s.lastMs ? shortTime(s.lastMs) : '—'}</div>
+          <div class="k-sub">latest.checkedMs 最大值</div>
+        </div>
+      </div>
+    `;
+  }
+
+  function renderRow(r, { showTrend = true } = {}) {
+    const passed = r.passed;
+    return `
+      <tr class="${passed ? '' : 'failed'}">
+        <td><span class="tag ${passed ? 'ok' : 'err'}">${passed ? '通过' : '失败'}</span></td>
+        <td>
+          <div class="mono" style="font-size:12px">${esc(r.check)}</div>
+          <div class="faint" style="font-size:11px">${esc((CHECKS.find((c) => c.name === r.check) || {}).label || '')}</div>
+        </td>
+        <td><span class="tag ${r.severity === 'ERROR' ? 'err' : 'warn'}">${esc(r.severity)}</span></td>
+        <td><span class="mono ${passed ? 'num-ok' : 'num-bad'}">${fmtNum(r.observed)}</span></td>
+        <td><span class="mono num-ok">${fmtNum(r.threshold)}</span></td>
+        <td><span class="ev" title="${esc(r.detail)}">${esc(r.detail || '—')}</span></td>
+        <td>
+          <span class="mono faint" title="${r.snapshotId ? '快照 ' + r.snapshotId : '全表口径，无逻辑日'}">
+            ${r.logicalDate || '—'}
+          </span>
+        </td>
+        <td><a class="run-link" href="#" title="跳转 #/jobs?run=${esc(r.runId)}">${esc(r.runId)}</a></td>
+        <td><span class="faint mono" style="font-size:11.5px">${shortTime(r.checkedMs)}</span></td>
+        <td>
+          ${showTrend && !r.fullTable
+            ? `<button class="btn text" data-trend="${esc(r.check)}">趋势</button>`
+            : '<span class="faint" title="全表口径项没有按日趋势">—</span>'}
+        </td>
+      </tr>
+    `;
+  }
+
+  function renderLatest() {
+    const s = summary(LATEST);
+    return `
+      <section class="card">
+        <div class="card-head">
+          <div class="head-left">
+            <span class="card-title">质量检查</span>
+            <span class="faint note" title="每项检查只看最新一次观测（DAY 项取最新逻辑日，FULL_TABLE 项取全表口径）">最新观测</span>
+            <span class="tag err" title="每项检查最新一次观测里 severity=ERROR 且失败">${s.errorFailed} 项 ERROR</span>
+            <span class="tag warn" title="每项检查最新一次观测里失败">${s.failed} 项失败</span>
+            <span class="faint note">共 ${s.total} 项 · 通过 ${s.passed} · 失败 ${s.failed} · 未检查 ${s.unobserved} · 最近检查 ${s.lastMs ? shortTime(s.lastMs) : '—'}</span>
+          </div>
+          <div class="extra">
+            <div class="seg">
+              <button class="on">最新状态</button>
+              <button data-switch-history="1">历史明细</button>
+            </div>
+            <button class="btn">刷新</button>
+          </div>
+        </div>
+        ${renderKpis(LATEST)}
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th style="width:72px">结论</th>
+                <th style="min-width:170px">检查项</th>
+                <th style="width:86px">级别</th>
+                <th style="width:96px">实测</th>
+                <th style="width:96px">阈值</th>
+                <th style="min-width:200px">证据</th>
+                <th style="width:106px">逻辑日</th>
+                <th style="width:150px">运行</th>
+                <th style="width:86px">时间</th>
+                <th style="width:64px">趋势</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${LATEST.map((r) => renderRow(r)).join('')}
+            </tbody>
+          </table>
+        </div>
+        <div class="pager">
+          <span class="faint">未检查 ${s.unobserved} 项（已登记但还没有观测记录）；失败项按 ERROR 优先排前</span>
+          <span class="faint mono">/api/governance/dq/latest · /dq/checks</span>
+        </div>
+      </section>
+      ${renderGovernanceSections()}
+    `;
+  }
+
+  function renderHistory() {
+    const rows = state.showAll ? HISTORY_ALL : HISTORY_FAILED;
+    const s = summary(LATEST);
+    return `
+      <section class="card">
+        <div class="card-head">
+          <div class="head-left">
+            <span class="card-title">质量检查</span>
+            <span class="faint note">历史明细 · 一行 = 某次运行的一项检查</span>
+            <span class="tag err">${s.errorFailed} 项 ERROR</span>
+            <span class="tag warn">${s.failed} 项失败</span>
+            <span class="faint note">共 ${s.total} 项 · 通过 ${s.passed} · 失败 ${s.failed} · 未检查 ${s.unobserved} · 最近检查 ${s.lastMs ? shortTime(s.lastMs) : '—'}</span>
+          </div>
+          <div class="extra">
+            <div class="seg">
+              <button data-switch-latest="1">最新状态</button>
+              <button class="on">历史明细</button>
+            </div>
+            <label class="checkline">
+              <input type="checkbox" id="showAll" ${state.showAll ? 'checked' : ''} />
+              显示全部
+            </label>
+            <button class="btn">刷新</button>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th style="width:72px">结论</th>
+                <th style="min-width:170px">检查项</th>
+                <th style="width:86px">级别</th>
+                <th style="width:96px">实测</th>
+                <th style="width:96px">阈值</th>
+                <th style="min-width:200px">证据</th>
+                <th style="width:106px">逻辑日</th>
+                <th style="width:150px">运行</th>
+                <th style="width:86px">时间</th>
+                <th style="width:64px">趋势</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${rows.map((r) => renderRow(r)).join('')}
+            </tbody>
+          </table>
+        </div>
+        <div class="pager">
+          <span class="faint pager-total">共 ${rows.length} 条${state.showAll ? '检查记录' : '失败记录'}（历史明细，每行一次检查）</span>
+          <div class="pages">
+            <button>‹</button>
+            <button class="on">1</button>
+            <button>2</button>
+            <button>›</button>
+          </div>
+        </div>
+      </section>
+      ${renderGovernanceSections()}
+    `;
+  }
+
+  function renderTrend() {
+    const pts = TREND.points;
+    const W = 720, H = 120, PAD = 14;
+    const maxObs = Math.max(...pts.map((p) => p.observed), TREND.threshold, 1);
+    const x = (i) => PAD + (i * (W - PAD * 2)) / Math.max(1, pts.length - 1);
+    const y = (v) => H - PAD - (v / (maxObs * 1.15)) * (H - PAD * 2);
+    const line = pts.map((p, i) => `${x(i).toFixed(1)},${y(p.observed).toFixed(1)}`).join(' ');
+    const thresholdY = y(TREND.threshold);
+    const selected = state.trendSelectedDate
+      ? pts.find((p) => p.logicalDate === state.trendSelectedDate)
+      : null;
+    return `
+      <section class="card">
+        <div class="card-head">
+          <div class="head-left">
+            <span class="card-title">质量检查</span>
+            <span class="faint note">趋势 · 按逻辑日，每日取最新一次运行</span>
+            <span class="tag dim mono">${esc(TREND.check)}</span>
+            <span class="faint note">阈值 ${fmtNum(TREND.threshold)}</span>
+          </div>
+          <div class="extra">
+            <div class="seg">
+              <button data-switch-latest="1">最新状态</button>
+              <button data-switch-history="1">历史明细</button>
+            </div>
+            <select class="btn" id="trendCheck" style="padding:4px 8px">
+              <option value="silver_unique">silver_unique</option>
+              <option value="silver_bronze_reconcile">silver_bronze_reconcile</option>
+              <option value="gold_refund_rate">gold_refund_rate</option>
+              <option value="silver_lookup_domain">silver_lookup_domain</option>
+            </select>
+            <button class="btn">刷新</button>
+          </div>
+        </div>
+        <div class="trend-panel">
+          <div class="trend-head">
+            <span class="faint">近 30 天 · 点数据点看该日证据；全表口径项没有按日趋势</span>
+            <span class="faint mono">/api/governance/dq/trend?check=${esc(TREND.check)}&days=30</span>
+          </div>
+          <div class="spark-box">
+            <svg class="spark" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="检查项近 30 天趋势">
+              <line class="spark-threshold" x1="${PAD}" x2="${W - PAD}" y1="${thresholdY.toFixed(1)}" y2="${thresholdY.toFixed(1)}" />
+              <polyline class="spark-line" points="${line}" />
+              ${pts.map((p, i) => `
+                <circle
+                  class="spark-dot ${p.passed ? '' : 'bad'} ${state.trendSelectedDate === p.logicalDate ? 'sel' : ''}"
+                  cx="${x(i).toFixed(1)}" cy="${y(p.observed).toFixed(1)}"
+                  r="${p.passed ? 3 : 4}"
+                  data-point="${esc(p.logicalDate)}"
+                ><title>${esc(p.logicalDate)} · observed=${fmtNum(p.observed)} · ${esc(p.runId)}</title></circle>
+              `).join('')}
+            </svg>
+          </div>
+          <div class="trend-points">
+            ${pts.map((p) => `
+              <a href="#" class="${p.passed ? '' : 'bad'} ${state.trendSelectedDate === p.logicalDate ? 'sel' : ''}" data-point="${esc(p.logicalDate)}">
+                ${esc(p.logicalDate.slice(5))} · ${fmtNum(p.observed)}${p.passed ? '' : ' ✗'}
+              </a>
+            `).join('')}
+          </div>
+          ${selected ? `
+            <div class="notice warn" style="margin:12px 0 0">
+              <div>
+                <div class="title">${esc(selected.logicalDate)} 证据 · observed ${fmtNum(selected.observed)}</div>
+                <div class="mono" style="font-size:11.5px;margin-top:3px">
+                  结论 ${selected.passed ? '通过' : '失败'} · run_id ${esc(selected.runId)} · 跳转 #/jobs?run=${esc(selected.runId)}
+                </div>
+              </div>
+            </div>
+          ` : ''}
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th style="width:110px">逻辑日</th>
+                <th style="width:110px">实测</th>
+                <th style="width:110px">阈值</th>
+                <th style="width:90px">结论</th>
+                <th>所属运行</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${pts.slice(-7).reverse().map((p) => `
+                <tr class="${p.passed ? '' : 'failed'}">
+                  <td class="mono">${esc(p.logicalDate)}</td>
+                  <td class="mono ${p.passed ? 'num-ok' : 'num-bad'}">${fmtNum(p.observed)}</td>
+                  <td class="mono num-ok">${fmtNum(TREND.threshold)}</td>
+                  <td><span class="tag ${p.passed ? 'ok' : 'err'}">${p.passed ? '通过' : '失败'}</span></td>
+                  <td><a class="run-link" href="#">${esc(p.runId)}</a></td>
+                </tr>
+              `).join('')}
+            </tbody>
+          </table>
+        </div>
+      </section>
+      ${renderGovernanceSections()}
+    `;
+  }
+
+  function renderThreshold() {
+    const rows = CHECKS.map((check, index) => ({
+      ...check,
+      overridden: check.name === 'silver_unique',
+      effectiveThreshold: check.name === 'silver_unique' ? 0.05 : check.threshold,
+      reason: check.name === 'silver_unique' ? '上游允许少量重复（已评审）' : null,
+      updatedBy: check.name === 'silver_unique' ? 'operator' : null,
+      updatedMs: check.name === 'silver_unique' ? 1766462700000 : null
+    }))
+    return `
+      <section class="card">
+        <div class="card-head">
+          <div class="head-left">
+            <span class="card-title">质量检查阈值设置</span>
+            <span class="faint note">默认阈值来自 QualityChecks 注册表；修改写覆盖表并记审计 dq.threshold.update（需 BATCH 角色）</span>
+          </div>
+          <div class="extra">
+            <span class="tag dim mono">GET/PUT/DELETE /api/governance/dq/thresholds</span>
+            <button class="btn" data-switch-latest="1">返回看板</button>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th style="min-width:170px">检查项</th>
+                <th style="width:86px">级别</th>
+                <th style="width:100px">责任人</th>
+                <th style="width:90px">默认</th>
+                <th style="width:106px">生效</th>
+                <th style="min-width:190px">覆盖信息</th>
+                <th style="width:130px">操作</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${rows.map((row) => `
+                <tr>
+                  <td>
+                    <div>${esc(row.label)}</div>
+                    <div class="faint mono" style="font-size:11px">${esc(row.name)}</div>
+                  </td>
+                  <td><span class="tag ${row.severity === 'ERROR' ? 'err' : 'warn'}">${esc(row.severity)}</span></td>
+                  <td>${esc(row.owner)}</td>
+                  <td><span class="mono num-ok">${fmtNum(row.threshold)}</span></td>
+                  <td><span class="mono" style="color:${row.overridden ? 'var(--warn)' : 'var(--muted)'};font-weight:${row.overridden ? 600 : 400}">${fmtNum(row.effectiveThreshold)}</span></td>
+                  <td>
+                    ${row.overridden
+                      ? `<span class="faint" style="font-size:11.5px">${esc(row.updatedBy)} · ${shortTime(row.updatedMs)}<br />${esc(row.reason)}</span>`
+                      : '<span class="faint">未覆盖</span>'}
+                  </td>
+                  <td>
+                    <button class="btn text">修改</button>
+                    ${row.overridden ? '<button class="btn text" style="color:var(--warn)">恢复默认</button>' : ''}
+                  </td>
+                </tr>
+              `).join('')}
+            </tbody>
+          </table>
+        </div>
+        <div class="trend-panel" style="border-top:1px solid var(--border-soft)">
+          <div class="trend-head">
+            <span class="faint">修改示例：silver_unique 阈值 0.05 → 新值，理由必填（写入 dq.threshold.update 审计）</span>
+            <span class="faint mono">--dq-thresholds silver_unique=0.05</span>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+            <input class="btn" style="width:120px" value="0.05" aria-label="新阈值" />
+            <input class="btn" style="flex:1;min-width:220px" value="上游允许少量重复（已评审）" aria-label="修改理由" />
+            <button class="btn on">保存</button>
+            <button class="btn">取消</button>
+          </div>
+        </div>
+      </section>
+      ${renderGovernanceSections()}
+    `
+  }
+
+  function renderEmpty() {
+    return `
+      <section class="card">
+        <div class="card-head">
+          <div class="head-left">
+            <span class="card-title">质量检查</span>
+            <span class="faint note">最新观测</span>
+            <span class="tag err">0 项 ERROR</span>
+            <span class="tag warn">0 项失败</span>
+            <span class="faint note">共 ${CHECKS.length} 项 · 通过 0 · 失败 0 · 未检查 ${CHECKS.length} · 最近检查 —</span>
+          </div>
+          <div class="extra">
+            <div class="seg">
+              <button class="on">最新状态</button>
+              <button data-switch-history="1">历史明细</button>
+            </div>
+            <button class="btn">刷新</button>
+          </div>
+        </div>
+        <div class="kpi-row">
+          <div class="kpi"><div class="k-label">检查项总数</div><div class="k-value">12</div><div class="k-sub">QualityChecks 注册表（/dq/checks）</div></div>
+          <div class="kpi ok"><div class="k-label">通过</div><div class="k-value">0</div><div class="k-sub">最新观测 observed ≤ threshold</div></div>
+          <div class="kpi err"><div class="k-label">失败</div><div class="k-value">0</div><div class="k-sub">其中 ERROR 0 项</div></div>
+          <div class="kpi dim"><div class="k-label">未检查</div><div class="k-value">12</div><div class="k-sub">已登记但无观测记录</div></div>
+          <div class="kpi warn"><div class="k-label">最近检查时间</div><div class="k-value" style="font-size:17px">—</div><div class="k-sub">latest.checkedMs 最大值</div></div>
+        </div>
+        <div class="state-box">
+          <div class="big">◌</div>
+          <div>还没有检查结果，先跑一次 quality 作业</div>
+          <div class="faint">表不存在或为空时接口返回 200 空列表，页面不报 500</div>
+          <button class="btn" style="margin-top:4px">去「批作业」触发 quality</button>
+        </div>
+      </section>
+      ${renderGovernanceSections()}
+    `;
+  }
+
+  function renderDegraded() {
+    return `
+      <section class="card">
+        <div class="card-head">
+          <div class="head-left">
+            <span class="card-title">质量检查</span>
+            <span class="faint note">最新观测</span>
+          </div>
+          <div class="extra">
+            <div class="seg">
+              <button class="on">最新状态</button>
+              <button>历史明细</button>
+            </div>
+          </div>
+        </div>
+        <div class="notice">
+          <div>
+            <div class="title">读不到质量检查结果：QUERY_ENGINE_UNAVAILABLE（503）</div>
+            <div style="margin-top:4px">
+              查询引擎不可用时页面保留本次筛选条件并给出重试；表不存在则走「空表」态返回空列表而不是报错。
+            </div>
+            <div style="margin-top:6px"><code>GET /api/governance/dq/latest · traceId=trace-8f2c41</code></div>
+            <div style="margin-top:8px"><button class="btn" data-view="latest">重试</button></div>
+          </div>
+        </div>
+      </section>
+      ${renderGovernanceSections()}
+    `;
+  }
+
+  function renderGovernanceSections() {
+    return `
+      <section class="card">
+        <div class="card-head">
+          <div class="head-left">
+            <span class="card-title">资产档案</span>
+            <span class="faint note">GovernanceCatalog ∪ information_schema ∪ Iceberg 快照指标</span>
+          </div>
+        </div>
+        <div class="card-body mini-grid">
+          <div class="mini">
+            <h4>bronze_orders <span class="tag dim">ODS</span></h4>
+            <div class="kv"><span>责任人</span><span>数据平台组</span></div>
+            <div class="kv"><span>敏感级别</span><span>INTERNAL</span></div>
+            <div class="kv"><span>保留天数</span><span>90</span></div>
+            <div class="kv"><span>新鲜度 SLA</span><span>26 h</span></div>
+          </div>
+          <div class="mini">
+            <h4>silver_orders <span class="tag dim">DWD</span></h4>
+            <div class="kv"><span>责任人</span><span>数据平台组</span></div>
+            <div class="kv"><span>敏感级别</span><span>SENSITIVE</span></div>
+            <div class="kv"><span>保留天数</span><span>365</span></div>
+            <div class="kv"><span>新鲜度 SLA</span><span>26 h</span></div>
+          </div>
+          <div class="mini">
+            <h4>gold_daily_revenue <span class="tag dim">ADS</span></h4>
+            <div class="kv"><span>责任人</span><span>经营分析组</span></div>
+            <div class="kv"><span>敏感级别</span><span>INTERNAL</span></div>
+            <div class="kv"><span>保留天数</span><span>730</span></div>
+            <div class="kv"><span>新鲜度 SLA</span><span>26 h</span></div>
+          </div>
+        </div>
+      </section>
+    `;
+  }
+
+  function renderForbidden() {
+    return `
+      <div class="forbidden">
+        <div class="code">403</div>
+        <h2>AUTH_INSUFFICIENT_ROLE</h2>
+        <p>当前角色 auditor 不含 QUERY 权限，/api/governance/** 全部接口拒绝访问；</p>
+        <p>审计角色请从「审计」页进入（原文调阅走 AUDITOR 专属接口）。</p>
+      </div>
+    `;
+  }
+
+  function render() {
+    const root = document.getElementById('viewRoot');
+    const roleChip = document.getElementById('roleChip');
+    roleChip.textContent = state.role === 'auditor'
+      ? 'auditor · 无 QUERY'
+      : (state.role === 'operator' ? 'operator · QUERY + BATCH' : 'viewer · QUERY');
+    roleChip.className = 'rp-chip ' + (state.role === 'auditor' ? 'err' : 'primary');
+
+    if (state.role === 'auditor') {
+      root.innerHTML = renderForbidden();
+    } else if (state.view === 'history') {
+      root.innerHTML = renderHistory();
+    } else if (state.view === 'trend') {
+      root.innerHTML = renderTrend();
+    } else if (state.view === 'threshold') {
+      root.innerHTML = renderThreshold();
+    } else if (state.view === 'empty') {
+      root.innerHTML = renderEmpty();
+    } else if (state.view === 'degraded') {
+      root.innerHTML = renderDegraded();
+    } else {
+      root.innerHTML = renderLatest();
+    }
+    document.querySelectorAll('.demo-btn[data-view]').forEach((btn) => {
+      btn.classList.toggle('on', btn.dataset.view === state.view);
+    });
+    document.querySelectorAll('.demo-btn[data-role]').forEach((btn) => {
+      btn.classList.toggle('on', btn.dataset.role === state.role);
+    });
+    bind();
+  }
+
+  function bind() {
+    const root = document.getElementById('viewRoot');
+    root.querySelectorAll('[data-switch-history]').forEach((btn) => {
+      btn.addEventListener('click', () => { state.view = 'history'; render(); });
+    });
+    root.querySelectorAll('[data-switch-latest]').forEach((btn) => {
+      btn.addEventListener('click', () => { state.view = 'latest'; render(); });
+    });
+    const showAll = document.getElementById('showAll');
+    if (showAll) {
+      showAll.addEventListener('change', (e) => { state.showAll = e.target.checked; render(); });
+    }
+    root.querySelectorAll('[data-trend]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.trendCheck = btn.dataset.trend;
+        state.view = 'trend';
+        state.trendSelectedDate = null;
+        render();
+      });
+    });
+    root.querySelectorAll('[data-point]').forEach((el) => {
+      el.addEventListener('click', (e) => {
+        e.preventDefault();
+        state.trendSelectedDate = el.dataset.point;
+        render();
+      });
+    });
+    const select = document.getElementById('trendCheck');
+    if (select) {
+      select.value = TREND.check;
+      select.addEventListener('change', (e) => {
+        TREND.check = e.target.value;
+        render();
+      });
+    }
+  }
+
+  document.querySelectorAll('.demo-btn[data-view]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.view = btn.dataset.view;
+      state.trendSelectedDate = null;
+      render();
+    });
+  });
+  document.querySelectorAll('.demo-btn[data-role]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.role = btn.dataset.role;
+      render();
+    });
+  });
+  document.querySelectorAll('.rp-nav-item').forEach((a) => {
+    a.addEventListener('click', (e) => e.preventDefault());
+  });
+
+  render();
+</script>
+</body>
+</html>

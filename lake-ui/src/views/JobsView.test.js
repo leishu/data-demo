@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
   createBackfillBatch: vi.fn(),
   watchRun: vi.fn(() => ({ close: vi.fn() })),
   watchRuns: vi.fn(() => ({ close: vi.fn() })),
+  watchBackfillBatches: vi.fn(() => ({ close: vi.fn() })),
   success: vi.fn(),
   error: vi.fn(),
   warning: vi.fn(),
@@ -34,7 +35,8 @@ vi.mock('@/api', () => ({
     createBackfillBatch: (...args) => mocks.createBackfillBatch(...args)
   },
   watchRun: (...args) => mocks.watchRun(...args),
-  watchRuns: (...args) => mocks.watchRuns(...args)
+  watchRuns: (...args) => mocks.watchRuns(...args),
+  watchBackfillBatches: (...args) => mocks.watchBackfillBatches(...args)
 }))
 
 vi.mock('element-plus/es/components/message/index.mjs', () => ({
@@ -56,8 +58,11 @@ const CONFIG = {
   batch: {
     enabled: true,
     commandTemplate: 'bin/dev-batch.sh --job {job}',
+    dependencies: { transform: 'ingest', quality: 'transform' },
     jobs: [
       { name: 'ingest', title: '数据入湖', desc: '写入 bronze', group: '主链路', cliOnly: false, repeatable: false, featured: false },
+      { name: 'transform', title: '加工汇总', desc: '写入 silver/gold', group: '主链路', cliOnly: false, repeatable: false, featured: false },
+      { name: 'quality', title: '数据质量', desc: '质量检查', group: '主链路', cliOnly: false, repeatable: true, featured: false },
       { name: 'show', title: '数据概览', desc: '只读巡检', group: '主链路', cliOnly: false, repeatable: true, featured: false }
     ]
   }
@@ -78,7 +83,7 @@ beforeEach(() => {
   })
   mocks.createBackfillBatch.mockResolvedValue({
     batchId: 'bf-1', job: 'ingest', from: '2026-12-01', to: '2026-12-02',
-    batchKey: 'bf-key', totalDays: 2,
+    batchKey: 'bf-key', totalDays: 2, jobs: ['ingest'],
     counts: { total: 2, succeeded: 0, failed: 0, running: 0, queued: 0, pending: 2, rejected: 0 },
     days: []
   })
@@ -179,5 +184,41 @@ describe('JobsView P1 参数表单与回填批次', () => {
     await flushPromises()
     expect(mocks.createBackfillBatch).not.toHaveBeenCalled()
     expect(mocks.error).toHaveBeenCalled()
+  })
+
+  it('选择下游作业时展示将连带回填的 DAG 作业链', async () => {
+    const view = await mountView()
+    view.vm.batchForm.job = 'quality'
+    await flushPromises()
+    expect(view.text()).toContain('将按依赖顺序连带回填：ingest → transform → quality')
+    expect(view.vm.batchPipeline).toEqual(['ingest', 'transform', 'quality'])
+  })
+
+  it('挂载后自动监听回填批次流，无需手动点刷新', async () => {
+    let onList = null
+    mocks.watchBackfillBatches.mockImplementation((limit, handlers) => {
+      onList = handlers.onList
+      return { close: vi.fn() }
+    })
+    const view = await mountView()
+    expect(mocks.watchBackfillBatches).toHaveBeenCalledTimes(1)
+    expect(view.text()).toContain('实时跟随')
+    expect(view.find('.backfill-card').findAll('button').some((button) => button.text().trim() === '刷新')).toBe(false)
+
+    onList({
+      batches: [{
+        batchId: 'bf-2', job: 'transform', from: '2026-12-23', to: '2026-12-24',
+        batchKey: 'bf-transform-2026-12-23-2026-12-24', totalDays: 2,
+        jobs: ['ingest', 'transform'], createdBy: 'operator', createdMs: 1,
+        counts: { total: 4, succeeded: 2, failed: 0, running: 0, queued: 0, pending: 2, rejected: 0 },
+        days: []
+      }],
+      warnings: []
+    })
+    await flushPromises()
+    expect(view.vm.batches).toHaveLength(1)
+    expect(view.text()).toContain('ingest → transform')
+    expect(view.text()).toContain('成功 2，失败 0，运行中 0；')
+    expect(view.text()).toContain('排队 0，待跑 2，被拒 0。共 4 次')
   })
 })
