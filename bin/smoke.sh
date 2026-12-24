@@ -333,6 +333,96 @@ else
   step "6. 批作业（跳过：SMOKE_BATCH=0）"
 fi
 
+step "6.1 到达与处理监控 / 告警历史 / 回填批次（P1）"
+code="$(req POST /api/pipeline/calendar '{}')"
+check_code "POST /api/pipeline/calendar 默认窗口" 200 "${code}"
+if grep -q '"view":"MATRIX"' "${TMP}/body" && grep -q '"days"' "${TMP}/body" \
+    && grep -q '"kpi"' "${TMP}/body"; then
+  ok "operator 默认视图 MATRIX 且返回 days/kpi"
+else
+  bad "日历响应字段不完整：$(head -c 300 "${TMP}/body" 2>/dev/null || true)"
+fi
+
+code="$(curl -sS -o "${TMP}/viewer-calendar" -w '%{http_code}' -u 'viewer:viewer' \
+    -H 'Content-Type: application/json' -d '{}' \
+    "${BASE_URL}/api/pipeline/calendar" 2>/dev/null || true)"
+check_code "viewer 可访问监控日历" 200 "${code}"
+if grep -q '"view":"CALENDAR"' "${TMP}/viewer-calendar"; then
+  ok "仅 QUERY 的 viewer 默认视图 CALENDAR"
+else
+  bad "viewer 默认视图不是 CALENDAR：$(head -c 300 "${TMP}/viewer-calendar" || true)"
+fi
+
+code="$(req POST /api/pipeline/calendar '{"from":"2026-01-01","to":"2026-12-31"}')"
+check_code "日历跨度超过 92 天被拒" 400 "${code}"
+if [[ "$(json_field code <"${TMP}/body")" == "CLIENT_BAD_REQUEST" ]]; then
+  ok "跨度超限 code=CLIENT_BAD_REQUEST"
+else
+  bad "跨度超限错误体缺 code：$(head -c 300 "${TMP}/body" || true)"
+fi
+
+code="$(req POST /api/pipeline/calendar '{"view":"BOGUS"}')"
+check_code "非法 view 被拒" 400 "${code}"
+code="$(req GET "/api/pipeline/days/2026-12-01" "")"
+check_code "GET /api/pipeline/days/{date}" 200 "${code}"
+if grep -q '"cells"' "${TMP}/body" && grep -q '"nextAction"' "${TMP}/body" \
+    && grep -q '"runs"' "${TMP}/body"; then
+  ok "单日详情含 cells/runs/nextAction"
+else
+  bad "单日详情字段不完整：$(head -c 300 "${TMP}/body" 2>/dev/null || true)"
+fi
+
+code="$(req POST /api/pipeline/alerts '{}')"
+check_code "POST /api/pipeline/alerts 告警历史" 200 "${code}"
+if grep -q '"counts"' "${TMP}/body" && grep -q '"alerts"' "${TMP}/body"; then
+  ok "告警历史返回 counts/alerts"
+else
+  bad "告警历史字段不完整：$(head -c 300 "${TMP}/body" 2>/dev/null || true)"
+fi
+code="$(req POST /api/pipeline/alerts/evaluate "")"
+check_code "POST /api/pipeline/alerts/evaluate" 200 "${code}"
+code="$(curl -sS -o "${TMP}/forbidden-alert" -w '%{http_code}' -u 'viewer:viewer' \
+    -X POST "${BASE_URL}/api/pipeline/alerts/evaluate" 2>/dev/null || true)"
+check_code "viewer 评估告警被拒" 403 "${code}"
+code="$(req POST /api/pipeline/alerts/no-such-alert/ack "")"
+check_code "确认不存在的告警返回 404" 404 "${code}"
+if [[ "$(json_field code <"${TMP}/body")" == "BATCH_RUN_NOT_FOUND" ]]; then
+  ok "告警确认不存在 code=BATCH_RUN_NOT_FOUND"
+else
+  bad "告警确认不存在错误体缺 code：$(head -c 300 "${TMP}/body" || true)"
+fi
+
+code="$(req GET /api/batch/backfill-batches "")"
+check_code "GET /api/batch/backfill-batches" 200 "${code}"
+if grep -q '"batches"' "${TMP}/body"; then
+  ok "回填批次列表返回 batches"
+else
+  bad "回填批次列表字段不完整：$(head -c 300 "${TMP}/body" 2>/dev/null || true)"
+fi
+if [[ "${SMOKE_BATCH}" == "1" ]]; then
+  code="$(curl -sS -o "${TMP}/forbidden-backfill" -w '%{http_code}' -u 'viewer:viewer' \
+      -H 'Content-Type: application/json' \
+      -d '{"job":"ingest","from":"2026-12-01","to":"2026-12-01"}' \
+      "${BASE_URL}/api/batch/backfill-batches" 2>/dev/null || true)"
+  check_code "viewer 创建回填批次被拒" 403 "${code}"
+  bf_key="smoke-bf-$(date +%s)-$$"
+  code="$(req POST /api/batch/backfill-batches \
+      "{\"job\":\"show\",\"from\":\"2026-12-01\",\"to\":\"2026-12-01\",\"batchKey\":\"${bf_key}\"}")"
+  check_code "operator 创建回填批次" 200 "${code}"
+  batch_id="$(json_field batchId <"${TMP}/body")"
+  if [[ -n "${batch_id}" ]]; then
+    ok "回填批次已创建 batchId=${batch_id}"
+    code="$(req GET /api/batch/backfill-batches "")"
+    if grep -q "${batch_id}" "${TMP}/body"; then
+      ok "回填批次列表包含新批次"
+    else
+      bad "回填批次列表缺少 ${batch_id}"
+    fi
+  else
+    bad "创建回填批次响应没有 batchId：$(head -c 300 "${TMP}/body" || true)"
+  fi
+fi
+
 step "7. 审计与只读守卫"
 code="$(req GET "/api/audit?limit=20" "")"
 check_code "GET /api/audit" 200 "${code}"

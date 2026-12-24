@@ -1,9 +1,11 @@
 package com.demo.lake.server.controller;
 
+import com.demo.lake.server.batch.model.BackfillBatchView;
 import com.demo.lake.server.batch.model.BatchEvent;
 import com.demo.lake.server.batch.model.BatchRun;
 import com.demo.lake.server.batch.model.ReadinessView;
 import com.demo.lake.server.batch.model.RunsView;
+import com.demo.lake.server.batch.service.BackfillBatchService;
 import com.demo.lake.server.batch.service.BatchJobService;
 import com.demo.lake.server.batch.service.BatchWatcher;
 import com.demo.lake.server.batch.service.JobDispatcher;
@@ -47,6 +49,7 @@ import java.util.List;
 public class BatchController {
 
     private final BatchJobService jobService;
+    private final BackfillBatchService backfillBatchService;
     private final BatchWatcher watcher;
     private final JobDispatcher dispatcher;
     private final ReadinessService readinessService;
@@ -75,6 +78,18 @@ public class BatchController {
             Integer limit,
             @Schema(description = "只看该逻辑日的运行，YYYY-MM-DD；不传返回最近的所有运行")
             LocalDate date) {
+    }
+
+    /** 回填批次请求体：作业 + 逻辑日区间 + 可选批次键。 */
+    public record BackfillBatchRequest(
+            @Schema(description = "作业名（白名单且非 cliOnly）")
+            String job,
+            @Schema(description = "起始逻辑日 YYYY-MM-DD")
+            LocalDate from,
+            @Schema(description = "结束逻辑日 YYYY-MM-DD，跨度与监控窗口同为最多 92 天")
+            LocalDate to,
+            @Schema(description = "批次键，可省略；省略按 job/from/to 生成")
+            String batchKey) {
     }
 
     /** runs 请求体缺省值：limit 默认 20，date 可为 null。 */
@@ -119,6 +134,42 @@ public class BatchController {
                         body.runKind(), actor, auditContext))
                 .subscribeOn(blocking)
                 .map(run -> ResponseEntity.status(HttpStatus.ACCEPTED).body(run));
+    }
+
+    @Operation(summary = "创建回填批次", description = """
+            按逻辑日区间逐日提交 runKind=backfill 作业，返回批次视图；单日被拒（如前置未就绪）
+            记录在批次明细的 REJECTED 行，不阻断其他日期。需要 BATCH 角色。
+            """)
+    @ApiResponses({
+            @ApiResponse(responseCode = "200", description = "回填批次已创建并逐日提交，返回批次进度"),
+            @ApiResponse(responseCode = "400", description = "BATCH_JOB_UNKNOWN / BATCH_KEY_INVALID"),
+            @ApiResponse(responseCode = "403", description = "BATCH_DISABLED：批作业编排已关闭"),
+            @ApiResponse(responseCode = "503", description = "BATCH_STATE_DB_UNAVAILABLE：状态库不可用")
+    })
+    @PostMapping("/backfill-batches")
+    public Mono<BackfillBatchView> createBackfillBatch(
+            @Parameter(description = "回填批次参数：作业、起止逻辑日与可选批次键")
+            @RequestBody
+            BackfillBatchRequest request,
+            @Parameter(hidden = true)
+            Principal principal,
+            @Parameter(hidden = true)
+            ServerWebExchange exchange) {
+        String actor = ClientIdentity.actor(principal);
+        AuditContext auditContext = AuditContext.of(exchange);
+        return Mono.fromCallable(() -> backfillBatchService.create(
+                        request.job(), request.from(), request.to(), request.batchKey(),
+                        actor, auditContext))
+                .subscribeOn(blocking);
+    }
+
+    @Operation(summary = "回填批次列表", description = "按创建时间倒序返回批次与逐日运行进度；需要 QUERY 角色")
+    @GetMapping("/backfill-batches")
+    public Mono<BackfillBatchView.ListView> backfillBatches(
+            @Parameter(description = "最多返回多少个批次，默认 20")
+            @RequestParam(defaultValue = "20")
+            int limit) {
+        return Mono.fromCallable(() -> backfillBatchService.list(limit)).subscribeOn(blocking);
     }
 
     @Operation(summary = "运行记录列表", description = """

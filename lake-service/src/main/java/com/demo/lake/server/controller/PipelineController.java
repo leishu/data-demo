@@ -1,9 +1,13 @@
 package com.demo.lake.server.controller;
 
+import com.demo.lake.server.pipeline.model.PipelineAlertListView;
+import com.demo.lake.server.pipeline.model.PipelineAlertView;
 import com.demo.lake.server.pipeline.model.PipelineCalendarView;
 import com.demo.lake.server.pipeline.model.PipelineDayView;
+import com.demo.lake.server.pipeline.service.PipelineAlertService;
 import com.demo.lake.server.pipeline.service.PipelineCalendarService;
 import com.demo.lake.server.security.ApiPrincipal;
+import com.demo.lake.server.support.ClientIdentity;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.media.Schema;
@@ -31,7 +35,22 @@ import java.util.List;
 public class PipelineController {
 
     private final PipelineCalendarService calendarService;
+    private final PipelineAlertService alertService;
     private final Scheduler blocking;
+
+    /** 告警历史查询体：窗口 + 状态筛选；只读。 */
+    public record AlertQueryRequest(
+            @Schema(description = "起始业务日 YYYY-MM-DD；缺省=to-(alert-window-days-1)")
+            LocalDate from,
+            @Schema(description = "结束业务日 YYYY-MM-DD；缺省=展示时区今天")
+            LocalDate to,
+            @Schema(description = "源名；缺省取 lake.batch.ingest-source 目录名")
+            String source,
+            @Schema(description = "状态筛选 OPEN | ACKED | RESOLVED；省略返回全部")
+            String status,
+            @Schema(description = "最多返回条数，默认 50，上限 200")
+            Integer limit) {
+    }
 
     /** 日历查询的请求体：5 个业务参数收拢到一处；Principal 是容器注入，不进 body。 */
     public record CalendarRequest(
@@ -81,5 +100,40 @@ public class PipelineController {
             @RequestParam(required = false)
             String source) {
         return Mono.fromCallable(() -> calendarService.day(date, source)).subscribeOn(blocking);
+    }
+
+    @Operation(summary = "告警历史", description = """
+            SLA 超时 / 缺数 / 作业失败 / DQ ERROR / 未扫描提醒转成的告警事件历史。
+            只读查询；后台周期评估生成事件，手动立即评估见 /api/pipeline/alerts/evaluate。
+            """)
+    @PostMapping("/alerts")
+    public Mono<PipelineAlertListView> alerts(
+            @Parameter(description = "查询条件：窗口、源名、状态与条数；可省略")
+            @RequestBody(required = false)
+            AlertQueryRequest request) {
+        AlertQueryRequest body = request == null
+                ? new AlertQueryRequest(null, null, null, null, null) : request;
+        return Mono.fromCallable(() -> alertService.list(
+                        body.from(), body.to(), body.source(), body.status(), body.limit()))
+                .subscribeOn(blocking);
+    }
+
+    @Operation(summary = "立即评估告警", description = "立即按当前监控事实评估一次告警事件并返回最新列表；需要 BATCH 角色。")
+    @PostMapping("/alerts/evaluate")
+    public Mono<PipelineAlertListView> evaluateAlerts() {
+        return Mono.fromCallable(() -> alertService.evaluateAndList(null, null, null, null, 50))
+                .subscribeOn(blocking);
+    }
+
+    @Operation(summary = "确认告警", description = "OPEN → ACKED，记录确认人与时刻；已确认/已消解幂等返回；需要 BATCH 角色。")
+    @PostMapping("/alerts/{id}/ack")
+    public Mono<PipelineAlertView> ackAlert(
+            @Parameter(description = "告警事件 ID")
+            @PathVariable
+            String id,
+            @Parameter(hidden = true)
+            Principal principal) {
+        String actor = ClientIdentity.actor(principal);
+        return Mono.fromCallable(() -> alertService.ack(id, actor)).subscribeOn(blocking);
     }
 }

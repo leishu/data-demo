@@ -68,6 +68,12 @@ class ApiAuthWebFilterTest {
         assertEquals(List.of("QUERY"), ApiAuthWebFilter.requiredRoles("/api/batch/runs", HttpMethod.POST));
         assertEquals(List.of("BATCH"), ApiAuthWebFilter.requiredRoles("/api/batch/runs/run-1/cancel", HttpMethod.POST));
         assertEquals(List.of("BATCH"), ApiAuthWebFilter.requiredRoles("/api/batch/init", HttpMethod.POST));
+        // P1 回填批次：创建 BATCH、列表 QUERY；告警历史 QUERY、确认/评估 BATCH
+        assertEquals(List.of("QUERY"), ApiAuthWebFilter.requiredRoles("/api/batch/backfill-batches", HttpMethod.GET));
+        assertEquals(List.of("BATCH"), ApiAuthWebFilter.requiredRoles("/api/batch/backfill-batches", HttpMethod.POST));
+        assertEquals(List.of("QUERY"), ApiAuthWebFilter.requiredRoles("/api/pipeline/alerts", HttpMethod.POST));
+        assertEquals(List.of("BATCH"), ApiAuthWebFilter.requiredRoles("/api/pipeline/alerts/evaluate", HttpMethod.POST));
+        assertEquals(List.of("BATCH"), ApiAuthWebFilter.requiredRoles("/api/pipeline/alerts/a1/ack", HttpMethod.POST));
         assertEquals(List.of("BATCH"), ApiAuthWebFilter.requiredRoles("/actuator/metrics", HttpMethod.GET));
         assertEquals(List.of("BATCH"), ApiAuthWebFilter.requiredRoles("/actuator/loggers", HttpMethod.GET));
         // 改日志级别是运维特权：BATCH 只能读，POST 必须 OPS

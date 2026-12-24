@@ -57,7 +57,7 @@ class BatchControllerTest {
                 return VIEW;
             }
         };
-        BatchController controller = new BatchController(service, null, null, null, Schedulers.immediate());
+        BatchController controller = new BatchController(service, null, null, null, null, Schedulers.immediate());
 
         ResponseEntity<RunsView> notModified = controller.runs(
                 new BatchController.RunsRequest(20, null), etag).block();
@@ -82,7 +82,7 @@ class BatchControllerTest {
                 return VIEW;
             }
         };
-        BatchController controller = new BatchController(service, null, null, null, Schedulers.immediate());
+        BatchController controller = new BatchController(service, null, null, null, null, Schedulers.immediate());
 
         controller.runs(new BatchController.RunsRequest(20, LocalDate.parse("2026-12-08")), null).block();
         assertEquals(LocalDate.parse("2026-12-08"), askedDate.get(), "date 查询参数必须交给服务层过滤，不能被控制器吞掉");
@@ -103,7 +103,7 @@ class BatchControllerTest {
                 return aborted;
             }
         };
-        BatchController controller = new BatchController(null, null, dispatcher, null, Schedulers.immediate());
+        BatchController controller = new BatchController(null, null, null, dispatcher, null, Schedulers.immediate());
         Principal principal = () -> "alice";
         ResponseEntity<BatchRun> response = controller.cancel("run-1", principal, null).block();
         assertEquals(HttpStatus.OK, response.getStatusCode());
@@ -128,7 +128,7 @@ class BatchControllerTest {
                         Instant.now(), null, null, null, "已排队");
             }
         };
-        BatchController controller = new BatchController(service, null, null, null, Schedulers.immediate());
+        BatchController controller = new BatchController(service, null, null, null, null, Schedulers.immediate());
         Principal principal = () -> "alice";
         controller.submit("init", new BatchController.SubmitRequest(null, null, null), principal, null).block();
         assertEquals("alice", askedActor.get(), "提交作业的审计 actor 必须是真实用户，不是 batch-service");

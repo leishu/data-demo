@@ -145,8 +145,15 @@ async function request(path, { method = 'GET', body, headers, etag, signal } = {
  * `lake_batch.idempotency` 里只剩客户端键，下游依赖门按派生键查前置作业时查不到，
  * 上游明明 SUCCEEDED 也会 409「前置作业未完成」。所以现在由服务端统一决定键的形态。
  */
-async function submitJob(job) {
-  return request(`/api/batch/${encodeURIComponent(job)}`, { method: 'POST', body: {} })
+async function submitJob(job, params = {}) {
+  const body = {}
+  if (params && typeof params === 'object') {
+    for (const key of ['logicalDate', 'runKind', 'idempotencyKey']) {
+      const value = params[key]
+      if (value !== null && value !== undefined && value !== '') body[key] = value
+    }
+  }
+  return request(`/api/batch/${encodeURIComponent(job)}`, { method: 'POST', body })
 }
 
 /** 从 Content-Disposition 里取附件文件名（没有就用兜底名） */
@@ -275,6 +282,24 @@ export const api = {
     }
     return request('/api/pipeline/calendar', { method: 'POST', body, signal })
   },
+  /** 告警历史：只读查询，不触发评估 */
+  pipelineAlerts: (params = {}, signal) => {
+    const body = {}
+    for (const [key, value] of Object.entries(params)) {
+      if (value !== null && value !== undefined && value !== '') body[key] = value
+    }
+    return request('/api/pipeline/alerts', { method: 'POST', body, signal })
+  },
+  /** 立即评估一次告警（BATCH） */
+  evaluatePipelineAlerts: () => request('/api/pipeline/alerts/evaluate', { method: 'POST' }),
+  /** 确认告警（BATCH） */
+  ackPipelineAlert: (id) =>
+    request(`/api/pipeline/alerts/${encodeURIComponent(id)}/ack`, { method: 'POST' }),
+  /** 回填批次列表（QUERY） */
+  backfillBatches: (limit = 20) => request(`/api/batch/backfill-batches?limit=${limit}`),
+  /** 创建回填批次并逐日提交（BATCH） */
+  createBackfillBatch: (payload) =>
+    request('/api/batch/backfill-batches', { method: 'POST', body: payload }),
   /** 单日详情：runs / dq / bronzeBatches / nextAction，只给文本不触发作业 */
   pipelineDay: (date, source, signal) => {
     const query = new URLSearchParams()

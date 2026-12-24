@@ -109,6 +109,15 @@ lake:
     cache-seconds: 120
     arrival-deadline-hour: 6
     reconcile-grace-days: 2
+    # P1 告警：后台周期评估 + 事件历史 + 通知（默认只写日志，配置 webhook 后 POST JSON）
+    alert-enabled: true
+    # <=0 按 300 秒兜底；正数下限 30 秒
+    alert-evaluation-seconds: 300
+    alert-window-days: 14
+    alert-webhook-url: ""
+    alert-webhook-timeout-ms: 3000
+    # 告警类型 -> 责任人；default 兜底，仍缺省为 data-ops
+    alert-owners: {}
   # 合规用的查询原文保险箱：默认关；开启必须同时提供 LAKE_AUDIT_KEY（base64 32 字节）
   audit:
     sql-capture-enabled: false

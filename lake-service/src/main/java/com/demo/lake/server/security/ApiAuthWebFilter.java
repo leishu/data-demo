@@ -321,6 +321,10 @@ public class ApiAuthWebFilter implements WebFilter {
         if (path.startsWith("/api/tables") && path.endsWith("/sample")) {
             return List.of("QUERY", "AUDITOR");
         }
+        // 告警确认与手动评估是写操作，需要 BATCH；告警历史查询仍是 QUERY
+        if (path.equals("/api/pipeline/alerts/evaluate") || path.matches("/api/pipeline/alerts/[^/]+/ack")) {
+            return List.of("BATCH");
+        }
         if (path.startsWith("/api/query") || path.startsWith("/api/tables")
                 || path.startsWith("/api/semantics") || path.startsWith("/api/governance")
                 || path.startsWith("/api/pipeline")

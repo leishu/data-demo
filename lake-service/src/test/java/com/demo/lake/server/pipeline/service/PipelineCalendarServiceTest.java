@@ -1568,6 +1568,20 @@ class PipelineCalendarServiceTest {
     }
 
     @Test
+    void spanBoundaryAccepts92DaysAndRejects93Days() {
+        PipelineCalendarService service = service(emptyQueries(), new LakeProperties(), NOW, 0, 0);
+        LocalDate to = LocalDate.parse("2026-12-10");
+        // 首尾都计：from = to-91 共 92 天通过
+        PipelineCalendarView maxSpan = service.calendar(to.minusDays(91), to, "orders", null);
+        assertEquals(92, maxSpan.days().size());
+        // 再多一天（from = to-92 共 93 天）判 400，不截断
+        ApiException tooLong = assertThrows(ApiException.class,
+                () -> service.calendar(to.minusDays(92), to, "orders", null));
+        assertEquals(ErrorCode.CLIENT_BAD_REQUEST, tooLong.code());
+        assertTrue(tooLong.getMessage().contains("92"), tooLong.getMessage());
+    }
+
+    @Test
     void queryParametersBindDatesAndReconciliationScansLookaheadDays() {
         FakeQueries queryFake = emptyQueries();
         service(queryFake, new LakeProperties(), NOW, 0, 0).calendar(DATE, DATE, "orders", null);

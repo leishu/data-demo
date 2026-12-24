@@ -28,6 +28,8 @@ public final class DbLocks {
     public static final String DISPATCH = "batch-dispatch";
     public static final String QUERY_QUOTA = "query-quota";
     public static final String LOG_APPEND = "log-append";
+    /** 管道告警评估：跨实例串行归并，避免并发重复建事件/重复通知 */
+    public static final String PIPELINE_ALERT = "pipeline-alert";
 
     private DbLocks() {
     }
@@ -114,6 +116,6 @@ public final class DbLocks {
     }
 
     public static String[] allLocks() {
-        return Arrays.copyOf(new String[]{SUBMIT, DISPATCH, QUERY_QUOTA, LOG_APPEND}, 4);
+        return Arrays.copyOf(new String[]{SUBMIT, DISPATCH, QUERY_QUOTA, LOG_APPEND, PIPELINE_ALERT}, 5);
     }
 }

@@ -832,3 +832,32 @@
   background: rgba(240, 183, 76, 0.2);
   color: var(--warn);
 }
+
+.alerts-card {
+  margin-top: 12px;
+}
+
+.alerts-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.alerts-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.alerts-ops {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.alerts-table {
+  width: 100%;
+}

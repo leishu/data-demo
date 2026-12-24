@@ -33,7 +33,7 @@ class PipelineControllerTest {
     void calendarPassesQueryParamsAndReturnsServiceView() {
         PipelineCalendarView view = calendarView();
         FakeCalendarService service = new FakeCalendarService(view, null);
-        PipelineController controller = new PipelineController(service, Schedulers.immediate());
+        PipelineController controller = new PipelineController(service, null, Schedulers.immediate());
 
         PipelineCalendarView returned = controller.calendar(
                 new PipelineController.CalendarRequest(
@@ -52,7 +52,7 @@ class PipelineControllerTest {
     @Test
     void calendarForwardsRolesForTheDefaultView() {
         FakeCalendarService service = new FakeCalendarService(calendarView(), null);
-        PipelineController controller = new PipelineController(service, Schedulers.immediate());
+        PipelineController controller = new PipelineController(service, null, Schedulers.immediate());
 
         controller.calendar(
                 null, new ApiPrincipal("viewer", List.of("QUERY"))).block();
@@ -63,7 +63,7 @@ class PipelineControllerTest {
     @Test
     void calendarWithoutPrincipalFallsBackToNoRoles() {
         FakeCalendarService service = new FakeCalendarService(calendarView(), null);
-        PipelineController controller = new PipelineController(service, Schedulers.immediate());
+        PipelineController controller = new PipelineController(service, null, Schedulers.immediate());
 
         controller.calendar(null, null).block();
         assertEquals(List.of(), service.roles);
@@ -73,7 +73,7 @@ class PipelineControllerTest {
     void dayPassesDateSourceAndReturnsDetail() {
         PipelineDayView view = dayView();
         FakeCalendarService service = new FakeCalendarService(null, view);
-        PipelineController controller = new PipelineController(service, Schedulers.immediate());
+        PipelineController controller = new PipelineController(service, null, Schedulers.immediate());
 
         PipelineDayView returned = controller.day(LocalDate.parse("2026-12-01"), "orders").block();
 

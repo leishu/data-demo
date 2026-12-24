@@ -20,6 +20,16 @@ const runsError = ref(null)
 const submitError = ref(null)
 const detailError = ref(null)
 let lastJob = null
+let lastSubmitParams = {}
+/** P1 作业参数表单：逻辑日 / 运行类型 / 幂等键（后端 SubmitRequest 已支持，前端不再只发空 body） */
+const submitForm = ref({ logicalDate: '', runKind: 'daily', idempotencyKey: '' })
+/** P1 回填批次：多日 BACKFILL 提交 + 批次进度 */
+const batches = ref([])
+const batchWarnings = ref([])
+const batchError = ref(null)
+const batchesLoading = ref(false)
+const creatingBatch = ref(false)
+const batchForm = ref({ job: '', from: '', to: '', batchKey: '' })
 const submitting = ref(null)
 const canceling = ref(null)
 const activeRun = ref(null)
@@ -50,6 +60,7 @@ const jobCards = computed(() => store.config?.batch?.jobs || [])
 const pipelineJobs = computed(() => jobCards.value.filter((j) => j.group !== 'other'))
 const otherJobs = computed(() => jobCards.value.filter((j) => j.group === 'other'))
 const batchEnabled = computed(() => store.config?.batch?.enabled !== false)
+const backfillJobs = computed(() => jobCards.value.filter((job) => !job.cliOnly))
 const commandTemplate = computed(() => store.config?.batch?.commandTemplate || '—')
 const logText = computed(() => (logTail.value.length ? logTail.value.join('\n') : '暂无日志'))
 /** 未选中时也渲染同样的详情骨架，避免点击时卡片高度突变导致页面闪一下 */
@@ -92,15 +103,49 @@ async function loadRuns() {
   }
 }
 
+/** 校验并整理提交参数：backfill 必须显式逻辑日；幂等键只用字母数字与 . _ : - */
+function collectSubmitParams() {
+  const form = submitForm.value
+  const params = {}
+  if (form.logicalDate) params.logicalDate = form.logicalDate
+  if (form.runKind === 'backfill') params.runKind = 'backfill'
+  if (form.runKind === 'daily') params.runKind = 'daily'
+  if (form.idempotencyKey) {
+    const key = String(form.idempotencyKey).trim()
+    if (!/^[A-Za-z0-9._:-]{1,128}$/.test(key)) {
+      throw new Error('幂等键只能是字母数字与 . _ : -，最长 128 字符')
+    }
+    params.idempotencyKey = key
+  }
+  if (params.runKind === 'backfill' && !params.logicalDate) {
+    throw new Error('回填（backfill）必须选择逻辑日')
+  }
+  return params
+}
+
 async function submit(job) {
   submitting.value = job
-  lastJob = job
   submitError.value = null
+  let params = {}
   try {
-    const run = await api.submitJob(job)
+    params = collectSubmitParams()
+  } catch (e) {
+    // 本地校验失败不是网络/服务端错误：只弹提示，不填 submitError（否则会渲染成带重试按钮的错误框）
+    lastJob = null
+    lastSubmitParams = {}
+    submitError.value = null
+    ElMessage.error(e.message)
+    submitting.value = null
+    return
+  }
+  lastJob = job
+  lastSubmitParams = params
+  try {
+    const run = await api.submitJob(job, params)
     activeRun.value = run
     logTail.value = []
-    ElMessage.success(`已提交 ${job}，运行 ID ${run.id}`)
+    const suffix = params.logicalDate ? `（逻辑日 ${params.logicalDate}）` : ''
+    ElMessage.success(`已提交 ${job}${suffix}，运行 ID ${run.id}`)
     follow(run.id)
     await loadRuns()
   } catch (e) {
@@ -112,7 +157,83 @@ async function submit(job) {
 }
 
 function retrySubmit() {
-  if (lastJob) submit(lastJob)
+  if (!lastJob) return
+  submitting.value = lastJob
+  submitError.value = null
+  api
+    .submitJob(lastJob, lastSubmitParams)
+    .then(async (run) => {
+      activeRun.value = run
+      logTail.value = []
+      ElMessage.success(`已提交 ${lastJob}，运行 ID ${run.id}`)
+      follow(run.id)
+      await loadRuns()
+    })
+    .catch((e) => {
+      submitError.value = e
+      ElMessage.error(e.message || '提交失败')
+    })
+    .finally(() => {
+      submitting.value = null
+    })
+}
+
+async function loadBatches() {
+  if (batchesLoading.value) return
+  batchesLoading.value = true
+  batchError.value = null
+  try {
+    const res = await api.backfillBatches(20)
+    batches.value = res?.batches || []
+    batchWarnings.value = res?.warnings || []
+  } catch (e) {
+    batchError.value = e
+  } finally {
+    batchesLoading.value = false
+  }
+}
+
+async function createBackfillBatch() {
+  const form = batchForm.value
+  if (!form.job) {
+    ElMessage.warning('先选择回填作业')
+    return
+  }
+  if (!form.from || !form.to) {
+    ElMessage.warning('回填批次需要填写起止逻辑日')
+    return
+  }
+  if (form.from > form.to) {
+    ElMessage.error('起始逻辑日不能晚于结束逻辑日')
+    return
+  }
+  const span = Math.round((new Date(`${form.to}T00:00:00Z`) - new Date(`${form.from}T00:00:00Z`)) / 86400000) + 1
+  if (span > 92) {
+    ElMessage.error('回填批次跨度最多 92 天，请分批提交')
+    return
+  }
+  const batchKey = String(form.batchKey || '').trim()
+  if (batchKey && !/^[A-Za-z0-9._:-]{1,128}$/.test(batchKey)) {
+    ElMessage.error('批次键只能是字母数字与 . _ : -，最长 128 字符')
+    return
+  }
+  creatingBatch.value = true
+  batchError.value = null
+  try {
+    const payload = { job: form.job, from: form.from, to: form.to }
+    if (batchKey) payload.batchKey = batchKey
+    const batch = await api.createBackfillBatch(payload)
+    ElMessage.success(`已创建回填批次 ${batch.batchId}（${batch.counts?.total || 0} 天）`)
+    batchForm.value.from = ''
+    batchForm.value.to = ''
+    batchForm.value.batchKey = ''
+    await Promise.all([loadBatches(), loadRuns()])
+  } catch (e) {
+    batchError.value = e
+    ElMessage.error(e.message || '创建回填批次失败')
+  } finally {
+    creatingBatch.value = false
+  }
 }
 
 /** 用户取消：服务端先落 ABORTED 再停子进程 / K8s Job，确认后不再重复弹框 */
@@ -348,7 +469,10 @@ function onVisibility() {
 
 onMounted(async () => {
   await loadConfig()
-  await loadRuns()
+  if (!batchForm.value.job) {
+    batchForm.value.job = backfillJobs.value[0]?.name || ''
+  }
+  await Promise.all([loadRuns(), loadBatches()])
   const target = route.query.run
   if (target) {
     const hit = runs.value.find((r) => r.id === target)
@@ -381,6 +505,32 @@ onUnmounted(() => {
         <span class="faint note">命令模板 <code class="mono">{{ commandTemplate }}</code></span>
       </div>
     </template>
+
+    <div class="param-bar">
+      <span class="param-label">提交参数</span>
+      <el-date-picker
+        v-model="submitForm.logicalDate"
+        type="date"
+        size="small"
+        value-format="YYYY-MM-DD"
+        placeholder="逻辑日（默认 UTC 今天）"
+        :disabled="!batchEnabled"
+        class="param-date"
+      />
+      <el-select v-model="submitForm.runKind" size="small" class="param-select" :disabled="!batchEnabled">
+        <el-option label="日常 daily" value="daily" />
+        <el-option label="回填 backfill" value="backfill" />
+      </el-select>
+      <el-input
+        v-model="submitForm.idempotencyKey"
+        size="small"
+        clearable
+        placeholder="幂等键（可选）"
+        :disabled="!batchEnabled"
+        class="param-key"
+      />
+      <span class="faint note">回填必须带逻辑日；业务写入作业同逻辑日只有一条记录</span>
+    </div>
 
     <el-empty
       v-if="!jobCards.length"
@@ -417,6 +567,126 @@ onUnmounted(() => {
   </el-card>
 
   <ErrorNotice v-if="submitError" :error="submitError" title="作业提交失败" @retry="retrySubmit" />
+
+  <el-card class="backfill-card">
+    <template #header>
+      <div class="card-head">
+        <div class="head-left">
+          <span class="card-title">回填批次</span>
+          <el-tag size="small" effect="light" type="info">多日 BACKFILL 进度</el-tag>
+        </div>
+        <el-button size="small" text :loading="batchesLoading" @click="loadBatches">刷新</el-button>
+      </div>
+    </template>
+
+    <div class="param-bar">
+      <el-select v-model="batchForm.job" size="small" class="param-select" :disabled="!batchEnabled">
+        <el-option v-for="job in backfillJobs" :key="job.name" :label="`${job.name} · ${job.title}`" :value="job.name" />
+      </el-select>
+      <el-date-picker
+        v-model="batchForm.from"
+        type="date"
+        size="small"
+        value-format="YYYY-MM-DD"
+        placeholder="起始逻辑日"
+        :disabled="!batchEnabled"
+        class="param-date"
+      />
+      <span class="faint">→</span>
+      <el-date-picker
+        v-model="batchForm.to"
+        type="date"
+        size="small"
+        value-format="YYYY-MM-DD"
+        placeholder="结束逻辑日"
+        :disabled="!batchEnabled"
+        class="param-date"
+      />
+      <el-input
+        v-model="batchForm.batchKey"
+        size="small"
+        clearable
+        placeholder="批次键（可选）"
+        :disabled="!batchEnabled"
+        class="param-key"
+      />
+      <el-button
+        size="small"
+        type="primary"
+        :loading="creatingBatch"
+        :disabled="!batchEnabled || !backfillJobs.length"
+        @click="createBackfillBatch"
+      >
+        创建回填批次
+      </el-button>
+    </div>
+
+    <el-alert
+      v-for="(warning, index) in batchWarnings"
+      :key="index"
+      class="history-hint"
+      type="warning"
+      :closable="false"
+      show-icon
+      :title="warning"
+    />
+    <ErrorNotice v-if="batchError" :error="batchError" title="回填批次读取失败" @retry="loadBatches" />
+    <el-empty v-else-if="!batches.length" description="还没有回填批次，选择作业与起止逻辑日后创建" />
+    <el-table v-else :data="batches" size="small" row-key="batchId" class="batches">
+      <el-table-column type="expand">
+        <template #default="{ row }">
+          <el-table :data="row.days || []" size="small">
+            <el-table-column label="逻辑日" width="110">
+              <template #default="{ row: day }"><span class="mono faint">{{ day.logicalDate }}</span></template>
+            </el-table-column>
+            <el-table-column label="提交" width="90">
+              <template #default="{ row: day }">
+                <el-tag size="small" effect="light" :type="day.submitStatus === 'REJECTED' ? 'danger' : 'success'">
+                  {{ day.submitStatus === 'REJECTED' ? '被拒' : '已提交' }}
+                </el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="运行状态" width="110">
+              <template #default="{ row: day }">
+                <span :class="day.runStatus ? '' : 'faint'">{{ day.runStatus ? fmtJobStatus(day.runStatus) : '—' }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="运行 ID" min-width="150">
+              <template #default="{ row: day }">
+                <span class="mono faint">{{ day.runId || '—' }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="说明" min-width="160">
+              <template #default="{ row: day }"><span class="faint">{{ day.message || '—' }}</span></template>
+            </el-table-column>
+          </el-table>
+        </template>
+      </el-table-column>
+      <el-table-column label="批次" min-width="190">
+        <template #default="{ row }">
+          <div class="mono">{{ row.batchKey }}</div>
+          <div class="faint note">{{ row.batchId }} · {{ row.createdBy }}</div>
+        </template>
+      </el-table-column>
+      <el-table-column label="作业" width="90">
+        <template #default="{ row }"><span class="mono">{{ row.job }}</span></template>
+      </el-table-column>
+      <el-table-column label="逻辑日区间" width="190">
+        <template #default="{ row }"><span class="mono faint">{{ row.from }} → {{ row.to }}</span></template>
+      </el-table-column>
+      <el-table-column label="进度" min-width="240">
+        <template #default="{ row }">
+          <span class="ok-text">成功 {{ row.counts.succeeded }}</span>
+          <span class="err-text">失败 {{ row.counts.failed }}</span>
+          <span class="warn-text">运行中 {{ row.counts.running }}</span>
+          <span class="faint">排队 {{ row.counts.queued }}</span>
+          <span class="faint">待跑 {{ row.counts.pending }}</span>
+          <span class="faint">被拒 {{ row.counts.rejected }}</span>
+          <span class="faint">/ 共 {{ row.counts.total }} 天</span>
+        </template>
+      </el-table-column>
+    </el-table>
+  </el-card>
 
   <div class="split">
     <el-card>
@@ -616,6 +886,39 @@ onUnmounted(() => {
 
 .note {
   font-size: 11.5px;
+}
+
+.param-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+
+.param-label {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.param-date {
+  width: 160px;
+}
+
+.param-select {
+  width: 150px;
+}
+
+.param-key {
+  width: 180px;
+}
+
+.backfill-card {
+  margin-bottom: 12px;
+}
+
+.batches {
+  width: 100%;
 }
 
 .wrap {

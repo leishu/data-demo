@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus/es/components/message/index.mjs'
 import { Loading } from '@element-plus/icons-vue'
 import { api } from '@/api'
+import { auth } from '@/auth'
 import {
   copyText,
   displayZone,
@@ -74,6 +75,14 @@ const view = ref('')
 const statusFilter = ref('all')
 
 const drawerDate = ref('')
+const alertList = ref(null)
+const alertsLoading = ref(false)
+const alertsError = ref(null)
+let alertsSeq = 0
+let alertsAbort = null
+const alertEvaluating = ref(false)
+const ackingAlert = ref(null)
+const canBatch = computed(() => (auth.roles || []).includes('BATCH'))
 const detail = ref(null)
 const detailLoading = ref(false)
 const detailError = ref(null)
@@ -535,6 +544,8 @@ async function load({ abortInFlight = true } = {}) {
     }
     if (error.value) error.value = null
     scheduleIncompleteRetry(data)
+    // 告警历史跟当前日历窗口/源保持一致；轮询时也顺带刷新未消解告警
+    loadAlerts()
   } catch (e) {
     // 主动取消不算失败
     if (e?.name === 'AbortError' || seq !== calendarSeq) return
@@ -705,6 +716,94 @@ function openRow(row) {
   openDrawer(row.date)
 }
 
+async function loadAlerts() {
+  if (typeof api.pipelineAlerts !== 'function') return
+  alertsAbort?.abort()
+  const seq = ++alertsSeq
+  const controller = new AbortController()
+  alertsAbort = controller
+  alertsLoading.value = true
+  alertsError.value = null
+  try {
+    const data = await api.pipelineAlerts({
+      from: calendar.value?.from,
+      to: calendar.value?.to,
+      source: calendar.value?.source,
+      limit: 50
+    }, controller.signal)
+    if (seq !== alertsSeq) return false
+    alertList.value = data
+    return true
+  } catch (e) {
+    if (e?.name === 'AbortError' || seq !== alertsSeq) return false
+    alertsError.value = e
+    return false
+  } finally {
+    if (seq === alertsSeq) {
+      alertsLoading.value = false
+      alertsAbort = null
+    }
+  }
+}
+
+async function evaluateAlerts() {
+  if (alertEvaluating.value) return
+  alertEvaluating.value = true
+  alertsError.value = null
+  try {
+    const result = await api.evaluatePipelineAlerts()
+    const refreshed = await loadAlerts()
+    const warnings = result?.warnings || []
+    if (warnings.length) {
+      ElMessage.warning(`评估已执行但存在降级：${warnings[0]}`)
+      return
+    }
+    if (!refreshed) {
+      ElMessage.warning('评估完成，但告警列表刷新失败')
+      return
+    }
+    ElMessage.success(`告警已重新评估（当前窗口未消解 ${(alertList.value?.counts?.open || 0) + (alertList.value?.counts?.acked || 0)} 条）`)
+  } catch (e) {
+    alertsError.value = e
+    ElMessage.error(e.message || '告警评估失败')
+  } finally {
+    alertEvaluating.value = false
+  }
+}
+
+async function ackAlert(id) {
+  if (ackingAlert.value || !id) return
+  ackingAlert.value = id
+  try {
+    await api.ackPipelineAlert(id)
+    ElMessage.success('告警已确认')
+    await loadAlerts()
+  } catch (e) {
+    ElMessage.error(e.message || '确认失败')
+  } finally {
+    ackingAlert.value = null
+  }
+}
+
+function alertStatusLabel(status) {
+  return { OPEN: '未确认', ACKED: '已确认', RESOLVED: '已消解' }[status] || status || '—'
+}
+
+function alertStatusType(status) {
+  return { OPEN: 'danger', ACKED: 'warning', RESOLVED: 'success' }[status] || 'info'
+}
+
+function alertTypeLabel(type) {
+  return {
+    OVERDUE: '应到未到',
+    LAYER_MISSING: '层断链',
+    LAYER_PARTIAL: '层有残差',
+    JOB_FAILED: '作业失败',
+    DQ_FAILED: '质量失败',
+    SCAN_REMINDER: '未扫描'
+  }[type] || type || '—'
+}
+
 function reloadDetail() {
   if (drawerDate.value) loadDetail(drawerDate.value)
 }
@@ -781,6 +880,8 @@ onUnmounted(() => {
   calendarAbort?.abort()
   detailSeq += 1
   detailAbort?.abort()
+  alertsSeq += 1
+  alertsAbort?.abort()
   document.removeEventListener('visibilitychange', onVisibility)
 })
 
@@ -1473,6 +1574,108 @@ class="faint"
         </el-table>
       </el-card>
     </template>
+
+    <el-card class="alerts-card">
+      <template #header>
+        <div class="alerts-head">
+          <div class="alerts-title">
+            <span class="card-title">告警历史</span>
+            <el-tag v-if="alertList" size="small" effect="light" type="danger">
+              未确认 {{ alertList.counts?.open || 0 }}
+            </el-tag>
+            <el-tag v-if="alertList" size="small" effect="light" type="warning">
+              已确认 {{ alertList.counts?.acked || 0 }}
+            </el-tag>
+            <el-tag v-if="alertList" size="small" effect="light" type="success">
+              已消解 {{ alertList.counts?.resolved || 0 }}
+            </el-tag>
+            <span v-if="alertList" class="faint note">
+              后台评估每 {{ alertList.evaluationSeconds }}s 一次{{ alertList.evaluateEnabled ? '' : '（当前已关闭）' }}
+            </span>
+          </div>
+          <div class="alerts-ops">
+            <el-button size="small" text :loading="alertsLoading" @click="loadAlerts">刷新</el-button>
+            <el-button
+              v-if="canBatch"
+              size="small"
+              text
+              type="primary"
+              :loading="alertEvaluating"
+              :disabled="alertList && alertList.evaluateEnabled === false"
+              @click="evaluateAlerts"
+            >
+              立即评估
+            </el-button>
+          </div>
+        </div>
+      </template>
+
+      <el-alert
+        v-for="(warning, index) in alertList?.warnings || []"
+        :key="index"
+        type="warning"
+        :closable="false"
+        show-icon
+        :title="warning"
+      />
+      <ErrorNotice v-if="alertsError" :error="alertsError" title="告警历史读取失败" @retry="loadAlerts" />
+      <el-empty
+        v-else-if="!alertList?.alerts?.length"
+        :description="alertsLoading ? '正在读取告警历史…' : '当前查询窗口内没有告警事件'"
+      />
+      <el-table v-else :data="alertList.alerts" size="small" class="alerts-table">
+        <el-table-column label="业务日" width="104">
+          <template #default="{ row }"><span class="mono faint">{{ row.logicalDate }}</span></template>
+        </el-table-column>
+        <el-table-column label="类型" width="104">
+          <template #default="{ row }">
+            <el-tag size="small" effect="light" :type="row.severity === 'CRITICAL' ? 'danger' : 'warning'">
+              {{ alertTypeLabel(row.type) }}
+            </el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="层" width="84">
+          <template #default="{ row }"><span class="mono faint">{{ row.layer || '—' }}</span></template>
+        </el-table-column>
+        <el-table-column label="状态" width="90">
+          <template #default="{ row }">
+            <el-tag size="small" effect="light" :type="alertStatusType(row.status)">
+              {{ alertStatusLabel(row.status) }}
+            </el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="责任人" width="104">
+          <template #default="{ row }"><span class="faint">{{ row.owner || '—' }}</span></template>
+        </el-table-column>
+        <el-table-column label="说明" min-width="240">
+          <template #default="{ row }">
+            <div>{{ row.message }}</div>
+            <div v-if="row.detail" class="faint note">{{ row.detail }}</div>
+          </template>
+        </el-table-column>
+        <el-table-column label="最近出现" width="104">
+          <template #default="{ row }"><span class="faint">{{ fmtMinute(row.lastSeenMs) }}</span></template>
+        </el-table-column>
+        <el-table-column label="通知" width="96">
+          <template #default="{ row }"><span class="faint">{{ row.notifyStatus || '—' }}</span></template>
+        </el-table-column>
+        <el-table-column label="操作" width="88">
+          <template #default="{ row }">
+            <el-button
+              v-if="row.status === 'OPEN' && canBatch"
+              size="small"
+              text
+              type="primary"
+              :loading="ackingAlert === row.id"
+              @click="ackAlert(row.id)"
+            >
+              确认
+            </el-button>
+            <span v-else class="faint note">{{ row.ackedBy ? `by ${row.ackedBy}` : '—' }}</span>
+          </template>
+        </el-table-column>
+      </el-table>
+    </el-card>
 
     <PipelineDayDrawer
       :open="drawerOpen"

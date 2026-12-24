@@ -464,6 +464,38 @@ public class PipelineCalendarService {
         return cached(key);
     }
 
+    /**
+     * 绕过缓存直接读一次当前事实（供告警评估使用）。
+     *
+     * <p>与 {@link #calendar} 的窗口/角色默认规则完全一致，但不读也不写进程内缓存；
+     * 手动「立即评估」与后台周期评估必须看到刚恢复/刚出现的事实，不能接受 120s 缓存延迟。</p>
+     */
+    public PipelineCalendarView calendarFresh(
+            LocalDate fromRaw,
+            LocalDate toRaw,
+            String sourceRaw,
+            String axisRaw,
+            String viewRaw,
+            List<String> roles) {
+        LocalDate today = todayInDisplayZone();
+        PipelineView view = view(viewRaw, roles);
+        LocalDate to;
+        LocalDate from;
+        if (view == PipelineView.CALENDAR && fromRaw == null && toRaw == null) {
+            from = today.withDayOfMonth(1);
+            to = today.withDayOfMonth(today.lengthOfMonth());
+        } else {
+            to = toRaw == null ? today : toRaw;
+            from = fromRaw == null
+                    ? (view == PipelineView.CALENDAR ? to.withDayOfMonth(1) : to.minusDays(13))
+                    : fromRaw;
+        }
+        validateRange(from, to);
+        String source = source(sourceRaw);
+        PipelineAxis axis = axis(axisRaw);
+        return load(new CacheKey(source, from, to, axis, view)).view();
+    }
+
     /** 单日详情；返回四层、RUN/DQ、bronze 批次和一条可复制的后续命令。 */
     public PipelineDayView day(
             LocalDate dateRaw,

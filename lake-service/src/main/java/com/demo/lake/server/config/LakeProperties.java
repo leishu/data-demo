@@ -89,7 +89,7 @@ public class LakeProperties {
     @Getter
     @Setter
     public static class Batch {
-        /** 关掉后 /api/batch/** 一律 403，适合只读环境 */
+        /** 关掉后拦截新提交/回填批次创建（403 BATCH_DISABLED）；列表/详情/取消等只读与运维接口不直接拦截 */
         private boolean enabled = true;
         /** {job} 会被替换成作业名；生产可换成 spark-submit --class ... 的完整命令 */
         private String commandTemplate = "bin/dev-batch.sh --job {job}";
@@ -307,6 +307,18 @@ public class LakeProperties {
         private int arrivalDeadlineHour = 6;
         /** lateMissing 在 D + 这个天数当天及之前仍为灰，下一天起才判 PARTIAL；0 = D 当天灰、D+1 起判。 */
         private int reconcileGraceDays = 2;
+        /** 是否开启 SLA / 缺数 / 作业失败告警的事件化（后台评估 + 历史留存 + 通知） */
+        private boolean alertEnabled = true;
+        /** 告警评估周期（秒）；<=0 按 300 秒兜底，正数下限 30 秒，避免把 Trino 打爆 */
+        private int alertEvaluationSeconds = 300;
+        /** 每次评估回看的业务日天数（含今天） */
+        private int alertWindowDays = 14;
+        /** 告警通知 Webhook 地址；留空时只写日志与告警历史，不发起外部通知 */
+        private String alertWebhookUrl = "";
+        /** 告警 webhook 超时（毫秒） */
+        private int alertWebhookTimeoutMs = 3000;
+        /** 告警责任人路由：告警类型 -> 责任人；缺省键 default 兜底，仍缺省为 data-ops */
+        private Map<String, String> alertOwners = new HashMap<>();
     }
 
     /**

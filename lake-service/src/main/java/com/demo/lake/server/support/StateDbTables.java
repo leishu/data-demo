@@ -23,6 +23,11 @@ public final class StateDbTables {
     public static final String QUERY_COUNTERS = "lake_batch.query_counters";
     public static final String BATCH_COUNTERS = "lake_batch.batch_counters";
     public static final String PIPELINE_LOCKS = "lake_batch.batch_pipeline_locks";
+    /** 到达与处理监控告警事件（P1）：按 fingerprint 归并、条件消失后 RESOLVED */
+    public static final String PIPELINE_ALERTS = "lake_batch.pipeline_alerts";
+    /** 回填批次与每日运行明细（P1） */
+    public static final String BACKFILL_BATCHES = "lake_batch.backfill_batches";
+    public static final String BACKFILL_BATCH_RUNS = "lake_batch.backfill_batch_runs";
     /** 自助查询门户的个人收藏：按 actor 隔离，不跨用户展示 */
     public static final String QUERY_FAVORITES = "lake_batch.query_favorites";
     public static final String QUERY_TEXT = "lake_audit.query_text";

@@ -51,6 +51,13 @@ public final class StateDbDdl {
     private static final String QUERY_TEXT = "sql/state/50_query_text.sql";
     private static final String AUDIT_EVENTS = "sql/state/51_audit_events.sql";
     private static final String AUDIT_EVENTS_INDEXES = "sql/state/52_audit_events_indexes.sql";
+    private static final String PIPELINE_ALERTS = "sql/state/53_pipeline_alerts.sql";
+    private static final String BACKFILL_BATCHES = "sql/state/54_backfill_batches.sql";
+    private static final String BACKFILL_BATCH_RUNS = "sql/state/55_backfill_batch_runs.sql";
+    private static final String PIPELINE_ALERTS_FINGERPRINT_INDEX =
+            "sql/state/56_pipeline_alerts_fingerprint_index.sql";
+    private static final String PIPELINE_ALERTS_WINDOW_INDEX =
+            "sql/state/57_pipeline_alerts_window_index.sql";
     private static final String RESTORE_RESET = "sql/state/60_restore_reset.sql";
 
     private static final List<String> ALL = Collections.unmodifiableList(Arrays.asList(
@@ -62,7 +69,9 @@ public final class StateDbDdl {
             BATCH_RUNS_ADD_LOGICAL_DATE, BATCH_RUNS_ADD_RUN_KIND,
             BATCH_LOG_LINES, BATCH_RUNS_ADD_FAILURE_CLASS, BATCH_RUNS_LOGICAL_INDEX,
             BATCH_RUNS_ADD_RUN_SEQ, BATCH_RUNS_DROP_LEGACY_LOGICAL_INDEX,
-            PIPELINE_LOCKS, QUERY_FAVORITES, QUERY_TEXT, AUDIT_EVENTS, AUDIT_EVENTS_INDEXES, RESTORE_RESET));
+            PIPELINE_LOCKS, QUERY_FAVORITES, QUERY_TEXT, AUDIT_EVENTS, AUDIT_EVENTS_INDEXES,
+            PIPELINE_ALERTS, BACKFILL_BATCHES, BACKFILL_BATCH_RUNS,
+            PIPELINE_ALERTS_FINGERPRINT_INDEX, PIPELINE_ALERTS_WINDOW_INDEX, RESTORE_RESET));
 
     private StateDbDdl() {
     }
@@ -186,6 +195,26 @@ public final class StateDbDdl {
 
     public static String queryFavorites() {
         return one(QUERY_FAVORITES);
+    }
+
+    public static String pipelineAlerts() {
+        return one(PIPELINE_ALERTS);
+    }
+
+    public static String backfillBatches() {
+        return one(BACKFILL_BATCHES);
+    }
+
+    public static String backfillBatchRuns() {
+        return one(BACKFILL_BATCH_RUNS);
+    }
+
+    public static String pipelineAlertsFingerprintIndex() {
+        return one(PIPELINE_ALERTS_FINGERPRINT_INDEX);
+    }
+
+    public static String pipelineAlertsWindowIndex() {
+        return one(PIPELINE_ALERTS_WINDOW_INDEX);
     }
 
     public static String queryText() {

@@ -1,0 +1,1736 @@
+<!doctype html>
+<!-- 原型说明：开发交接条目见 docs/数据到达与处理运维监控开发交接说明.md（PRD §3.4 数据到达与处理运维监控；数据为模拟） -->
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>原型 · 数据到达与处理运维监控</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0a0d12;
+      --panel: #11161e;
+      --panel-2: #151c26;
+      --panel-3: #1a2230;
+      --border: #232c3a;
+      --border-soft: #1b2330;
+      --text: #e7ecf4;
+      --muted: #8b95a7;
+      --faint: #5a6474;
+      --accent: #5aa2f0;
+      --accent-weak: rgba(90, 162, 240, 0.13);
+      --ok: #3ddc97;
+      --ok-weak: rgba(61, 220, 151, 0.12);
+      --warn: #f0b74c;
+      --warn-weak: rgba(240, 183, 76, 0.12);
+      --err: #ff6f6f;
+      --err-weak: rgba(255, 111, 111, 0.1);
+      --gray: #7c8798;
+      --violet: #b18cff;
+      --radius: 10px;
+      --font: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
+        "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+      --mono: ui-monospace, SFMono-Regular, "JetBrains Mono", Menlo, Consolas,
+        "Liberation Mono", monospace;
+    }
+    * { box-sizing: border-box; }
+    html, body { height: 100%; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      font: 14px/1.6 var(--font);
+      -webkit-font-smoothing: antialiased;
+    }
+    button, input, select, textarea { font: inherit; color: inherit; }
+    button { cursor: pointer; }
+    ::-webkit-scrollbar { width: 8px; height: 8px; }
+    ::-webkit-scrollbar-thumb { background: #2a3444; border-radius: 99px; }
+    ::-webkit-scrollbar-track { background: transparent; }
+
+    /* ---------- 控制台外壳（沿用 self-service-query.html / AppShell） ---------- */
+    .rp-app {
+      display: grid;
+      grid-template-columns: 220px minmax(0, 1fr);
+      height: 100vh;
+      height: 100dvh;
+      overflow: hidden;
+    }
+    .rp-sidebar {
+      display: flex; flex-direction: column; gap: 16px;
+      padding: 18px 12px;
+      border-right: 1px solid var(--border);
+      background: linear-gradient(180deg, #0e131b 0%, #0a0d12 100%);
+      min-height: 0; overflow: auto;
+    }
+    .rp-brand { display: flex; align-items: center; gap: 10px; padding: 4px 8px; }
+    .rp-brand-mark {
+      width: 30px; height: 30px; flex: none; border-radius: 8px;
+      background: var(--accent-weak); color: var(--accent);
+      display: grid; place-items: center;
+    }
+    .rp-brand-text { display: flex; flex-direction: column; line-height: 1.15; }
+    .rp-brand-text strong { font-size: 14px; letter-spacing: .01em; }
+    .rp-brand-text span {
+      font-size: 11px; color: var(--faint); letter-spacing: .14em; text-transform: uppercase;
+    }
+    .rp-nav { display: flex; flex-direction: column; gap: 2px; }
+    .rp-nav-item {
+      display: flex; align-items: center; gap: 8px;
+      padding: 9px 10px; border-radius: 8px;
+      color: #a4aebd; font-size: 13px; text-decoration: none;
+      border: 1px solid transparent; background: none; text-align: left; width: 100%;
+    }
+    .rp-nav-item .idx {
+      width: 14px; text-align: center; font-family: var(--mono);
+      font-size: 11px; color: var(--faint);
+    }
+    .rp-nav-item.active {
+      color: var(--accent); background: var(--accent-weak);
+      border-color: rgba(90, 162, 240, .25);
+    }
+    .rp-nav-item.active .idx { color: var(--accent); }
+    .rp-sidebar-foot {
+      margin-top: auto; padding: 10px; border-top: 1px solid var(--border-soft);
+      color: var(--faint); font-size: 11.5px; line-height: 1.8;
+    }
+    .rp-sidebar-foot code { color: var(--muted); font-family: var(--mono); font-size: 11px; }
+
+    .rp-main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+    .rp-topbar {
+      min-height: 66px; flex: none; display: flex; align-items: center;
+      justify-content: space-between; gap: 16px; padding: 10px 22px;
+      border-bottom: 1px solid var(--border);
+      background: rgba(10, 13, 18, .86);
+    }
+    .rp-topbar h1 { margin: 0; font-size: 15px; font-weight: 600; }
+    .rp-topbar p { margin: 2px 0 0; font-size: 11.5px; color: var(--muted); }
+    .rp-topbar-right { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .rp-chip {
+      display: inline-flex; align-items: center; gap: 5px;
+      padding: 3px 8px; border-radius: 99px; font-size: 11.5px;
+      border: 1px solid var(--border); color: var(--muted); background: var(--panel);
+    }
+    .rp-chip.primary { color: var(--accent); border-color: rgba(90, 162, 240, .35); background: var(--accent-weak); }
+    .rp-chip.ok { color: var(--ok); border-color: rgba(61, 220, 151, .3); }
+    .rp-chip.warn { color: var(--warn); border-color: rgba(240, 183, 76, .3); }
+    .rp-chip .dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+    .rp-proto-flag {
+      font-family: var(--mono); font-size: 10.5px; letter-spacing: .04em;
+      padding: 3px 8px; border-radius: 6px;
+      background: #2a2112; color: var(--warn); border: 1px solid #4a3a1a;
+    }
+
+    .rp-view { flex: 1; min-height: 0; overflow: auto; padding: 16px 22px 110px; }
+
+    /* 演示控制条 */
+    .demo-bar {
+      flex: none; display: flex; align-items: center; gap: 16px; flex-wrap: wrap;
+      padding: 9px 22px; border-bottom: 1px solid var(--border-soft);
+      background: var(--panel); font-size: 11.5px;
+    }
+    .demo-group { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+    .demo-group > span { color: var(--faint); margin-right: 2px; }
+    .demo-btn {
+      padding: 3px 9px; border-radius: 6px; font-size: 11.5px;
+      border: 1px solid var(--border); background: var(--panel-2); color: var(--muted);
+    }
+    .demo-btn.on { color: var(--accent); border-color: rgba(90, 162, 240, .4); background: var(--accent-weak); }
+    .demo-btn.err.on { color: var(--err); border-color: rgba(255, 111, 111, .4); background: rgba(255, 111, 111, .1); }
+
+    /* ---------- 通用元件 ---------- */
+    .rp-card {
+      background: var(--panel); border: 1px solid var(--border);
+      border-radius: var(--radius); padding: 16px;
+    }
+    .rp-card + .rp-card { margin-top: 14px; }
+    .rp-card-head {
+      display: flex; align-items: center; justify-content: space-between;
+      gap: 12px; margin-bottom: 12px; flex-wrap: wrap;
+    }
+    .rp-card-head h3 { margin: 0; font-size: 13px; font-weight: 600; }
+    .head-left { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .rp-faint { color: var(--faint); font-size: 11.5px; }
+    .rp-muted { color: var(--muted); }
+    .rp-mono { font-family: var(--mono); }
+    .rp-tag {
+      display: inline-flex; align-items: center; gap: 4px;
+      padding: 2px 7px; border-radius: 5px; font-size: 10.5px;
+      border: 1px solid var(--border); color: var(--muted); background: var(--panel-2);
+      white-space: nowrap;
+    }
+    .rp-tag.accent { color: var(--accent); border-color: rgba(90, 162, 240, .35); background: var(--accent-weak); }
+    .rp-tag.ok { color: var(--ok); border-color: rgba(61, 220, 151, .3); }
+    .rp-tag.warn { color: var(--warn); border-color: rgba(240, 183, 76, .35); background: var(--warn-weak); }
+    .rp-tag.err { color: var(--err); border-color: rgba(255, 111, 111, .35); background: var(--err-weak); }
+    .rp-tag.violet { color: var(--violet); border-color: rgba(177, 140, 255, .35); }
+    .rp-btn {
+      display: inline-flex; align-items: center; gap: 6px;
+      padding: 6px 12px; border-radius: 7px; font-size: 12px;
+      border: 1px solid var(--border); background: var(--panel-2); color: var(--text);
+    }
+    .rp-btn:hover { border-color: #344154; background: var(--panel-3); }
+    .rp-btn.primary {
+      border-color: rgba(90, 162, 240, .45);
+      background: linear-gradient(180deg, #4d93dc, #3c7fc7); color: #fff; font-weight: 600;
+    }
+    .rp-btn.primary:hover { filter: brightness(1.08); }
+    .rp-btn.sm { padding: 3px 9px; font-size: 11.5px; }
+    .rp-btn.text { border-color: transparent; background: transparent; color: var(--muted); }
+    .rp-btn:disabled { opacity: .5; cursor: not-allowed; }
+    .rp-btn.on { color: var(--accent); border-color: rgba(90, 162, 240, .4); background: var(--accent-weak); }
+    .rp-select, .rp-input {
+      padding: 5px 9px; border-radius: 6px; font-size: 12px;
+      border: 1px solid var(--border); background: var(--panel-2); color: var(--text);
+    }
+    .rp-note {
+      margin-top: 12px; padding: 8px 11px; border-radius: 7px;
+      border: 1px solid var(--border-soft); background: var(--panel-2);
+      color: var(--muted); font-size: 11.5px; line-height: 1.7;
+    }
+    .rp-note.warn { border-color: rgba(240, 183, 76, .28); background: rgba(240, 183, 76, .08); color: #e6c78d; }
+    .rp-note.accent { border-color: rgba(90, 162, 240, .28); background: rgba(90, 162, 240, .07); color: #a9c9ec; }
+    .rp-note.err { border-color: rgba(255, 111, 111, .28); background: rgba(255, 111, 111, .07); color: #f1b0b0; }
+    .rp-note code { font-family: var(--mono); font-size: 11px; color: #cfe0f5; }
+    .p1-banner {
+      display: flex; align-items: center; justify-content: space-between; gap: 12px;
+      padding: 10px 14px; margin-bottom: 14px; border-radius: 8px;
+      border: 1px dashed rgba(177, 140, 255, .45); background: rgba(177, 140, 255, .08);
+      color: #d5c4ff; font-size: 12px;
+    }
+    .spacer { margin-left: auto; }
+    .error-box {
+      border: 1px solid rgba(255, 111, 111, .35); background: rgba(255, 111, 111, .07);
+      border-radius: 8px; padding: 12px 14px;
+    }
+    .error-box .ecode { font-family: var(--mono); font-size: 11.5px; color: var(--err); font-weight: 600; }
+    .error-box .emsg { font-size: 13px; margin: 4px 0 2px; }
+    .error-box .ehint { font-size: 11.5px; color: var(--muted); }
+    .error-box .etrace { font-family: var(--mono); font-size: 10.5px; color: var(--faint); margin-top: 6px; }
+    .raw {
+      margin: 10px 0 0; padding: 12px; border-radius: 8px;
+      border: 1px solid var(--border); background: #0c1118;
+      color: #cfe0f5; font: 11.5px/1.65 var(--mono); overflow: auto; max-height: 240px;
+      white-space: pre-wrap; word-break: break-all;
+    }
+
+    /* ---------- 告警条 ---------- */
+    .alert-stack { display: flex; flex-direction: column; gap: 8px; margin-bottom: 12px; }
+    .alert {
+      display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+      padding: 9px 12px; border-radius: 8px; font-size: 12px;
+      border: 1px solid rgba(240, 183, 76, .32); background: rgba(240, 183, 76, .08); color: #ecd3a3;
+    }
+    .alert.err { border-color: rgba(255, 111, 111, .35); background: rgba(255, 111, 111, .08); color: #f3b8b8; }
+    .alert .alert-title { font-weight: 600; }
+    .alert .alert-detail { color: var(--muted); font-size: 11.5px; }
+    .alert .date-chip {
+      padding: 2px 7px; border-radius: 5px; font-family: var(--mono); font-size: 11px;
+      border: 1px solid currentColor; background: transparent; color: inherit;
+    }
+    .alert .date-chip:hover { background: rgba(255, 255, 255, .08); }
+
+    /* ---------- 状态条 ---------- */
+    .strip {
+      display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: 14px;
+      padding: 14px 16px; border: 1px solid var(--border); border-radius: var(--radius);
+      background: linear-gradient(180deg, #121923, #10151d);
+      margin-bottom: 14px;
+    }
+    .strip-main { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+    .strip-title { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 12px; color: var(--muted); }
+    .strip-title strong { color: var(--text); font-size: 13px; }
+    .strip-line { display: flex; flex-wrap: wrap; gap: 6px 16px; font-size: 12px; color: var(--muted); }
+    .strip-line b { color: var(--text); font-weight: 500; }
+    .strip-side { display: flex; flex-direction: column; gap: 7px; align-items: flex-end; text-align: right; }
+    .strip-side .strip-line { justify-content: flex-end; }
+    .strip-meta { display: flex; gap: 6px 14px; flex-wrap: wrap; font-size: 11px; color: var(--faint); margin-top: 4px; }
+    @media (max-width: 1100px) { .strip { grid-template-columns: 1fr; } .strip-side { align-items: flex-start; text-align: left; } .strip-side .strip-line { justify-content: flex-start; } }
+
+    /* ---------- KPI ---------- */
+    .kpi-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-bottom: 14px; }
+    @media (max-width: 1100px) { .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+    .kpi {
+      text-align: left; display: flex; flex-direction: column; gap: 6px;
+      padding: 13px 14px; border-radius: var(--radius);
+      border: 1px solid var(--border); background: var(--panel); color: var(--text);
+    }
+    .kpi:hover { border-color: #344154; }
+    .kpi.active { border-color: rgba(90, 162, 240, .5); background: rgba(90, 162, 240, .06); }
+    .kpi.kpi-danger .kpi-value { color: var(--warn); }
+    .kpi.kpi-danger.has-overdue .kpi-value { color: var(--err); }
+    .kpi-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; color: var(--muted); }
+    .kpi-head .scope { font-size: 10.5px; color: var(--faint); }
+    .kpi-value { font-size: 24px; line-height: 1.2; font-weight: 650; font-family: var(--mono); letter-spacing: -.01em; }
+    .kpi-sub { display: flex; flex-direction: column; gap: 2px; font-size: 11px; color: var(--muted); }
+    .kpi-sub span:last-child { color: var(--faint); font-size: 10.5px; }
+
+    /* ---------- 残差说明 ---------- */
+    .residual-help {
+      border: 1px solid var(--border-soft); border-radius: 8px; background: var(--panel-2);
+      padding: 8px 12px; margin-bottom: 14px; font-size: 11.5px; color: var(--muted);
+    }
+    .residual-help summary { cursor: pointer; color: #b9c5d8; }
+    .residual-help[open] summary { margin-bottom: 6px; }
+
+    /* ---------- 状态色块 ---------- */
+    .st {
+      display: inline-flex; align-items: center; gap: 4px;
+      padding: 2px 7px; border-radius: 5px; font-size: 10.5px; font-family: var(--mono);
+      border: 1px solid transparent; white-space: nowrap;
+    }
+    .st.ok { color: var(--ok); background: var(--ok-weak); border-color: rgba(61, 220, 151, .3); }
+    .st.partial { color: var(--warn); background: var(--warn-weak); border-color: rgba(240, 183, 76, .35); }
+    .st.missing { color: var(--err); background: var(--err-weak); border-color: rgba(255, 111, 111, .35); }
+    .st.nodata { color: #8d98a9; background: rgba(124, 135, 152, .12); border-color: rgba(124, 135, 152, .3); }
+    .st.unknown {
+      color: #c2cad8; border-color: rgba(154, 165, 183, .45);
+      background: repeating-linear-gradient(135deg, rgba(154, 165, 183, .16) 0 5px, rgba(154, 165, 183, .05) 5px 10px);
+    }
+    .st.future { color: var(--faint); border-style: dashed; border-color: var(--faint); background: transparent; }
+
+    /* ---------- 时间轴 / 矩阵 ---------- */
+    .axis-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .seg { display: inline-flex; border: 1px solid var(--border); border-radius: 7px; overflow: hidden; }
+    .seg button {
+      border: none; background: var(--panel-2); color: var(--muted);
+      padding: 4px 10px; font-size: 11.5px;
+    }
+    .seg button + button { border-left: 1px solid var(--border); }
+    .seg button.on { background: var(--accent-weak); color: var(--accent); }
+    .matrix-wrap { overflow: auto; border: 1px solid var(--border-soft); border-radius: 8px; }
+    table.grid { width: 100%; border-collapse: collapse; font-size: 12px; }
+    table.grid th, table.grid td {
+      padding: 7px 10px; border-bottom: 1px solid var(--border-soft); text-align: left;
+      white-space: nowrap;
+    }
+    table.grid th {
+      position: sticky; top: 0; z-index: 1;
+      background: var(--panel-2); color: var(--muted); font-weight: 600;
+      border-bottom: 1px solid var(--border);
+    }
+    table.grid tr:last-child td { border-bottom: none; }
+    table.grid tr:hover td { background: rgba(90, 162, 240, .05); }
+    table.grid td.clickable { cursor: pointer; }
+    table.grid tr.future-row td { color: var(--faint); }
+    table.grid .num { text-align: right; font-family: var(--mono); }
+    table.grid .col-sub { display: block; font-size: 10px; color: var(--faint); font-family: var(--mono); font-weight: 400; }
+    .cell-pair { display: inline-flex; align-items: center; gap: 4px; }
+    .layer-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+    @media (max-width: 900px) { .layer-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+    .layer-box { padding: 10px; border: 1px solid var(--border-soft); border-radius: 8px; background: var(--panel-2); }
+    .layer-box .lb-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 5px; }
+    .layer-box .lb-title { font-family: var(--mono); font-size: 11.5px; color: var(--muted); }
+    .layer-box .lb-num { font-size: 12px; }
+    .layer-box .lb-sub { font-size: 10.5px; color: var(--faint); margin-top: 3px; line-height: 1.5; }
+
+    /* ---------- 月历 ---------- */
+    .cal-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 6px; }
+    .cal-head { text-align: center; font-size: 11px; color: var(--faint); padding: 2px 0 5px; }
+    .cal-cell {
+      min-height: 88px; padding: 7px 8px; border-radius: 8px;
+      border: 1px solid var(--border-soft); background: var(--panel-2);
+      display: flex; flex-direction: column; gap: 4px; text-align: left;
+      color: var(--text); position: relative;
+    }
+    .cal-cell:hover { border-color: #344154; }
+    .cal-cell.null { background: transparent; border-style: dashed; border-color: var(--border-soft); cursor: default; opacity: .45; }
+    .cal-cell.future { border-style: dashed; opacity: .6; }
+    .cal-cell .cal-day { font-family: var(--mono); font-size: 11.5px; color: var(--muted); display: flex; align-items: center; justify-content: space-between; }
+    .cal-cell .cal-dot { width: 9px; height: 9px; border-radius: 50%; }
+    .cal-cell.ok { border-color: rgba(61, 220, 151, .22); }
+    .cal-cell.ok .cal-dot { background: var(--ok); }
+    .cal-cell.partial { border-color: rgba(240, 183, 76, .35); background: rgba(240, 183, 76, .06); }
+    .cal-cell.partial .cal-dot { background: var(--warn); }
+    .cal-cell.missing { border-color: rgba(255, 111, 111, .38); background: rgba(255, 111, 111, .06); }
+    .cal-cell.missing .cal-dot { background: var(--err); }
+    .cal-cell.nodata .cal-dot { background: var(--gray); }
+    .cal-cell.unknown { border-style: dashed; border-color: rgba(154, 165, 183, .45); }
+    .cal-cell.unknown .cal-dot { background: #aab3c2; }
+    .cal-cell .cal-status { font-size: 10.5px; color: var(--muted); }
+    .cal-cell .cal-badges { display: flex; gap: 3px; flex-wrap: wrap; margin-top: auto; }
+    .cal-badge { font-size: 9.5px; padding: 1px 4px; border-radius: 4px; border: 1px solid var(--border); color: var(--muted); font-family: var(--mono); }
+    .cal-badge.fail { color: var(--err); border-color: rgba(255, 111, 111, .35); }
+    .cal-badge.dq { color: var(--warn); border-color: rgba(240, 183, 76, .35); }
+    .cal-badge.overdue { color: #fff; background: rgba(255, 111, 111, .55); border-color: transparent; }
+
+    /* ---------- 筛选条 ---------- */
+    .filter-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-bottom: 10px; }
+    .filter-btn {
+      padding: 3px 9px; border-radius: 99px; font-size: 11.5px;
+      border: 1px solid var(--border); background: var(--panel-2); color: var(--muted);
+    }
+    .filter-btn.on { color: var(--accent); border-color: rgba(90, 162, 240, .4); background: var(--accent-weak); }
+
+    /* ---------- 抽屉 ---------- */
+    .drawer-mask {
+      position: fixed; inset: 0; z-index: 30; background: rgba(0, 0, 0, .5);
+      display: flex; justify-content: flex-end;
+    }
+    .drawer {
+      width: min(720px, 100vw); height: 100%; overflow: auto;
+      background: #0e131b; border-left: 1px solid var(--border);
+      box-shadow: -18px 0 50px rgba(0, 0, 0, .45); padding: 16px 18px 90px;
+    }
+    .drawer-head {
+      display: flex; align-items: flex-start; justify-content: space-between; gap: 12px;
+      padding-bottom: 12px; border-bottom: 1px solid var(--border); margin-bottom: 12px;
+      position: sticky; top: -16px; background: #0e131b; z-index: 2; padding-top: 6px;
+    }
+    .drawer-head h2 { margin: 0; font-size: 15px; }
+    .drawer-head p { margin: 2px 0 0; font-size: 11.5px; color: var(--muted); }
+    .drawer-sec { margin-top: 14px; }
+    .drawer-sec > h4 {
+      margin: 0 0 7px; font-size: 12px; color: #b9c5d8; font-weight: 600;
+      display: flex; align-items: center; gap: 6px;
+    }
+    .kv-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px 14px; font-size: 11.5px; }
+    .kv { display: flex; justify-content: space-between; gap: 10px; padding: 5px 8px; border-radius: 6px; background: var(--panel-2); border: 1px solid var(--border-soft); }
+    .kv span:first-child { color: var(--muted); }
+    .kv span:last-child { font-family: var(--mono); font-size: 11px; text-align: right; }
+    .kv.bad span:last-child { color: var(--err); }
+    .kv.gray span:last-child { color: var(--faint); }
+    .mini-list { display: flex; flex-direction: column; gap: 6px; }
+    .mini-row {
+      display: flex; align-items: flex-start; justify-content: space-between; gap: 10px;
+      padding: 7px 9px; border-radius: 7px; border: 1px solid var(--border-soft); background: var(--panel-2);
+      font-size: 11.5px; flex-wrap: wrap;
+    }
+    .mini-row .mr-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+    .mini-row .mr-sub { color: var(--faint); font-size: 10.5px; font-family: var(--mono); word-break: break-all; }
+    .empty-hint { font-size: 11.5px; color: var(--faint); padding: 6px 2px; }
+    .link-btn { border: none; background: none; color: var(--accent); padding: 0; font-size: 11.5px; text-decoration: underline; }
+
+    /* ---------- 批作业页 ---------- */
+    .job-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+    @media (max-width: 1100px) { .job-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+    @media (max-width: 720px) { .job-grid { grid-template-columns: 1fr; } }
+    .job-card { padding: 11px 12px; border: 1px solid var(--border-soft); border-radius: 8px; background: var(--panel-2); display: flex; flex-direction: column; gap: 6px; }
+    .job-card .jc-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .job-card .jc-name { font-family: var(--mono); font-size: 12px; }
+    .job-card .jc-desc { font-size: 11px; color: var(--muted); min-height: 32px; }
+    .job-card .jc-foot { display: flex; align-items: center; gap: 6px; justify-content: space-between; }
+    .split-2 { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 14px; align-items: start; }
+    @media (max-width: 1100px) { .split-2 { grid-template-columns: 1fr; } }
+    .split-2 .rp-card + .rp-card { margin-top: 0; }
+    .log-tail {
+      background: #080b10; border: 1px solid var(--border-soft); border-radius: 8px;
+      padding: 10px 12px; font: 11px/1.65 var(--mono); color: #b9c9dc;
+      max-height: 240px; overflow: auto; white-space: pre-wrap;
+    }
+    .form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 14px; }
+    .form-item { display: flex; flex-direction: column; gap: 4px; }
+    .form-item label { font-size: 11.5px; color: var(--muted); }
+    .form-item .rp-input { width: 100%; }
+    .toast {
+      position: fixed; right: 20px; bottom: 76px; z-index: 60;
+      padding: 9px 13px; border-radius: 8px; font-size: 12px;
+      border: 1px solid rgba(90, 162, 240, .4); background: #162334; color: #cfe2f8;
+      box-shadow: 0 10px 30px rgba(0, 0, 0, .4);
+    }
+    .toast.err { border-color: rgba(255, 111, 111, .45); color: #f3b8b8; background: #2a1719; }
+
+    /* ---------- 底部原型切换条（同 self-service-query.html） ---------- */
+    .proto-bar {
+      position: fixed; left: 50%; bottom: 14px; transform: translateX(-50%);
+      z-index: 20; display: flex; align-items: center; gap: 10px;
+      padding: 6px 10px; border-radius: 99px;
+      background: rgba(21, 28, 38, .96); border: 1px solid #324054;
+      box-shadow: 0 10px 30px rgba(0, 0, 0, .45);
+      font-size: 11.5px;
+    }
+    .proto-bar button {
+      border: none; background: var(--panel-2); color: var(--muted);
+      width: 26px; height: 26px; border-radius: 50%; font-size: 15px;
+    }
+    .proto-bar button:disabled { opacity: .35; cursor: not-allowed; }
+    .proto-label { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+    .proto-label strong {
+      font-family: var(--mono); color: var(--accent);
+      background: var(--accent-weak); padding: 2px 6px; border-radius: 5px;
+    }
+    .proto-pills { display: inline-flex; gap: 4px; }
+    .proto-pills button {
+      width: auto; height: auto; border-radius: 6px; padding: 3px 8px;
+      font-family: var(--mono); font-size: 11px;
+    }
+    .proto-pills button.on { color: #fff; background: #3c7fc7; }
+    .proto-hint { color: var(--faint); font-size: 10.5px; white-space: nowrap; }
+
+    @media (max-width: 900px) {
+      .rp-app { grid-template-columns: 1fr; }
+      .rp-sidebar { display: none; }
+      .proto-hint { display: none; }
+    }
+  </style>
+</head>
+<body>
+  <div class="rp-app">
+    <aside class="rp-sidebar">
+      <div class="rp-brand">
+        <span class="rp-brand-mark" aria-hidden="true">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 3 3 7.5l9 4.5 9-4.5L12 3Z"/>
+            <path d="m3 12.5 9 4.5 9-4.5"/>
+            <path d="m3 17 9 4.5L21 17"/>
+          </svg>
+        </span>
+        <span class="rp-brand-text"><strong>Lakehouse</strong><span>console</span></span>
+      </div>
+      <nav class="rp-nav" aria-label="控制台导航">
+        <a class="rp-nav-item" href="#" data-nav-key="query"><span class="idx">1</span><span>查询台</span></a>
+        <a class="rp-nav-item" href="#" data-nav-key="tables"><span class="idx">2</span><span>表浏览</span></a>
+        <a class="rp-nav-item" href="#" data-nav-key="reports"><span class="idx">3</span><span>经营报表</span></a>
+        <a class="rp-nav-item" href="#" data-nav-key="semantics"><span class="idx">4</span><span>指标</span></a>
+        <a class="rp-nav-item" href="#" data-nav-key="jobs"><span class="idx">5</span><span>批作业</span></a>
+        <a class="rp-nav-item" href="#" data-nav-key="pipeline"><span class="idx">6</span><span>到达与处理</span></a>
+        <a class="rp-nav-item" href="#" data-nav-key="audit"><span class="idx">7</span><span>审计</span></a>
+        <a class="rp-nav-item" href="#" data-nav-key="governance"><span class="idx">8</span><span>治理</span></a>
+        <a class="rp-nav-item" href="#" data-nav-key="config"><span class="idx">9</span><span>配置</span></a>
+      </nav>
+      <div class="rp-sidebar-foot">
+        <div>Spark · Iceberg · Trino</div>
+        <code>prototype only</code>
+      </div>
+    </aside>
+
+    <div class="rp-main">
+      <header class="rp-topbar">
+        <div>
+          <h1 id="topbar-title">到达与处理</h1>
+          <p id="topbar-sub">按业务日看上游到达、四层处理与对账缺口</p>
+        </div>
+        <div class="rp-topbar-right">
+          <span class="rp-proto-flag">PROTOTYPE · 数据为模拟</span>
+          <span class="rp-chip ok" id="engine-chip"><span class="dot"></span>Trino UP</span>
+          <span class="rp-chip primary" id="role-chip">QUERY</span>
+          <span class="rp-chip" id="user-chip">viewer</span>
+        </div>
+      </header>
+
+      <div class="demo-bar">
+        <span class="demo-group">
+          <span>权限档位</span>
+          <button class="demo-btn on" type="button" data-role="viewer">viewer（QUERY）</button>
+          <button class="demo-btn" type="button" data-role="operator">operator（QUERY+BATCH）</button>
+          <button class="demo-btn" type="button" data-role="auditor">auditor（AUDITOR）</button>
+        </span>
+        <span class="demo-group">
+          <span>模拟响应</span>
+          <button class="demo-btn on" type="button" data-state="ok">正常</button>
+          <button class="demo-btn" type="button" data-state="warnings">降级 warnings</button>
+          <button class="demo-btn" type="button" data-state="reminders">扫描提醒</button>
+          <button class="demo-btn" type="button" data-state="overdue">应到未到</button>
+          <button class="demo-btn" type="button" data-state="stale">库存过期</button>
+          <button class="demo-btn err" type="button" data-state="span">400 跨度</button>
+          <button class="demo-btn err" type="button" data-state="unavailable">503 全失败</button>
+        </span>
+      </div>
+
+      <main class="rp-view" id="view"></main>
+    </div>
+  </div>
+
+  <div id="drawer-root"></div>
+  <div id="toast-root"></div>
+
+  <div class="proto-bar" role="group" aria-label="原型视图切换">
+    <button type="button" data-proto="prev" aria-label="上一个视图">‹</button>
+    <span class="proto-label"><strong id="proto-key">A</strong><span class="proto-name" id="proto-name"></span></span>
+    <div class="proto-pills" id="proto-pills"></div>
+    <span class="proto-hint">← → 切换 · ?view=matrix/calendar/jobs/p1 · ?role= · ?state= · ?date=</span>
+    <button type="button" data-proto="next" aria-label="下一个视图">›</button>
+  </div>
+
+  <script>
+/* ============================================================
+       原型说明：PRD §3.4 数据到达与处理运维监控
+       视图：?view=matrix|calendar|jobs|p1 + ?role=viewer|operator|auditor
+             ?state=ok|warnings|reminders|overdue|stale|span|unavailable + ?date=YYYY-MM-DD
+       A 矩阵监控（既有基线） / B 月历视图（既有基线）
+       C 批作业（既有基线） / D P1 设计草案（功能 4-6，尚未实现）
+       开发交接见 docs/数据到达与处理运维监控开发交接说明.md。
+       ============================================================ */
+    const TODAY = '2026-12-24';
+    const LATEST = '2026-12-23';
+    const SOURCE = 'orders';
+    const FILTERS = ['all', 'done', 'gap', 'missing', 'partial', 'nodata', 'unknown', 'failed', 'overdue'];
+    const FILTER_LABEL = {
+      all: '全部', done: '已完成', gap: '有缺口', missing: '断链', partial: '有残差',
+      nodata: '无数据', unknown: '未扫描/读不到', failed: '运行失败', overdue: '应到未到'
+    };
+    const STATUS_TEXT = { OK: '正常', PARTIAL: '有残差', MISSING: '断链', NO_DATA: '无数据', UNKNOWN: '未知' };
+    const LAYERS = [
+      { key: 'LANDING', name: '上游落地' },
+      { key: 'ODS', name: 'bronze' },
+      { key: 'DWD', name: 'silver' },
+      { key: 'ADS', name: 'gold' }
+    ];
+    const VIEW_META = {
+      matrix: { key: 'A', name: '矩阵监控', title: '到达与处理', sub: '按业务日看上游到达、四层处理与对账缺口' },
+      calendar: { key: 'B', name: '月历视图', title: '到达与处理', sub: '按周对齐成月网格：看这天能不能用' },
+      jobs: { key: 'C', name: '批作业', title: '批作业', sub: '触发 Spark 作业，跟踪状态与日志尾部' },
+      p1: { key: 'D', name: 'P1 设计草案', title: 'P1 设计草案', sub: 'PRD §3.4 功能 4-6（作业参数表单 / SLA 告警 / 回填批次视图）· 尚未实现' }
+    };
+    const ORDER = ['matrix', 'calendar', 'jobs', 'p1'];
+
+    const state = {
+      view: null,
+      role: 'viewer',
+      err: 'ok',
+      date: null,
+      filter: 'all',
+      window: 14,
+      axis: 'BIZ_DATE',
+      selectedRun: 'run-20261223-014',
+      copied: false,
+      toast: null,
+      triggered: []
+    };
+
+    function esc(value) {
+      return String(value ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    }
+    function fmtNum(value) {
+      if (value === null || value === undefined || value === '') return '—';
+      const n = Number(value);
+      return Number.isFinite(n) ? n.toLocaleString('zh-CN') : String(value);
+    }
+    function fmtBytes(value) {
+      if (value === null || value === undefined || value === '') return '—';
+      let n = Number(value);
+      if (!Number.isFinite(n)) return String(value);
+      if (n === 0) return '0 B';
+      const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+      let i = 0;
+      while (n >= 1024 && i < units.length - 1) { n /= 1024; i += 1; }
+      return `${n.toFixed(i === 0 ? 0 : (n >= 100 ? 0 : 1))} ${units[i]}`;
+    }
+    function fmtDur(ms) {
+      if (ms === null || ms === undefined) return '—';
+      const min = Math.round(ms / 60000);
+      if (min < 60) return `${min}m`;
+      const h = Math.floor(min / 60);
+      return `${h}h${String(min % 60).padStart(2, '0')}m`;
+    }
+    function fmtDay(date) { return date ? date.slice(5) : '—'; }
+    function addDays(date, days) {
+      const d = new Date(date + 'T00:00:00Z');
+      d.setUTCDate(d.getUTCDate() + days);
+      return d.toISOString().slice(0, 10);
+    }
+    function statusGlyph(status) {
+      if (status === 'OK') return '✓';
+      if (status === 'PARTIAL') return '△';
+      if (status === 'MISSING') return '✕';
+      if (status === 'NO_DATA') return '·';
+      return '?';
+    }
+    function stTag(status, label) {
+      const cls = String(status || 'UNKNOWN').toLowerCase().replace('_', '');
+      return `<span class="st ${cls}">${statusGlyph(status)} ${esc(label || STATUS_TEXT[status] || status || '—')}</span>`;
+    }
+    function overallStatus(day) {
+      const states = (day.cells || []).map((cell) => cell.status);
+      if (states.includes('MISSING')) return 'MISSING';
+      if (states.includes('PARTIAL')) return 'PARTIAL';
+      if (states.length && states.every((s) => s === 'OK')) return 'OK';
+      if (states.length && states.every((s) => s === 'NO_DATA')) return 'NO_DATA';
+      return 'UNKNOWN';
+    }
+    function landingReadFailed(cell) {
+      return cell?.layer === 'LANDING' && cell?.status === 'UNKNOWN' && Boolean(cell?.reason);
+    }
+    function statusLabel(day) {
+      if (day.future) return '未来';
+      const overall = overallStatus(day);
+      if (overall === 'OK') return '完成';
+      const cells = day.cells || [];
+      if (!cells.length) return '—';
+      let target;
+      if (overall === 'MISSING' || overall === 'PARTIAL') target = overall;
+      else if (cells.some((cell) => cell.status === 'UNKNOWN')) target = 'UNKNOWN';
+      else { const last = [...cells].reverse().find((cell) => cell.status !== 'OK'); target = last?.status || 'UNKNOWN'; }
+      const layers = cells.filter((cell) => cell.status === target)
+        .map((cell) => LAYERS.find((item) => item.key === cell.layer)?.key || cell.layer);
+      if (!layers.length) return '未知';
+      if (target === 'UNKNOWN') {
+        if (layers.length === 1 && layers[0] === 'LANDING') {
+          const landing = cells.find((cell) => cell.layer === 'LANDING');
+          return landingReadFailed(landing) ? '读取失败' : '未扫描';
+        }
+        return `${layers.join('/')} 读不到`;
+      }
+      if (target === 'MISSING') return `${layers.join('/')} 断链`;
+      if (target === 'PARTIAL') return `${layers.join('/')} 有残差`;
+      return STATUS_TEXT[target] || target || '—';
+    }
+
+    /* ---------- 模拟数据 ---------- */
+    const SPECS = [
+      ['2026-12-11', ['OK', 'OK', 'OK', 'OK']],
+      ['2026-12-12', ['OK', 'OK', 'OK', 'OK']],
+      ['2026-12-13', ['OK', 'OK', 'PARTIAL', 'PARTIAL'], { note: 'silver 落后 2 行，ADS 被封顶' }],
+      ['2026-12-14', ['OK', 'OK', 'OK', 'OK']],
+      ['2026-12-15', ['OK', 'MISSING', 'MISSING', 'MISSING'], { note: 'bronze 当日 0 行（LANDING 有 12 个文件）' }],
+      ['2026-12-16', ['OK', 'OK', 'OK', 'OK']],
+      ['2026-12-17', ['OK', 'OK', 'OK', 'PARTIAL'], { note: '恒等式残差 0.02%' }],
+      ['2026-12-18', ['UNKNOWN', 'NO_DATA', 'NO_DATA', 'NO_DATA'], { scan: 'NOT_SCANNED' }],
+      ['2026-12-19', ['OK', 'OK', 'OK', 'OK']],
+      ['2026-12-20', ['OK', 'OK', 'OK', 'OK']],
+      ['2026-12-21', ['OK', 'OK', 'PARTIAL', 'PARTIAL'], { failedRun: true, dqWarn: true, note: 'staleMissing 3，transform 运行失败' }],
+      ['2026-12-22', ['OK', 'OK', 'OK', 'OK']],
+      ['2026-12-23', ['NO_DATA', 'NO_DATA', 'NO_DATA', 'NO_DATA'], { scan: 'NEW_DATA_AFTER_SCAN' }],
+      ['2026-12-24', ['NO_DATA', 'NO_DATA', 'NO_DATA', 'NO_DATA'], { future: true }]
+    ];
+
+    function makeCell(layer, status, day, opt) {
+      const base = { layer, status };
+      if (layer === 'LANDING') {
+        const hasData = status !== 'NO_DATA' && status !== 'UNKNOWN';
+        return {
+          ...base,
+          files: hasData ? (status === 'PARTIAL' ? 9 : 12) : opt?.future ? 0 : 0,
+          bytes: hasData ? (status === 'PARTIAL' ? 742 * 1024 * 1024 : 918 * 1024 * 1024) : 0,
+          ready: status === 'OK',
+          reason: status === 'UNKNOWN' ? null : (status === 'PARTIAL' ? 'schema 校验未通过：缺少 channel 列' : null),
+          arrivedMs: hasData ? `${addDays(day, 1)} 05:42` : null,
+          checkedAt: status === 'UNKNOWN' ? null : `${addDays(day, 1)} 06:03`,
+          stale: false
+        };
+      }
+      if (status === 'OK' || status === 'PARTIAL') {
+        if (layer === 'ODS') return { ...base, rows: 14000 + (Number(day.slice(8)) * 37), ingestRows: 14000, batches: 1, lastTimeMs: `${addDays(day, 1)} 06:18` };
+        if (layer === 'DWD') return { ...base, rows: 13987, lastUpdatedMs: `${addDays(day, 1)} 06:41` };
+        return { ...base, rows: 1842, orderCnt: 12840, gmv: 859251.93, lastUpdatedMs: `${addDays(day, 1)} 06:52` };
+      }
+      return { ...base, rows: 0 };
+    }
+
+    function buildDays() {
+      const map = {};
+      SPECS.forEach(([date, statuses, opt = {}]) => {
+        const cells = LAYERS.map((layer, i) => makeCell(layer.key, statuses[i], date, opt));
+        const overall = overallStatus({ cells });
+        const hasArrival = statuses[0] === 'OK' || statuses[0] === 'PARTIAL';
+        const lat = hasArrival ? { arriveToOdsMs: 36 * 60000, odsToDwdMs: 23 * 60000, dwdToAdsMs: 11 * 60000, arriveToDwdMs: 59 * 60000, arriveToAdsMs: 70 * 60000 } : null;
+        map[date] = {
+          date, sourceDt: date, cells, future: Boolean(opt.future), overdue: false, stale: false, opt,
+          arrivedMs: hasArrival ? `${addDays(date, 1)} 05:42` : null,
+          firstArriveMs: hasArrival ? `${addDays(date, 1)} 05:42` : null,
+          bytes: hasArrival ? 918 * 1024 * 1024 : 0,
+          files: hasArrival ? 12 : 0,
+          arrivalBatches: hasArrival ? 1 : 0,
+          ingestBatches: (statuses[1] === 'OK' || statuses[1] === 'PARTIAL') ? 1 : 0,
+          statusLabel: statusLabel({ date, cells, future: Boolean(opt.future) }),
+          overall,
+          latency: lat,
+          completion: hasArrival ? { doneMs: `${addDays(date, 1)} 06:52`, layer: 'ADS', basis: 'FIRST_DONE', runId: 'run-' + date.replace(/-/g, '') + '-011' } : null,
+          run: { count: opt.failedRun ? 2 : 1, failed: opt.failedRun ? 1 : 0, lastStatus: opt.failedRun ? 'FAILED' : 'SUCCEEDED', lastFinishedMs: hasArrival ? `${addDays(date, 1)} 06:55` : null },
+          dq: { status: opt.failedRun ? 'WARN' : (hasArrival ? 'PASS' : 'NOT_CHECKED'), checks: hasArrival ? 12 : 0, failed: opt.failedRun ? 1 : 0 },
+          reconcile: (statuses[2] === 'PARTIAL' || statuses[3] === 'PARTIAL') ? { status: 'RED' } : (statuses[0] === 'OK' ? { status: 'CLEAN' } : null),
+          scanReminder: opt.scan || null
+        };
+      });
+      return map;
+    }
+
+    function currentState() {
+      const map = buildDays();
+      const warnings = [];
+      const scanReminders = [];
+      const overdueDates = [];
+      let scan = { lastScannedAt: '2026-12-24 05:12', stale: false };
+      if (state.err === 'warnings') {
+        warnings.push({ layer: 'DWD', code: 'QUERY_FAILED', message: 'silver_orders 查询失败（Trino 连接被重置）' });
+        map['2026-12-17'].cells[2] = { layer: 'DWD', status: 'UNKNOWN', rows: null, lastUpdatedMs: null };
+        map['2026-12-17'].cells[3] = { layer: 'ADS', status: 'UNKNOWN', rows: null };
+        map['2026-12-17'].overall = overallStatus({ cells: map['2026-12-17'].cells });
+        map['2026-12-17'].statusLabel = statusLabel({ date: '2026-12-17', cells: map['2026-12-17'].cells });
+      }
+      if (state.err === 'reminders') {
+        scanReminders.push({ date: '2026-12-18', reason: 'NOT_SCANNED', message: '该业务日缺少 readiness-scan 库存行，无法判断是否到达' });
+        scanReminders.push({ date: '2026-12-22', reason: 'NEW_DATA_AFTER_SCAN', message: '入湖时间晚于最近一次库存扫描' });
+      }
+      if (state.err === 'overdue') {
+        map['2026-12-23'].overdue = true;
+        overdueDates.push('2026-12-23');
+      }
+      if (state.err === 'stale') {
+        scan = { lastScannedAt: '2026-12-23 14:08', stale: true };
+        Object.values(map).forEach((day) => {
+          const landing = day.cells[0];
+          if (landing && landing.checkedAt) landing.stale = true;
+        });
+      }
+      Object.values(map).forEach((day) => {
+        if (day.overdue) overdueDates.push(day.date);
+        if (state.err === 'stale') day.overdue = false;
+      });
+      const ordered = Object.values(map).sort((a, b) => a.date.localeCompare(b.date));
+      const range = { bizDates: ordered.length, done: 0, partial: 0, missing: 0, noData: 0, unknown: 0, failedRunDays: 0, overdue: 0 };
+      ordered.forEach((day) => {
+        const o = day.overall;
+        if (o === 'OK') range.done += 1;
+        else if (o === 'PARTIAL') range.partial += 1;
+        else if (o === 'MISSING') range.missing += 1;
+        else if (o === 'NO_DATA') range.noData += 1;
+        else range.unknown += 1;
+        if (day.run?.failed) range.failedRunDays += 1;
+        if (day.overdue) range.overdue += 1;
+      });
+      return { ordered, map, warnings, scanReminders, overdueDates, scan, range };
+    }
+
+    function roleMeta() {
+      if (state.role === 'operator') return { roles: 'QUERY, BATCH', user: 'operator', canBatch: true, defaultView: 'matrix' };
+      if (state.role === 'auditor') return { roles: 'AUDITOR', user: 'auditor', canBatch: false, defaultView: 'matrix', denied: true };
+      return { roles: 'QUERY', user: 'viewer', canBatch: false, defaultView: 'calendar' };
+    }
+    function defaultViews() {
+      if (state.view) return state.view;
+      return roleMeta().defaultView || 'matrix';
+    }
+
+    /* ---------- 页面区块 ---------- */
+    function errorHtml(err) {
+      return `<div class="error-box">
+        <div class="ecode">${esc(err.code)} · HTTP ${err.status}</div>
+        <div class="emsg">${esc(err.message)}</div>
+        <div class="ehint">${esc(err.hint)}</div>
+        <div class="etrace">traceId: ${esc(err.traceId)} · 页面按 code 分支，不按中文文案</div>
+        <div style="margin-top:10px"><button class="rp-btn sm" type="button" data-action="refresh">重试</button></div>
+      </div>`;
+    }
+
+    function alertBanners(ctx) {
+      const parts = [];
+      if (ctx.warnings.length) {
+        const items = ctx.warnings.map((w) => `<span class="rp-mono">[${esc(w.layer)}] ${esc(w.code)} ${esc(w.message)}</span>`).join('<br/>');
+        parts.push(`<div class="alert">
+          <span class="alert-title">⚠ 部分层没有读到</span>
+          <span class="alert-detail">这些格子是「未知」，不是「无数据」；10s 后自动补查一次。</span>
+          <span class="spacer"></span>
+          <span class="alert-detail">${items}</span>
+        </div>`);
+      }
+      if (ctx.scanReminders.length) {
+        const chips = ctx.scanReminders.map((r) => `<button class="date-chip" type="button" data-action="open-drawer" data-date="${esc(r.date)}" title="${esc(r.message)}">${esc(r.date)} · ${esc(r.reason)}</button>`).join(' ');
+        parts.push(`<div class="alert">
+          <span class="alert-title">📡 有新数据但缺少 readiness-scan 库存</span>
+          <span class="alert-detail">${ctx.scanReminders.length} 个业务日无法判断到达状态：</span>
+          ${chips}
+          <span class="spacer"></span>
+          <code class="rp-mono" style="font-size:11px">bin/dev-batch.sh --job readiness-scan</code>
+        </div>`);
+      }
+      if (ctx.overdueDates.length) {
+        const chips = ctx.overdueDates.map((d) => `<button class="date-chip" type="button" data-action="open-drawer" data-date="${esc(d)}">${esc(d)}</button>`).join(' ');
+        parts.push(`<div class="alert err">
+          <span class="alert-title">⏰ 应到未到</span>
+          <span class="alert-detail">${ctx.overdueDates.length} 个业务日过了到达期限仍未就绪：</span>
+          ${chips}
+          <button class="rp-btn sm" type="button" data-action="filter-overdue">只看这些日期</button>
+          <span class="spacer"></span>
+          <span class="alert-detail">只判 LANDING；库存过期时不判到期</span>
+        </div>`);
+      }
+      return parts.length ? `<div class="alert-stack">${parts.join('')}</div>` : '';
+    }
+
+    function statusStrip(ctx) {
+      const latest = ctx.map[LATEST];
+      const staleTag = ctx.scan.stale ? '<span class="rp-tag warn">库存过期</span>' : '';
+      const completionText = latest.completion
+        ? `${esc(latest.completion.doneMs)} · ${esc(latest.completion.layer)} · ${esc(writeBasisLabel(latest.completion.basis))} · 累计 ${fmtDur(latest.latency?.arriveToAdsMs)}`
+        : '该日无完成记录';
+      return `<div class="strip">
+        <div class="strip-main">
+          <div class="strip-title"><strong>最新业务日 ${esc(LATEST)}</strong>${stTxt(latest)}${staleTag}
+            <span class="rp-tag">${esc(SOURCE)}</span></div>
+          <div class="strip-line">
+            <span>到达 <b>${latest.arrivedMs ? esc(latest.arrivedMs) : '—'}</b></span>
+            <span>文件 <b>${fmtNum(latest.files)}</b> · 字节 <b>${fmtBytes(latest.bytes)}</b></span>
+            <span>到达批次 <b>${latest.arrivalBatches}</b> · 入湖批次 <b>${latest.ingestBatches}</b></span>
+          </div>
+          <div class="strip-line">
+            <span>处理完成 <b>${completionText}</b></span>
+          </div>
+          <div class="strip-meta">
+            <span>源 ${esc(SOURCE)}</span>
+            <span>区间 2026-12-11 → 2026-12-24</span>
+            <span>60s 轮询 · 服务端缓存 120s · 页面切到后台时暂停</span>
+            <span>时刻均为北京时间 · 业务日按 UTC 切</span>
+          </div>
+        </div>
+        <div class="strip-side">
+          <div class="strip-line">
+            <span>库存扫描 <b>${esc(ctx.scan.lastScannedAt || '未扫描')}</b></span>
+          </div>
+          <div class="strip-line">
+            <span>最后更新 <b>2026-12-24 06:12:08</b></span>
+            <button class="rp-btn sm" type="button" data-action="refresh">↻ 刷新</button>
+          </div>
+          <div class="strip-meta">
+            <span>视图 ${state.view === 'calendar' ? 'CALENDAR' : 'MATRIX'} · axis ${esc(state.axis)}</span>
+            <span>generatedAt 06:12:08</span>
+          </div>
+        </div>
+      </div>`;
+    }
+    function stTxt(day) {
+      const label = day.future ? '未来' : day.statusLabel;
+      const status = day.future ? 'NO_DATA' : day.overall;
+      return stTag(status, label) + (day.overdue ? ' <span class="st missing">应到未到</span>' : '');
+    }
+
+    function kpiGrid(ctx) {
+      const r = ctx.range;
+      const gap = r.missing + r.partial + r.unknown;
+      const overdue = r.overdue;
+      return `<div class="kpi-grid">
+        <button class="kpi" type="button" data-action="filter" data-filter="all" title="按 arrived_ms 展示时区日界归集；历史区间也返回今日真实值">
+          <span class="kpi-head"><span>今日到达</span><span class="scope">展示时区 00:00 起</span></span>
+          <span class="kpi-value">${fmtBytes(842 * 1024 * 1024)}</span>
+          <span class="kpi-sub">
+            <span>36 个文件 · 覆盖业务日 1</span>
+            <span>字节环比昨日 +6.4%（deltaBasis=BYTES）</span>
+          </span>
+        </button>
+        <button class="kpi" type="button" data-action="filter" data-filter="all" title="今日到达批次覆盖的业务日数（迟到探测器，平时 1）">
+          <span class="kpi-head"><span>覆盖业务日</span><span class="scope">今日到达</span></span>
+          <span class="kpi-value">1</span>
+          <span class="kpi-sub">
+            <span>迟到到达会在这里 > 1</span>
+            <span>仅按到达时间统计，不与业务日状态混用</span>
+          </span>
+        </button>
+        <button class="kpi ${state.filter === 'gap' ? 'active' : ''}" type="button" data-action="filter" data-filter="gap" title="missing + partial + unknown（点击筛选有缺口）">
+          <span class="kpi-head"><span>有缺口</span><span class="scope">区间内</span></span>
+          <span class="kpi-value">${gap}</span>
+          <span class="kpi-sub">
+            <span>断链 ${r.missing} · 残差 ${r.partial} · 未扫描/读不到 ${r.unknown}</span>
+            <span>失败运行 ${r.failedRunDays} 天</span>
+          </span>
+        </button>
+        <button class="kpi kpi-danger ${overdue > 0 ? 'has-overdue' : ''} ${state.filter === 'overdue' ? 'active' : ''}" type="button" data-action="filter" data-filter="overdue" title="业务日 D 的落地目录应在 D+1 到达期限前出现且 ready=true；库存过期时不判到期">
+          <span class="kpi-head"><span>应到未到</span><span class="scope">按到达期限</span></span>
+          <span class="kpi-value">${overdue}</span>
+          <span class="kpi-sub">
+            <span>${overdue > 0 ? '● 有日期过了期限仍未就绪' : '没有到期限未到的日期'}</span>
+            <span>只判 LANDING，不把处理慢算成上游没到</span>
+          </span>
+        </button>
+      </div>`;
+    }
+
+    function residualHelp() {
+      return `<details class="residual-help">
+        <summary>什么是「残差」？怎么出现的</summary>
+        <div>「有残差」= 已经处理过、但层间没对齐，或本日新到数据还没处理完（红残差会把状态打成 PARTIAL）。灰残差（重复事件、跨日搬出、宽限期 2 天内的迟到）只做提示，不改变状态。对账事件窗口为 <code>[D, D+9)</code>（7 天看穿 + 2 天缓冲，右端排他）；对账查询失败或该日无事件归属时返回 <code>reconcile=null</code>，页面不会把它说成「对平」。</div>
+      </details>`;
+    }
+
+    function matchesFilter(day, filter) {
+      if (filter === 'all') return true;
+      if (filter === 'done') return day.overall === 'OK';
+      if (filter === 'gap') return ['MISSING', 'PARTIAL', 'UNKNOWN'].includes(day.overall);
+      if (filter === 'missing') return day.overall === 'MISSING';
+      if (filter === 'partial') return day.overall === 'PARTIAL';
+      if (filter === 'nodata') return day.overall === 'NO_DATA';
+      if (filter === 'unknown') return day.overall === 'UNKNOWN';
+      if (filter === 'failed') return Boolean(day.run?.failed);
+      if (filter === 'overdue') return Boolean(day.overdue);
+      return true;
+    }
+
+    function layerCellHtml(day, cell) {
+      const hint = cell.layer === 'LANDING'
+        ? `${cell.files ?? '—'} 文件 · ${fmtBytes(cell.bytes)}${cell.reason ? ' · ' + cell.reason : ''}`
+        : cell.layer === 'ODS' ? `入湖 ${fmtNum(cell.rows)} 行 · ${cell.batches ?? 0} 批`
+        : cell.layer === 'DWD' ? `silver ${fmtNum(cell.rows)} 行`
+        : `gold ${fmtNum(cell.rows)} 行 · 订单 ${fmtNum(cell.orderCnt)}`;
+      const arrow = day.future ? '' : (cell.status === 'UNKNOWN' ? (landingReadFailed(cell) ? '读取失败' : '未扫描') : (cell.reason || ''));
+      return `<span class="st ${String(cell.status).toLowerCase()}" title="${esc(cell.layer + ' · ' + hint)}">${statusGlyph(cell.status)} ${esc(cell.layer)}</span>${arrow ? `<span class="rp-faint" style="margin-left:4px;font-size:10px">${esc(arrow)}</span>` : ''}`;
+    }
+
+    function findDay(ctx, date) {
+      if (ctx.map[date]) return ctx.map[date];
+      return calendarDay(date, ctx.map);
+    }
+
+    function matrixTable(ctx, days) {
+      if (!days.length) return '<div class="empty-hint" style="padding:20px;text-align:center">没有匹配筛选条件的日期</div>';
+      const head = `<tr><th>数据日期</th><th>LANDING</th><th>ODS</th><th>DWD</th><th>ADS</th><th>到达量</th><th>状态</th><th>完成时间</th><th>累计耗时</th><th>操作</th></tr>`;
+      const rows = days.map((day) => {
+        const completion = day.completion ? `${esc(day.completion.doneMs.slice(5))}<span class="col-sub">${esc(writeBasisLabel(day.completion.basis))} · ${esc(day.completion.layer)}</span>` : '—';
+        const lat = fmtDur(day.latency ? (day.latency.arriveToAdsMs ?? day.latency.arriveToDwdMs) : null);
+        const cells = day.cells.map((cell) => `<td class="clickable" data-action="open-drawer" data-date="${esc(day.date)}">${layerCellHtml(day, cell)}</td>`).join('');
+        return `<tr class="${day.future ? 'future-row' : ''}">
+          <td class="clickable" data-action="open-drawer" data-date="${esc(day.date)}"><span class="rp-mono">${esc(day.date)}</span><span class="col-sub">投递日 ${esc(day.sourceDt)}</span></td>
+          ${cells}
+          <td class="num">${day.bytes ? fmtBytes(day.bytes) : '—'}<span class="col-sub">${fmtNum(day.files)} 文件</span></td>
+          <td>${stTxt(day)}${day.run?.failed ? ' <span class="rp-tag err">运行失败</span>' : ''}${day.dq?.status === 'WARN' ? ' <span class="rp-tag warn">DQ WARN</span>' : ''}</td>
+          <td>${completion}</td>
+          <td class="num">${lat}</td>
+          <td>${day.future ? '<span class="rp-faint">—</span>' : `<div style="display:flex;gap:4px;flex-wrap:wrap"><button class="rp-btn sm" type="button" data-action="open-drawer" data-date="${esc(day.date)}">详情</button><button class="rp-btn sm" type="button" data-action="copy-cmd" data-date="${esc(day.date)}">复制回填</button><button class="rp-btn sm" type="button" data-action="open-run" data-run="${esc(day.completion?.runId || ('run-' + day.date.replace(/-/g, '') + '-011'))}">日志</button></div>`}</td>
+        </tr>`;
+      }).join('');
+      return `<div class="matrix-wrap"><table class="grid"><thead>${head}</thead><tbody>${rows}</tbody></table></div>`;
+    }
+
+    function detailTable(ctx, days) {
+      if (!days.length) return '<div class="empty-hint" style="padding:20px;text-align:center">没有匹配筛选条件的日期</div>';
+      const head = `<tr><th>数据日期 / 投递日</th><th>到达时间</th><th>到达量</th><th>文件 / 批次</th><th>状态</th><th>完成时间</th><th>累计耗时</th><th>操作</th></tr>`;
+      const rows = days.map((day) => {
+        const dtMismatch = day.sourceDt !== day.date;
+        const completion = day.completion
+          ? `${esc(day.completion.doneMs.slice(5))}<span class="col-sub">${esc(writeBasisLabel(day.completion.basis))} · ${esc(day.completion.layer)}</span>`
+          : '—';
+        const lat = fmtDur(day.latency ? (day.latency.arriveToAdsMs ?? day.latency.arriveToDwdMs) : null);
+        return `<tr class="${day.future ? 'future-row' : ''}">
+          <td class="clickable" data-action="open-drawer" data-date="${esc(day.date)}"><span class="rp-mono">${esc(day.date)}</span><span class="col-sub">source_dt ${esc(day.sourceDt)}${dtMismatch ? ' · 不齐' : ''}</span></td>
+          <td>${day.arrivedMs ? esc(day.arrivedMs) : '—'}<span class="col-sub">${day.arrivalBatches ? day.arrivalBatches + ' 批' : '无到达批次'}</span></td>
+          <td class="num">${day.bytes ? fmtBytes(day.bytes) : '—'}<span class="col-sub">${fmtNum(day.files)} 文件</span></td>
+          <td>到达 ${day.arrivalBatches} 批<span class="col-sub">入湖 ${day.ingestBatches} 批</span></td>
+          <td>${stTxt(day)}${day.run?.failed ? ' <span class="rp-tag err">运行失败</span>' : ''}</td>
+          <td>${completion}</td>
+          <td class="num">${lat}</td>
+          <td>${day.future ? '<span class="rp-faint">—</span>' : `<div style="display:flex;gap:4px;flex-wrap:wrap"><button class="rp-btn sm" type="button" data-action="open-drawer" data-date="${esc(day.date)}">详情</button><button class="rp-btn sm" type="button" data-action="copy-cmd" data-date="${esc(day.date)}">复制回填</button><button class="rp-btn sm" type="button" data-action="open-run" data-run="${esc(day.completion?.runId || ('run-' + day.date.replace(/-/g, '') + '-011'))}">日志</button></div>`}</td>
+        </tr>`;
+      }).join('');
+      return `<div class="matrix-wrap"><table class="grid"><thead>${head}</thead><tbody>${rows}</tbody></table></div>`;
+    }
+
+    function filterRow(ctx) {
+      return `<div class="filter-row">
+        ${FILTERS.map((f) => `<button class="filter-btn ${state.filter === f ? 'on' : ''}" type="button" data-action="filter" data-filter="${f}">${FILTER_LABEL[f]}${f === 'gap' ? ' (' + (ctx.range.missing + ctx.range.partial + ctx.range.unknown) + ')' : ''}${f === 'overdue' ? ' (' + ctx.range.overdue + ')' : ''}</button>`).join('')}
+        <span class="spacer"></span>
+        <span class="rp-faint">点击日期或行打开单日详情抽屉</span>
+      </div>`;
+    }
+
+    function toolbarCard(ctx, includeMatrix) {
+      const counts = ctx.range;
+      const legend = ['OK', 'PARTIAL', 'MISSING', 'NO_DATA', 'UNKNOWN'].map((s) => stTag(s, STATUS_TEXT[s])).join(' ');
+      return `<div class="rp-card">
+        <div class="rp-card-head">
+          <div class="head-left">
+            <div class="seg" role="group" aria-label="视图切换">
+              <button type="button" class="${state.view === 'matrix' ? 'on' : ''}" data-action="switch-view" data-view="matrix">矩阵</button>
+              <button type="button" class="${state.view === 'calendar' ? 'on' : ''}" data-action="switch-view" data-view="calendar">月历</button>
+            </div>
+            <div class="seg" role="group" aria-label="KPI 口径">
+              <button type="button" class="${state.axis === 'BIZ_DATE' ? 'on' : ''}" data-action="set-axis" data-axis="BIZ_DATE">业务日</button>
+              <button type="button" class="${state.axis === 'ARRIVAL_DATE' ? 'on' : ''}" data-action="set-axis" data-axis="ARRIVAL_DATE">到达日</button>
+            </div>
+            <div class="seg" role="group" aria-label="窗口">
+              ${[7, 14, 30, 92].map((n) => `<button type="button" class="${state.window === n ? 'on' : ''}" data-action="set-window" data-window="${n}">${n} 天</button>`).join('')}
+            </div>
+          </div>
+          <div class="axis-bar">
+            <span class="rp-faint">区间</span>
+            <input class="rp-input rp-mono" type="date" value="2026-12-11" style="width:136px" aria-label="from" />
+            <span class="rp-faint">→</span>
+            <input class="rp-input rp-mono" type="date" value="2026-12-24" style="width:136px" aria-label="to" />
+            <button class="rp-btn primary sm" type="button" data-action="refresh">查询</button>
+          </div>
+        </div>
+        <div class="rp-card-head" style="margin-bottom:8px">
+          <div class="head-left">${legend}<span class="rp-tag accent">${esc(SOURCE)}</span><span class="rp-faint">UTC 业务日 · 展示北京时间</span></div>
+          <div class="head-left">
+            <span class="rp-tag">区间 ${counts.bizDates} 天</span>
+            <span class="rp-tag ok">完成 ${counts.done}</span>
+            <span class="rp-tag warn">残差 ${counts.partial}</span>
+            <span class="rp-tag err">断链 ${counts.missing}</span>
+            <span class="rp-tag">无数据 ${counts.noData}</span>
+            <span class="rp-tag">未知 ${counts.unknown}</span>
+            <span class="rp-tag accent">运行中 ${state.err === 'warnings' ? 1 : 0}</span>
+            <span class="rp-faint">${counts.failedRunDays ? `失败日 ${counts.failedRunDays}` : '无失败运行'}</span>
+          </div>
+        </div>
+        ${includeMatrix ? '' : ''}
+      </div>`;
+    }
+
+    function calendarDay(date, map) {
+      if (map[date]) return map[date];
+      const future = date > TODAY;
+      const cells = LAYERS.map((layer) => makeCell(layer.key, 'NO_DATA', date, { future }));
+      return {
+        date, sourceDt: date, cells, future, overdue: false, stale: false,
+        arrivedMs: null, bytes: 0, files: 0, arrivalBatches: 0, ingestBatches: 0,
+        statusLabel: future ? '未来' : '无数据', overall: 'NO_DATA', latency: null, completion: null,
+        run: { count: 0, failed: 0 }, dq: { status: 'NOT_CHECKED', checks: 0, failed: 0 }, reconcile: null, scanReminder: null
+      };
+    }
+
+    function calendarCard(ctx) {
+      const firstDow = new Date(Date.UTC(2026, 11, 1)).getUTCDay();
+      const offset = (firstDow + 6) % 7;
+      const total = new Date(Date.UTC(2026, 12, 0)).getUTCDate();
+      const grid = [];
+      for (let i = 0; i < offset; i++) grid.push(null);
+      for (let d = 1; d <= total; d++) {
+        const date = `2026-12-${String(d).padStart(2, '0')}`;
+        grid.push(calendarDay(date, ctx.map));
+      }
+      while (grid.length % 7) grid.push(null);
+      const weekdays = ['一', '二', '三', '四', '五', '六', '日'];
+      const cellsHtml = grid.map((day) => {
+        if (!day) return '<div class="cal-cell null" aria-hidden="true"></div>';
+        const overall = day.overall;
+        const cls = day.future ? 'future' : String(overall).toLowerCase();
+        const badges = [];
+        if (day.run?.failed) badges.push('<span class="cal-badge fail">运行失败</span>');
+        if (day.dq?.status === 'WARN') badges.push('<span class="cal-badge dq">DQ WARN</span>');
+        if (day.overdue) badges.push('<span class="cal-badge overdue">应到未到</span>');
+        return `<button class="cal-cell ${cls}" type="button" data-action="open-drawer" data-date="${esc(day.date)}" title="${esc(day.date + ' · ' + (day.future ? '未来' : day.statusLabel))}">
+          <span class="cal-day"><span>${esc(String(Number(day.date.slice(8))))}</span><span class="cal-dot"></span></span>
+          <span class="cal-status">${esc(day.future ? '未来' : day.statusLabel)}</span>
+          <span class="cal-badges">${badges.join('')}</span>
+        </button>`;
+      }).join('');
+      return `<div class="rp-card">
+        <div class="rp-card-head">
+          <div class="head-left"><h3>2026 年 12 月</h3><span class="rp-tag">月历</span><span class="rp-faint">${esc(SOURCE)} · 默认整月 · 点日期打开单日抽屉</span></div>
+          <div class="head-left">
+            <span class="rp-faint">当前筛选：${FILTER_LABEL[state.filter]}</span>
+            <button class="rp-btn sm" type="button" data-action="filter" data-filter="all">清除筛选</button>
+          </div>
+        </div>
+        <div class="cal-grid">
+          ${weekdays.map((w) => `<div class="cal-head">周${w}</div>`).join('')}
+          ${cellsHtml}
+        </div>
+        <div class="rp-note">月历的 <code>weeks</code> 由 <code>days[]</code> 按周一→周日重排；窗口外日期为 <code>null</code>（虚线空格），不是 <code>NO_DATA</code>。未来日按 UTC 今天判定并灰显。角标：运行失败 / DQ / 应到未到。</div>
+      </div>`;
+    }
+
+    function writeBasisLabel(basis) {
+      if (basis === 'FIRST_DONE') return '首次完成';
+      if (basis === 'REWRITE') return '重写';
+      if (basis === 'EARLIEST_WRITE') return '最早留存写入';
+      if (basis === 'LAST_WRITE') return '最近写入';
+      return '—';
+    }
+
+    let ctxCache = null;
+    function getCtx() {
+      if (!ctxCache) ctxCache = currentState();
+      return ctxCache;
+    }
+
+    function renderPipeline() {
+      const meta = roleMeta();
+      if (meta.denied) {
+        return `<div class="rp-card"><h3 style="margin:0 0 10px;font-size:13px">到达与处理</h3>${errorHtml({
+          code: 'AUTH_INSUFFICIENT_ROLE', status: 403,
+          message: '当前账号没有访问监控接口的权限',
+          hint: 'POST /api/pipeline/calendar 与 GET /api/pipeline/days/{date} 需要 QUERY 角色；AUDITOR 单独不满足。',
+          traceId: '8c41d7e2-5a19-4b20'
+        })}</div>`;
+      }
+      if (state.err === 'span') {
+        return `<div class="rp-card">${toolbarCard(getCtx(), false)}<div style="margin-top:12px">${errorHtml({
+          code: 'CLIENT_BAD_REQUEST', status: 400,
+          message: '查询跨度最多 92 天；请分批查询，不截断结果',
+          hint: 'from/to 含首尾超过 PipelineLimits.MAX_WINDOW_DAYS=92 时直接拒绝；表单本地也先拦截明显非法区间。',
+          traceId: '1f0a6b93-77c2-44de'
+        })}</div></div>`;
+      }
+      if (state.err === 'unavailable') {
+        return `<div class="rp-card">${toolbarCard(getCtx(), false)}<div style="margin-top:12px">${errorHtml({
+          code: 'QUERY_ENGINE_UNAVAILABLE', status: 503,
+          message: '管道日历四层均无法读取',
+          hint: '仅当 LANDING、ODS 两条事实源、DWD、ADS 全部不可用时才返回 503；单层失败应为 200 + warnings。稍后重试。',
+          traceId: 'c52e91a4-0d3b-4f11'
+        })}</div></div>`;
+      }
+      const ctx = getCtx();
+      const days = ctx.ordered.filter((d) => matchesFilter(d, state.filter));
+      const matrixView = state.view === 'matrix';
+      const main = matrixView
+        ? `${toolbarCard(ctx, true)}
+           <div class="rp-card"><div class="rp-card-head"><div class="head-left"><h3>业务日矩阵</h3><span class="rp-tag">${state.window} 天</span><span class="rp-faint">按天铺开四层状态：看哪一步坏了</span></div></div>${matrixTable(ctx, days)}</div>
+           <div class="rp-card"><div class="rp-card-head"><div class="head-left"><h3>明细表</h3><span class="rp-faint">到达批次 = 按 arrivedMs 去重 · 入湖批次 = bronze 中该业务日的 ingest run 数</span></div></div>${filterRow(ctx)}${detailTable(ctx, days)}</div>`
+        : `${toolbarCard(ctx, false)}
+           <div style="margin-top:14px">${calendarCard(ctx)}</div>
+           <div class="rp-card"><div class="rp-card-head"><div class="head-left"><h3>明细表</h3><span class="rp-faint">与月历同筛选</span></div></div>${filterRow(ctx)}${detailTable(ctx, days)}</div>`;
+      return `${alertBanners(ctx)}
+        ${statusStrip(ctx)}
+        ${kpiGrid(ctx)}
+        ${residualHelp()}
+        ${main}`;
+    }
+
+    /* ---------- 单日抽屉 ---------- */
+    function nextActionFor(day) {
+      if (day.future) return '未来日期：等待上游到达，无需操作。';
+      if (day.scanReminder) return `该业务日缺少 readiness-scan 库存，先扫描：\nbin/dev-batch.sh --job readiness-scan`;
+      if (day.overall === 'UNKNOWN') return '存在未知状态：请先确认是查询失败、库存未扫描，还是确实缺数据；本页不给回填命令。';
+      if (day.overall === 'OK') return day.overdue ? '状态为完成，但仍过了到达期限：核对上游投递时间。' : '四层全部完成，无需操作。';
+      if (day.overall === 'NO_DATA') return day.overdue ? '应到未到：先确认上游是否投递；库存过期时不判到期。' : '当日无数据，无需操作。';
+      const landingOk = day.cells[0]?.status === 'OK';
+      const odsOk = day.cells[1]?.status === 'OK';
+      if (landingOk && odsOk) return `bin/dev-batch.sh --job transform --backfill --logical-date ${day.date} --backfill-key transform-${day.date}`;
+      return `bin/dev-batch.sh --job ingest --backfill --logical-date ${day.date} --backfill-key ingest-${day.date}`;
+    }
+
+    function reconcileRows(day) {
+      if (day.overall === 'NO_DATA') return { empty: '该日无业务事件归属，没有对账数据（不是「对平」）。', items: [] };
+      const dwdBad = day.cells[2]?.status === 'PARTIAL';
+      const adsBad = day.cells[3]?.status === 'PARTIAL';
+      const items = [
+        ['reused', '重复事件', 0, false],
+        ['movedOut', '跨日搬出', day.overall === 'PARTIAL' ? 2 : 0, false],
+        ['lateMissing', '迟到未处理', 0, false],
+        ['staleMissing', 'staleMissing', dwdBad ? 3 : 0, dwdBad],
+        ['silverLag', 'silver 落后', dwdBad ? 2 : 0, dwdBad],
+        ['identity1', '恒等式 1（订单数）', adsBad ? '差 1 笔' : '平', adsBad],
+        ['identity2', '恒等式 2（GMV）', adsBad ? '0.02%' : '平', adsBad],
+        ['lateGrace', '宽限期内迟到', 1, false],
+        ['unattributed', '未归属行', 0, false]
+      ];
+      return { empty: null, items };
+    }
+
+    function renderDrawer() {
+      if (!state.date) return '';
+      const ctx = getCtx();
+      const day = findDay(ctx, state.date);
+      if (!day) return '';
+      const meta = roleMeta();
+      if (meta.denied) return '';
+      const warnings = day.date === '2026-12-17' && state.err === 'warnings'
+        ? [{ layer: 'DWD', code: 'QUERY_FAILED', message: 'silver_orders 查询失败（Trino 连接被重置）' }]
+        : (state.err === 'warnings' ? [{ layer: 'DWD', code: 'QUERY_FAILED', message: 'silver_orders 查询失败（Trino 连接被重置）' }] : []);
+      const reconcile = reconcileRows(day);
+      const action = nextActionFor(day);
+      const runs = day.future ? [] : [
+        { id: day.completion?.runId || ('run-' + day.date.replace(/-/g, '') + '-011'), job: 'transform', status: day.run?.failed ? 'FAILED' : 'SUCCEEDED', exitCode: day.run?.failed ? 1 : 0, durationMs: day.run?.failed ? 184000 : 222000, logicalDate: day.date, kind: 'DAILY', startedAt: `${addDays(day.date, 1)} 06:18`, message: day.run?.failed ? 'staleMissing=3，DWD 残差未消除' : '' },
+        ...(day.run?.failed ? [{ id: 'run-' + day.date.replace(/-/g, '') + '-009', job: 'transform', status: 'FAILED', exitCode: 1, durationMs: 145000, logicalDate: day.date, kind: 'DAILY', startedAt: `${addDays(day.date, 1)} 05:58`, message: 'silver 写入失败：Iceberg commit conflict' }] : [])
+      ];
+      const dqItems = day.future || day.overall === 'NO_DATA' ? [] : [
+        { check: 'row_count_positive', severity: 'ERROR', observed: day.cells[2]?.rows ?? '—', threshold: '> 0', passed: true },
+        { check: 'orders_match_gold', severity: 'ERROR', observed: day.cells[3]?.status === 'PARTIAL' ? '差 1 笔' : '0', threshold: '= 0', passed: day.cells[3]?.status !== 'PARTIAL' },
+        { check: 'gmv_match_gold', severity: 'WARN', observed: day.cells[3]?.status === 'PARTIAL' ? '0.02%' : '0', threshold: '< 0.01%', passed: day.cells[3]?.status !== 'PARTIAL' }
+      ];
+      const scans = day.cells[0]?.arrivedMs ? [
+        { checkedMs: day.cells[0].checkedAt, arrivedMs: day.cells[0].arrivedMs, files: day.cells[0].files, bytes: day.cells[0].bytes, ready: day.cells[0].ready, reason: day.cells[0].reason, runId: 'run-' + day.date.replace(/-/g, '') + '-scan' }
+      ] : [];
+      const bronzeBatches = (day.cells[1]?.status === 'OK' || day.cells[1]?.status === 'PARTIAL') ? [
+        { runId: 'run-' + day.date.replace(/-/g, '') + '-004', sourceDt: day.date, rows: day.cells[1]?.rows, firstIngest: day.cells[1]?.lastTimeMs, lastIngest: day.cells[1]?.lastTimeMs }
+      ] : [];
+      const layerWrites = day.completion ? [
+        { layer: 'DWD', basis: 'FIRST_DONE', atMs: day.cells[2]?.lastUpdatedMs, runId: day.completion.runId },
+        { layer: 'ADS', basis: 'FIRST_DONE', atMs: day.cells[3]?.lastUpdatedMs, runId: day.completion.runId }
+      ] : [];
+
+      const layersHtml = `<div class="layer-grid">
+        ${day.cells.map((cell) => {
+          const status = cell.status;
+          let num = '';
+          let sub = '';
+          if (cell.layer === 'LANDING') {
+            num = `${fmtNum(cell.files)} 文件 · ${fmtBytes(cell.bytes)}`;
+            sub = cell.arrivedMs ? `到达 ${esc(cell.arrivedMs)} · 扫描 ${esc(cell.checkedAt || '—')}${cell.stale ? ' · 库存过期' : ''}${cell.reason ? ' · ' + esc(cell.reason) : ''}` : '无库存行 / 无到达';
+          } else if (cell.layer === 'ODS') {
+            num = `${fmtNum(cell.rows)} 行 · ${cell.batches ?? 0} 批`;
+            sub = cell.lastTimeMs ? `入湖 ${esc(cell.lastTimeMs)}` : '无入湖记录';
+          } else if (cell.layer === 'DWD') {
+            num = `${fmtNum(cell.rows)} 行`;
+            sub = cell.lastUpdatedMs ? `silver 更新 ${esc(cell.lastUpdatedMs)}` : '无写入记录';
+          } else {
+            num = `${fmtNum(cell.rows)} 行 · 订单 ${fmtNum(cell.orderCnt)}`;
+            sub = `${cell.gmv != null ? 'GMV ' + fmtNum(cell.gmv) : ''}${cell.lastUpdatedMs ? ' · 更新 ' + esc(cell.lastUpdatedMs) : ''}`;
+          }
+          return `<div class="layer-box">
+            <div class="lb-head"><span class="lb-title">${esc(cell.layer)}</span>${stTag(status)}</div>
+            <div class="lb-num">${num}</div>
+            <div class="lb-sub">${sub || '—'}</div>
+          </div>`;
+        }).join('')}
+      </div>`;
+
+      const recHtml = reconcile.empty
+        ? `<div class="empty-hint">${esc(reconcile.empty)}</div>`
+        : `<div class="kv-grid">${reconcile.items.map(([key, label, value, bad]) => `<div class="kv ${bad ? 'bad' : ''}"><span>${esc(label)} <span class="rp-mono" style="color:var(--faint)">${esc(key)}</span></span><span>${esc(String(value))}</span></div>`).join('')}</div>`;
+
+      const latHtml = day.latency
+        ? `<div class="kv-grid">
+            <div class="kv"><span>到达 → ODS</span><span>${fmtDur(day.latency.arriveToOdsMs)} · 真实延迟</span></div>
+            <div class="kv"><span>ODS → DWD</span><span>${fmtDur(day.latency.odsToDwdMs)} · 真实延迟</span></div>
+            <div class="kv"><span>DWD → ADS</span><span>${fmtDur(day.latency.dwdToAdsMs)} · 真实延迟</span></div>
+            <div class="kv"><span>累计（到达 → ADS）</span><span>${fmtDur(day.latency.arriveToAdsMs)}</span></div>
+          </div>`
+        : '<div class="empty-hint">该日无到达批次，无法计算耗时（不编造时刻）。</div>';
+
+      const runsHtml = runs.length ? `<div class="mini-list">${runs.map((run) => `<div class="mini-row">
+          <div class="mr-main">
+            <span><button class="link-btn rp-mono" type="button" data-action="open-run" data-run="${esc(run.id)}">${esc(run.id)}</button> · ${esc(run.job)} · ${esc(run.kind)}</span>
+            <span class="mr-sub">逻辑日 ${esc(run.logicalDate)} · 开始 ${esc(run.startedAt)} · 耗时 ${fmtDur(run.durationMs)}${run.message ? ' · ' + esc(run.message) : ''}</span>
+          </div>
+          <span class="rp-tag ${run.status === 'FAILED' ? 'err' : 'ok'}">${esc(run.status)} · exit ${run.exitCode}</span>
+        </div>`).join('')}</div>` : '<div class="empty-hint">该日没有 logical_date 对应的运行记录。</div>';
+
+      const dqHtml = dqItems.length ? `<div class="mini-list">${dqItems.map((item) => `<div class="mini-row">
+          <div class="mr-main"><span class="rp-mono">${esc(item.check)}</span><span class="mr-sub">observed ${esc(String(item.observed))} · threshold ${esc(item.threshold)}</span></div>
+          <span class="rp-tag ${item.passed ? 'ok' : (item.severity === 'ERROR' ? 'err' : 'warn')}">${item.passed ? 'PASS' : esc(item.severity)}</span>
+        </div>`).join('')}</div>` : '<div class="empty-hint">该日没有逐日质量检查记录；全表口径（logical_date=NULL）不并入任何一天。</div>';
+
+      const scansHtml = scans.length ? `<div class="mini-list">${scans.map((scan) => `<div class="mini-row">
+          <div class="mr-main"><span>到达 ${esc(scan.arrivedMs)} · ${fmtNum(scan.files)} 文件 · ${fmtBytes(scan.bytes)}</span><span class="mr-sub">checked ${esc(scan.checkedMs)} · run ${esc(scan.runId)}${scan.reason ? ' · ' + esc(scan.reason) : ''}</span></div>
+          <span class="rp-tag ${scan.ready ? 'ok' : 'warn'}">${scan.ready ? 'ready' : 'not ready'}</span>
+        </div>`).join('')}</div>` : '<div class="empty-hint">该日没有库存扫描行（LANDING 因此为「未扫描」）。</div>';
+
+      const bronzeHtml = bronzeBatches.length ? `<div class="mini-list">${bronzeBatches.map((b) => `<div class="mini-row">
+          <div class="mr-main"><span class="rp-mono">${esc(b.runId)} · source_dt ${esc(b.sourceDt)}</span><span class="mr-sub">首入湖 ${esc(b.firstIngest)} · 末入湖 ${esc(b.lastIngest)}</span></div>
+          <span class="rp-tag">${fmtNum(b.rows)} 行</span>
+        </div>`).join('')}</div>` : '<div class="empty-hint">该日没有 bronze 入湖记录。</div>';
+
+      const writesHtml = layerWrites.length ? `<div class="mini-list">${layerWrites.map((w) => `<div class="mini-row">
+          <div class="mr-main"><span>${esc(w.layer)} · ${esc(writeBasisLabel(w.basis))}</span><span class="mr-sub">${esc(w.atMs)} · run ${esc(w.runId)}</span></div>
+          <span class="rp-tag accent">${esc(w.basis)}</span>
+        </div>`).join('')}</div>` : '<div class="empty-hint">没有写入账本记录（读取账本失败或该日无写入）。</div>';
+
+      const popups = [];
+      if (warnings.length) {
+        popups.push(`<div class="rp-note warn" style="margin-top:0">⚠ 读取失败：${warnings.map((w) => `${esc(w.layer)} · ${esc(w.code)} · ${esc(w.message)}`).join('；')}。失败层为「未知」，不代表无数据。</div>`);
+      }
+      if (day.scanReminder) {
+        popups.push(`<div class="rp-note warn">📡 ${esc(day.scanReminder)}：先运行 <code>bin/dev-batch.sh --job readiness-scan</code> 补库存。</div>`);
+      }
+      if (day.overdue) {
+        popups.push('<div class="rp-note err">⏰ 应到未到：已过 D+1 06:00 UTC 到达期限且 LANDING 未就绪；只判 LANDING。</div>');
+      }
+      if (state.err === 'stale' || day.cells[0]?.stale) {
+        popups.push('<div class="rp-note warn">库存过期：最近一次扫描超过 <code>2 × readiness-ttl</code>（默认 6h），不据此判定上游「没到」或 overdue。</div>');
+      }
+      if (day.overall === 'PARTIAL') {
+        popups.push(`<div class="rp-note warn">为什么有残差：${esc(day.opt?.note || '层间对账存在红残差；重复事件/搬日/宽限期迟到只算灰差额。')}</div>`);
+      }
+
+      return `<div class="drawer-mask" data-action="close-drawer-mask">
+        <aside class="drawer" role="dialog" aria-modal="true" aria-label="单日详情">
+          <div class="drawer-head">
+            <div>
+              <h2>${esc(day.date)} · 单日详情</h2>
+              <p>源 ${esc(SOURCE)} · 投递日 ${esc(day.sourceDt)} · ${day.future ? '未来日期' : '四层状态与对账'} · 只读、每次现查不进缓存</p>
+            </div>
+            <div class="head-left">
+              ${stTxt(day)}
+              <button class="rp-btn sm" type="button" data-action="close-drawer" aria-label="关闭抽屉">✕ 关闭</button>
+            </div>
+          </div>
+          ${popups.join('')}
+          <div class="drawer-sec"><h4>四层状态 <span class="rp-faint">LANDING → ODS → DWD → ADS</span></h4>${layersHtml}</div>
+          <div class="drawer-sec"><h4>跨层对账 <span class="rp-faint">事件窗口 [D, D+9) · 7 天看穿 + 2 天缓冲</span></h4>${recHtml}</div>
+          <div class="drawer-sec"><h4>各层耗时 <span class="rp-faint">真实延迟 / 推断 / 含重算 / 不可算</span></h4>${latHtml}</div>
+          <div class="drawer-sec"><h4>当日运行 <span class="rp-faint">按 logical_date，不是「被写入的那天」</span></h4>${runsHtml}</div>
+          <div class="drawer-sec"><h4>质量检查 <span class="rp-faint">每项只取最近一次观测</span></h4>${dqHtml}</div>
+          <div class="drawer-sec"><h4>到达批次（LANDING） <span class="rp-faint">按 arrivedMs 去重</span></h4>${scansHtml}</div>
+          <div class="drawer-sec"><h4>入湖记录（ODS） <span class="rp-faint">按业务日归集 · 未归属行 ${day.future ? '—' : '0'}</span></h4>${bronzeHtml}</div>
+          <div class="drawer-sec"><h4>写入记录（DWD / ADS） <span class="rp-faint">ops.layer_writes 优先</span></h4>${writesHtml}</div>
+          <div class="drawer-sec">
+            <h4>下一步 <span class="rp-faint">nextAction 只给文本，不触发作业</span></h4>
+            <pre class="raw" style="margin-top:0">${esc(action)}</pre>
+            <div style="margin-top:8px;display:flex;gap:6px;align-items:center;flex-wrap:wrap">
+              ${action.includes('bin/') ? `<button class="rp-btn primary sm" type="button" data-action="copy-cmd" data-date="${esc(day.date)}">${state.copied ? '已复制 ✓' : '复制命令'}</button>` : ''}
+              <button class="rp-btn sm" type="button" data-action="open-run" data-run="${esc(runs[0]?.id || 'run-20261223-014')}">在批作业页查看日志</button>
+              <span class="rp-faint">${meta.canBatch ? '当前角色含 BATCH，可到 #/jobs 显式提交' : '当前角色仅 QUERY，提交作业会 403'}</span>
+            </div>
+          </div>
+          <div class="rp-note">只读说明：单日详情复用日历 9 条查询口径（窗口 [D,D]）并额外查 runs / DQ / 到达批次 / 入湖记录；不触发任何作业，不做文件级清单。</div>
+        </aside>
+      </div>`;
+    }
+
+    /* ---------- 批作业（既有基线） ---------- */
+    const JOBS = {
+      pipeline: [
+        { name: 'init', desc: '建库建表（幂等）', repeat: true },
+        { name: 'ingest', desc: 'bronze 入湖（日常按 source_dt 水位线增量）', repeat: false },
+        { name: 'transform', desc: 'bronze → silver → gold', repeat: false },
+        { name: 'quality', desc: '逐日数据质量检查（bronze ∪ silver）', repeat: true },
+        { name: 'maintain', desc: 'Iceberg 小文件合并与快照过期', repeat: true },
+        { name: 'show', desc: '汇总表查看', repeat: true },
+        { name: 'readiness-scan', desc: '落地区库存扫描（LANDING 依赖）', repeat: true },
+        { name: 'retention', desc: '保留期清理（含 data_readiness 30 天）', repeat: true },
+        { name: 'readiness', desc: '单日就绪闸门', repeat: true },
+        { name: 'evolve', desc: 'schema 演进（加列 + 回填）', repeat: true }
+      ],
+      other: [
+        { name: 'fixture-source', desc: 'CLI 专用测试夹具（服务白名单外）', repeat: true, cliOnly: true }
+      ]
+    };
+    const BASE_RUNS = [
+      { id: 'run-20261223-014', job: 'ingest', status: 'RUNNING', logicalDate: '2026-12-23', runKind: 'DAILY', startedAt: '2026-12-24 06:01:12', durationMs: 72000, exitCode: null, message: '正在写入 bronze（水位线 2026-12-22 → 2026-12-23）', command: 'bin/dev-batch.sh --job ingest --logical-date 2026-12-23', log: '[await] queued on local executor\n[ingest] source_dt=2026-12-23 files=12\n[ingest] writing bronze_orders ...' },
+      { id: 'run-20261223-011', job: 'transform', status: 'SUCCEEDED', logicalDate: '2026-12-22', runKind: 'DAILY', startedAt: '2026-12-23 06:18:40', durationMs: 222000, exitCode: 0, message: '', command: 'bin/dev-batch.sh --job transform --logical-date 2026-12-22', log: '[ingest] target=2026-12-22\n[transform] silver: 14000 -> 13987 行\n[transform] gold: 1842 行\n[done] exit=0' },
+      { id: 'run-20261221-009', job: 'transform', status: 'FAILED', logicalDate: '2026-12-21', runKind: 'DAILY', startedAt: '2026-12-22 05:58:03', durationMs: 145000, exitCode: 1, message: 'silver 写入失败：Iceberg commit conflict', command: 'bin/dev-batch.sh --job transform --logical-date 2026-12-21', log: '[transform] silver: 0 -> 0 行\n[error] Iceberg commit conflict: branch main\n[failed] exit=1' },
+      { id: 'run-20261221-012', job: 'transform', status: 'SUCCEEDED', logicalDate: '2026-12-21', runKind: 'DAILY', startedAt: '2026-12-22 06:20:11', durationMs: 184000, exitCode: 0, message: 'staleMissing=3（见对账）', command: 'bin/dev-batch.sh --job transform --logical-date 2026-12-21', log: '[transform] retry run_seq=2\n[transform] silver: 14000 -> 13987 行\n[transform] gold: 1842 行\n[done] exit=0' },
+      { id: 'run-20261218-scan', job: 'readiness-scan', status: 'SUCCEEDED', logicalDate: '2026-12-18', runKind: 'DAILY', startedAt: '2026-12-19 06:03:02', durationMs: 41000, exitCode: 0, message: '', command: 'bin/dev-batch.sh --job readiness-scan --days 30', log: '[scan] window=30 days\n[scan] wrote INVENTORY rows=14\n[done] exit=0' },
+      { id: 'run-20261217-dq', job: 'quality', status: 'SUCCEEDED', logicalDate: '2026-12-17', runKind: 'DAILY', startedAt: '2026-12-18 06:41:27', durationMs: 53000, exitCode: 0, message: '1 项 WARN：gmv_match_gold', command: 'bin/dev-batch.sh --job quality --days 7', log: '[quality] days=7\n[quality] checks=12 warn=1 error=0\n[done] exit=0' }
+    ];
+
+    function runStatusTag(status) {
+      const cls = status === 'SUCCEEDED' ? 'ok' : status === 'FAILED' ? 'err' : status === 'RUNNING' ? 'accent' : status === 'ABORTED' ? 'warn' : '';
+      return `<span class="rp-tag ${cls}">${esc(status)}</span>`;
+    }
+
+    function allRuns() {
+      const extra = state.triggered.map((t) => t.run);
+      return [...extra, ...BASE_RUNS];
+    }
+
+    function renderJobs() {
+      const meta = roleMeta();
+      if (meta.denied) {
+        return `<div class="rp-card"><h3 style="margin:0 0 10px;font-size:13px">批作业</h3>${errorHtml({
+          code: 'AUTH_INSUFFICIENT_ROLE', status: 403,
+          message: '当前账号没有访问批作业接口的权限',
+          hint: '/api/batch GET 与 POST /api/batch/runs 需要 QUERY；触发与取消需要 BATCH。AUDITOR 单独不满足 QUERY。',
+          traceId: '4d0b63c1-9e7a-4a55'
+        })}</div>`;
+      }
+      const runs = allRuns();
+      const selected = runs.find((r) => r.id === state.selectedRun) || runs[0];
+      const jobCard = (job) => `<div class="job-card">
+        <div class="jc-head"><span class="jc-name">${esc(job.name)}</span><span class="rp-tag ${job.repeat ? '' : 'accent'}">${job.cliOnly ? 'CLI only' : job.repeat ? '可重复' : '同逻辑日唯一'}</span></div>
+        <div class="jc-desc">${esc(job.desc)}</div>
+        <div class="jc-foot">
+          <span class="rp-faint">POST /api/batch/${esc(job.name)}</span>
+          <button class="rp-btn sm ${meta.canBatch && !job.cliOnly ? 'primary' : ''}" type="button" data-action="trigger-job" data-job="${esc(job.name)}" ${job.cliOnly ? 'disabled' : ''}>▶ 触发作业</button>
+        </div>
+      </div>`;
+      const runRows = runs.map((run) => `<tr class="clickable" data-action="pick-run" data-run="${esc(run.id)}" style="${run.id === selected.id ? 'background:rgba(90,162,240,.08)' : ''}">
+          <td class="rp-mono">${esc(run.job)}</td>
+          <td>${runStatusTag(run.status)}</td>
+          <td class="rp-mono">${esc(run.logicalDate)}</td>
+          <td>${run.runKind === 'BACKFILL' ? '回填' : '日常'}</td>
+          <td>${esc(run.startedAt)}</td>
+          <td class="num">${fmtDur(run.durationMs)}</td>
+          <td class="num">${run.exitCode == null ? '—' : run.exitCode}</td>
+        </tr>`).join('');
+      return `<div class="rp-note ${meta.canBatch ? 'accent' : 'warn'}" style="margin-top:0;margin-bottom:14px">
+        ${meta.canBatch
+          ? '当前账号 operator（QUERY, BATCH）：可查看运行、日志并触发/取消作业。触发成功返回 202 + BatchRun，写 <code>batch.submit</code> 审计。'
+          : '当前账号 viewer（仅 QUERY）：可查看运行列表与日志；点击「触发作业」或「取消」会返回 403 <code>AUTH_INSUFFICIENT_ROLE</code>。'}
+        <strong>P1 功能 4（作业参数表单）尚未实现</strong>：下面「触发作业」只提交空 body（<code>{}</code>），没有逻辑日 / 运行类型 / 幂等键输入控件；后端 <code>POST /api/batch/{job}</code> 已支持 <code>SubmitRequest</code>。
+      </div>
+      <div class="rp-card">
+        <div class="rp-card-head">
+          <div class="head-left"><h3>作业</h3><span class="rp-tag">来自 /api/config batch.jobs</span><span class="rp-faint">lake.batch.enabled=true（关闭时按钮禁用并提示）</span></div>
+        </div>
+        <div class="rp-faint" style="margin-bottom:8px">pipelineJobs</div>
+        <div class="job-grid" style="margin-bottom:14px">${JOBS.pipeline.map(jobCard).join('')}</div>
+        <div class="rp-faint" style="margin-bottom:8px">otherJobs</div>
+        <div class="job-grid">${JOBS.other.map(jobCard).join('')}</div>
+      </div>
+      <div class="rp-card">
+        <div class="rp-card-head">
+          <div class="head-left"><h3>最近运行</h3><span class="rp-tag">最多 20 条</span><span class="rp-faint">POST /api/batch/runs · ETag / 304 · SSE /api/batch/runs/events</span></div>
+          <span class="rp-tag ok">SSE 已连接</span>
+        </div>
+        <div class="matrix-wrap" style="margin-bottom:14px"><table class="grid">
+          <thead><tr><th>作业</th><th>状态</th><th>逻辑日</th><th>类型</th><th>开始</th><th>耗时</th><th>退出码</th></tr></thead>
+          <tbody>${runRows}</tbody>
+        </table></div>
+        <div class="split-2">
+          <div class="rp-card" style="background:var(--panel-2)">
+            <div class="rp-card-head"><div class="head-left"><h3>运行详情</h3><span class="rp-mono rp-faint">${esc(selected.id)}</span>${runStatusTag(selected.status)}</div>
+              <button class="rp-btn sm" type="button" data-action="cancel-run" data-run="${esc(selected.id)}" ${selected.status === 'SUCCEEDED' || selected.status === 'FAILED' ? 'disabled' : (meta.canBatch ? '' : '')}>取消作业</button>
+            </div>
+            <div class="kv-grid">
+              <div class="kv"><span>作业</span><span>${esc(selected.job)}</span></div>
+              <div class="kv"><span>逻辑日 / 类型</span><span>${esc(selected.logicalDate)} · ${selected.runKind === 'BACKFILL' ? '回填' : '日常'}</span></div>
+              <div class="kv"><span>开始</span><span>${esc(selected.startedAt)}</span></div>
+              <div class="kv"><span>耗时 / 退出码</span><span>${fmtDur(selected.durationMs)} · ${selected.exitCode == null ? '—' : selected.exitCode}</span></div>
+            </div>
+            <div class="rp-note" style="margin-top:10px"><strong>命令</strong> <code>${esc(selected.command)}</code></div>
+            ${selected.message ? `<div class="rp-note warn">${esc(selected.message)}</div>` : ''}
+            <div class="rp-note">取消：排队中直接 ABORTED；运行中落 ABORTED 后停执行器（本地 SIGKILL / K8s 删除 Job）；已终态幂等返回；跨实例无法停返回 409 <code>BATCH_CANCEL_CONFLICT</code>；写 <code>batch.cancel</code> 审计。</div>
+          </div>
+          <div class="rp-card" style="background:var(--panel-2)">
+            <div class="rp-card-head"><div class="head-left"><h3>日志尾部</h3><span class="rp-tag accent">SSE · tail=80</span></div><span class="rp-faint">最多保留 400 行 · 断线退避 1s→2s→4s→5s</span></div>
+            <div class="log-tail">${esc(selected.log)}</div>
+            <div class="rp-note">SSE 端点：<code>GET /api/batch/runs/{id}/events?tail=80</code>（单运行）与 <code>GET /api/batch/runs/events?limit=20</code>（列表，10s 心跳）；前端用 <code>fetch</code> 带 Basic 头读取流，不用原生 EventSource。</div>
+          </div>
+        </div>
+      </div>`;
+    }
+
+    /* ---------- P1 设计草案 ---------- */
+    function renderP1() {
+      return `<div class="p1-banner"><span><strong>P1 设计草案 · 尚未实现</strong>　以下为 PRD §3.4 功能 4–6 的交互草案，仓库中没有对应表单 / 告警表 / 回填批次接口，联调时不要当作已存在。</span><span class="rp-tag violet">PRD §3.4 功能 4–6 · [INFER]</span></div>
+      <div class="split-2">
+        <div class="rp-card">
+          <div class="rp-card-head"><div class="head-left"><h3>功能 4 · 作业参数表单</h3><span class="rp-tag violet">P1 · 未实现</span></div><span class="rp-faint">后端 SubmitRequest 已支持</span></div>
+          <div class="form-grid">
+            <div class="form-item"><label>作业 job</label><select class="rp-select" disabled><option>transform</option></select></div>
+            <div class="form-item"><label>逻辑日 logicalDate（默认 UTC 今天）</label><input class="rp-input rp-mono" value="2026-12-23" disabled /></div>
+            <div class="form-item"><label>运行类型 runKind</label><select class="rp-select" disabled><option>daily</option><option>backfill</option></select></div>
+            <div class="form-item"><label>幂等键 idempotencyKey（自动生成 / 可编辑）</label><input class="rp-input rp-mono" value="transform-2026-12-23-7f3a" disabled /></div>
+          </div>
+          <div class="rp-note">现状：<code>JobsView.vue</code> 的「触发作业」只发送空 body；<code>cliOnly</code> 作业保持不可提交。后端 <code>POST /api/batch/{job}</code> 已接受这三个字段，并保证同逻辑日业务写入类唯一、同幂等键返回同记录。先做前端表单即可，不需要新接口。</div>
+        </div>
+        <div class="rp-card">
+          <div class="rp-card-head"><div class="head-left"><h3>功能 5 · SLA 超时与缺数告警</h3><span class="rp-tag violet">P1 · 未实现</span></div><span class="rp-faint">当前只有即时 overdue / scanReminders</span></div>
+          <div class="mini-list">
+            <div class="mini-row"><div class="mr-main"><span>规则：业务日 D 的 LANDING 超过 D+1 06:00 UTC 未就绪</span><span class="mr-sub">现状：页面即时红条，无历史表、无确认/静默、无通知通道</span></div><span class="rp-tag err">建议 ERROR</span></div>
+            <div class="mini-row"><div class="mr-main"><span>规则：DWD/ADS 超过到达后 N 小时仍有红残差</span><span class="mr-sub">建议新增告警事件表与 <code>GET /api/pipeline/alerts</code>（待设计）</span></div><span class="rp-tag warn">建议 WARN</span></div>
+            <div class="mini-row"><div class="mr-main"><span>规则：作业运行失败 / 队列满 / 状态库不可用</span><span class="mr-sub">现状：审计事件已有 batch.completed / batch.queue.rejected，但无告警路由</span></div><span class="rp-tag">待定</span></div>
+          </div>
+          <div class="rp-note warn">设计文档明确当前没有通知设施（邮件/IM）与告警存储；要先定 SLA 等级、责任人映射与通知渠道，不要只在前端轮询造「告警历史」。</div>
+        </div>
+      </div>
+      <div class="rp-card">
+        <div class="rp-card-head"><div class="head-left"><h3>功能 6 · 回填批次视图</h3><span class="rp-tag violet">P1 · 未实现</span></div><span class="rp-faint">ops.batch_runs 已有 logical_date / run_kind / idempotencyKey 语义</span></div>
+        <div class="table-wrap">
+          <table class="grid"><thead><tr><th>回填批次键</th><th>作业</th><th>窗口</th><th>成功</th><th>失败</th><th>待跑</th><th>进度</th><th>备注</th></tr></thead>
+          <tbody>
+            <tr><td class="rp-mono">backfill-202612-orders</td><td class="rp-mono">ingest</td><td>2026-12-01 → 2026-12-10</td><td>8</td><td>1</td><td>1</td><td>80% · 8/10</td><td class="rp-faint">失败 12-07 可重试</td></tr>
+            <tr><td class="rp-mono">backfill-202612-transform</td><td class="rp-mono">transform</td><td>2026-12-01 → 2026-12-10</td><td>6</td><td>0</td><td>4</td><td>60% · 6/10</td><td class="rp-faint">等待 ingest 批次推进</td></tr>
+          </tbody></table>
+        </div>
+        <div class="rp-note">现状：只有单日 / 单次运行视角，没有按回填批次聚合多日进度（成功/失败/待跑）的接口，也没有批量创建回填批次的入口。建议新增后端聚合接口或独立页签，并先定「批次键」生成与聚合口径。</div>
+      </div>`;
+    }
+
+    /* ---------- 顶部壳与渲染 ---------- */
+    function render() {
+      ctxCache = null;
+      state.view = defaultViews();
+      const meta = roleMeta();
+      const viewMeta = VIEW_META[state.view];
+      let html;
+      if (state.view === 'jobs') html = renderJobs();
+      else if (state.view === 'p1') html = renderP1();
+      else html = renderPipeline();
+      document.getElementById('view').innerHTML = html;
+      document.getElementById('drawer-root').innerHTML = renderDrawer();
+      document.getElementById('topbar-title').textContent = viewMeta.title;
+      document.getElementById('topbar-sub').textContent = viewMeta.sub;
+      document.getElementById('proto-key').textContent = viewMeta.key;
+      document.getElementById('proto-name').textContent = '· ' + viewMeta.name;
+      document.getElementById('role-chip').textContent = meta.roles;
+      document.getElementById('user-chip').textContent = meta.user;
+      document.getElementById('engine-chip').className = 'rp-chip ' + (state.err === 'unavailable' ? 'warn' : 'ok');
+      document.getElementById('engine-chip').innerHTML = `<span class="dot"></span>${state.err === 'unavailable' ? 'Trino 不可用' : 'Trino UP'}`;
+      document.getElementById('proto-pills').innerHTML = ORDER.map((k) =>
+        `<button type="button" class="${k === state.view ? 'on' : ''}" data-proto="pick" data-key="${k}">${VIEW_META[k].key}</button>`
+      ).join('');
+      document.querySelectorAll('.demo-btn[data-role]').forEach((b) => b.classList.toggle('on', b.dataset.role === state.role));
+      document.querySelectorAll('.demo-btn[data-state]').forEach((b) => b.classList.toggle('on', b.dataset.state === state.err));
+      const navKey = (state.view === 'jobs') ? 'jobs' : 'pipeline';
+      document.querySelectorAll('.rp-nav-item').forEach((a) => {
+        a.classList.toggle('active', a.dataset.navKey === navKey);
+      });
+      writeUrl();
+    }
+
+    function writeUrl() {
+      try {
+        const url = new URL(location.href);
+        url.searchParams.set('view', state.view);
+        url.searchParams.set('role', state.role);
+        if (state.err !== 'ok') url.searchParams.set('state', state.err); else url.searchParams.delete('state');
+        if (state.date) url.searchParams.set('date', state.date); else url.searchParams.delete('date');
+        history.replaceState(null, '', url);
+      } catch (e) { /* file:// 下可能受限 */ }
+    }
+
+    function setView(key) {
+      if (!VIEW_META[key]) return;
+      state.view = key;
+      state.date = null;
+      state.copied = false;
+      render();
+    }
+    function cycleView(step) {
+      const i = ORDER.indexOf(state.view);
+      setView(ORDER[(i + step + ORDER.length) % ORDER.length]);
+    }
+
+    let toastTimer = null;
+    function showToast(message, isErr) {
+      const root = document.getElementById('toast-root');
+      root.innerHTML = `<div class="toast ${isErr ? 'err' : ''}">${esc(message)}</div>`;
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => { root.innerHTML = ''; }, 2600);
+    }
+
+    function copyText(text) {
+      try {
+        if (navigator.clipboard?.writeText) navigator.clipboard.writeText(text).catch(() => {});
+        else {
+          const ta = document.createElement('textarea');
+          ta.value = text; document.body.appendChild(ta); ta.select();
+          document.execCommand('copy'); ta.remove();
+        }
+      } catch (e) { /* ignore */ }
+    }
+
+    /* ---------- 事件 ---------- */
+    document.addEventListener('click', (e) => {
+      const proto = e.target.closest('[data-proto]');
+      if (proto) {
+        const k = proto.dataset.proto;
+        if (k === 'prev') cycleView(-1);
+        else if (k === 'next') cycleView(1);
+        else if (k === 'pick') setView(proto.dataset.key);
+        return;
+      }
+      const nav = e.target.closest('[data-nav-key]');
+      if (nav) {
+        e.preventDefault();
+        const key = nav.dataset.navKey;
+        if (key === 'jobs') setView('jobs');
+        else if (key === 'pipeline') setView(roleMeta().defaultView || 'matrix');
+        else showToast('本原型只覆盖 PRD §3.4：到达与处理（#/pipeline）与 批作业（#/jobs）');
+        return;
+      }
+      const roleBtn = e.target.closest('[data-role]');
+      if (roleBtn) {
+        state.role = roleBtn.dataset.role;
+        state.view = roleMeta().defaultView;
+        state.date = null;
+        state.filter = 'all';
+        render();
+        return;
+      }
+      const stateBtn = e.target.closest('[data-state]');
+      if (stateBtn) {
+        state.err = stateBtn.dataset.state;
+        if (state.err === 'span' || state.err === 'unavailable' || state.err === 'ok') {
+          if (state.err !== 'ok' && (state.view === 'matrix' || state.view === 'calendar')) { /* keep */ }
+        }
+        render();
+        return;
+      }
+      const act = e.target.closest('[data-action]');
+      if (!act) return;
+      const a = act.dataset.action;
+      if (a === 'open-drawer') {
+        state.date = act.dataset.date;
+        state.copied = false;
+        render();
+      } else if (a === 'close-drawer') {
+        state.date = null;
+        render();
+      } else if (a === 'close-drawer-mask') {
+        if (e.target === act) { state.date = null; render(); }
+      } else if (a === 'filter') {
+        state.filter = act.dataset.filter;
+        render();
+      } else if (a === 'filter-overdue') {
+        state.filter = 'overdue';
+        render();
+      } else if (a === 'switch-view') {
+        state.view = act.dataset.view;
+        state.filter = 'all';
+        state.date = null;
+        render();
+      } else if (a === 'set-axis') {
+        state.axis = act.dataset.axis;
+        render();
+        showToast(state.axis === 'ARRIVAL_DATE' ? 'axis=ARRIVAL_DATE：仅改变 KPI 归集按到达日，days[] 仍按业务日' : 'axis=BIZ_DATE：KPI 按业务日归集');
+      } else if (a === 'set-window') {
+        const n = Number(act.dataset.window);
+        if (n === 92) {
+          render();
+          showToast('窗口 92 天为上限；超过 92 天服务端返回 400（可切到 state=span 查看）', true);
+        } else {
+          state.window = n;
+          render();
+        }
+      } else if (a === 'refresh') {
+        ctxCache = null;
+        render();
+        showToast('已刷新（模拟 POST /api/pipeline/calendar）');
+      } else if (a === 'copy-cmd') {
+        const ctx = getCtx();
+        const day = findDay(ctx, act.dataset.date);
+        if (day) {
+          const action = nextActionFor(day);
+          const match = action.split('\n').find((line) => line.trim().startsWith('bin/'));
+          if (match) {
+            copyText(match.trim());
+            state.copied = true;
+            render();
+            showToast('已复制回填命令（只复制文本，不触发作 业）');
+          } else {
+            showToast('该日没有建议的回填命令', true);
+          }
+        }
+      } else if (a === 'open-run') {
+        state.selectedRun = act.dataset.run;
+        state.view = 'jobs';
+        state.date = null;
+        state.copied = false;
+        render();
+      } else if (a === 'pick-run') {
+        state.selectedRun = act.dataset.run;
+        render();
+      } else if (a === 'trigger-job') {
+        const meta = roleMeta();
+        const job = act.dataset.job;
+        if (!meta.canBatch) {
+          showToast('403 AUTH_INSUFFICIENT_ROLE：触发作业需要 BATCH 角色（当前仅 QUERY）', true);
+          return;
+        }
+        if (state.triggered.some((t) => t.job === job)) {
+          showToast('同一逻辑日已有记录：返回原记录（202，不重复执行）');
+        } else {
+          const run = {
+            id: 'run-sim-' + (state.triggered.length + 1), job, status: 'QUEUED', logicalDate: '2026-12-24', runKind: 'DAILY',
+            startedAt: '2026-12-24 06:15:00', durationMs: 0, exitCode: null, message: '模拟提交（空 body {}）',
+            command: `bin/dev-batch.sh --job ${job}`, log: `[submit] 202 Accepted\n[queued] job=${job} logical_date=2026-12-24 run_kind=daily`
+          };
+          state.triggered.unshift({ job, run });
+          state.selectedRun = run.id;
+          render();
+          showToast(`202 已排队 · ${job}（POST /api/batch/${job} body={} · 写 batch.submit 审计）`);
+        }
+      } else if (a === 'cancel-run') {
+        const meta = roleMeta();
+        if (!meta.canBatch) {
+          showToast('403 AUTH_INSUFFICIENT_ROLE：取消作业需要 BATCH 角色', true);
+          return;
+        }
+        const run = allRuns().find((r) => r.id === act.dataset.run);
+        if (!run || run.status === 'SUCCEEDED' || run.status === 'FAILED') {
+          showToast('已终态：取消幂等返回原记录');
+          return;
+        }
+        run.status = 'ABORTED';
+        run.message = '已取消（模拟 POST /api/batch/runs/{id}/cancel）';
+        render();
+        showToast('已取消并落 ABORTED（写 batch.cancel 审计）');
+      }
+    });
+
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && state.date) { state.date = null; render(); return; }
+      if (e.key === 'ArrowLeft' && document.activeElement?.tagName !== 'INPUT') cycleView(-1);
+      if (e.key === 'ArrowRight' && document.activeElement?.tagName !== 'INPUT') cycleView(1);
+    });
+
+    /* ---------- 初始化 ---------- */
+    (function init() {
+      const q = new URLSearchParams(location.search);
+      const view = q.get('view');
+      if (view && ORDER.includes(view)) state.view = view;
+      const role = q.get('role');
+      if (role && ['viewer', 'operator', 'auditor'].includes(role)) state.role = role;
+      const err = q.get('state');
+      if (err && ['ok', 'warnings', 'reminders', 'overdue', 'stale', 'span', 'unavailable'].includes(err)) state.err = err;
+      const date = q.get('date');
+      if (date && /^\d{4}-\d{2}-\d{2}$/.test(date)) state.date = date;
+      if (!state.view) state.view = roleMeta().defaultView;
+      render();
+    })();
+
+  </script>
+</body>
+</html>
