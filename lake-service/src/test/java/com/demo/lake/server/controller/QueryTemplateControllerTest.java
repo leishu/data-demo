@@ -29,11 +29,14 @@ class QueryTemplateControllerTest {
 
     @Test
     void 渲染返回安全替换后的只读SQL() {
+        PlatformConfig config = PlatformConfig.load();
         var view = controller().render(new QueryTemplateController.TemplateRenderRequest(
                 "daily_revenue", Map.of("from", "2026-12-01", "to", "2026-12-07"))).block();
         assertTrue(view.sql().contains("DATE '2026-12-01'"));
         assertTrue(view.sql().contains("DATE '2026-12-07'"));
-        assertTrue(view.sql().contains("iceberg.lake.gold_daily_revenue"));
+        assertFalse(config.catalogName().isEmpty());
+        assertFalse(config.database().isEmpty());
+        assertTrue(view.sql().contains(config.catalogName() + "." + config.database() + ".gold_daily_revenue"));
         assertTrue(view.sql().toUpperCase().startsWith("SELECT"));
     }
 
