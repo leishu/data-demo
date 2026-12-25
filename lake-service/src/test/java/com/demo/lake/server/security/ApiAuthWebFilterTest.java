@@ -55,7 +55,9 @@ class ApiAuthWebFilterTest {
         assertEquals(List.of("QUERY"), ApiAuthWebFilter.requiredRoles("/api/semantics/export", HttpMethod.POST));
         assertEquals(List.of("QUERY"), ApiAuthWebFilter.requiredRoles("/api/config", HttpMethod.GET));
         assertEquals(List.of("QUERY"), ApiAuthWebFilter.requiredRoles("/api/governance/assets", HttpMethod.GET));
-        assertEquals(List.of("QUERY"), ApiAuthWebFilter.requiredRoles("/api/governance/overview", HttpMethod.GET));
+        // 治理总览只读聚合（含审计异常）：AUDITOR 单独角色也可读
+        assertEquals(List.of("QUERY", "AUDITOR"),
+                ApiAuthWebFilter.requiredRoles("/api/governance/overview", HttpMethod.GET));
         // 质量阈值：读配置 QUERY，改阈值/恢复默认 BATCH
         assertEquals(List.of("QUERY"), ApiAuthWebFilter.requiredRoles("/api/governance/dq/thresholds", HttpMethod.GET));
         assertEquals(List.of("BATCH"),

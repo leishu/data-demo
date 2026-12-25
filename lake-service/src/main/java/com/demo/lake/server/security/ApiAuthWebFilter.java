@@ -321,6 +321,10 @@ public class ApiAuthWebFilter implements WebFilter {
         if (path.startsWith("/api/tables") && path.endsWith("/sample")) {
             return List.of("QUERY", "AUDITOR");
         }
+        // 治理总览只读聚合（含审计异常）：AUDITOR 也要能看，避免审计账号进总览页 403
+        if (path.equals("/api/governance/overview")) {
+            return List.of("QUERY", "AUDITOR");
+        }
         // 质量阈值配置：读取配置是 QUERY，修改/恢复默认是写操作，需要 BATCH
         if (path.startsWith("/api/governance/dq/thresholds") && !HttpMethod.GET.equals(method)) {
             return List.of("BATCH");

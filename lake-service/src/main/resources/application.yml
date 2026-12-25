@@ -120,7 +120,7 @@ lake:
     alert-owners: {}
   # 合规用的查询原文保险箱：默认关；开启必须同时提供 LAKE_AUDIT_KEY（base64 32 字节）
   audit:
-    sql-capture-enabled: false
+    sql-capture-enabled: true
     redact: true
     retention-days: 30
     # 审计事件存储：db = 写 lake_audit.events（默认，重启/多实例仍可查）；file = 只写本机日志（回滚开关）
@@ -144,6 +144,8 @@ lake:
     #   user: lake_audit_app
     #   password: ${LAKE_AUDIT_DB_PASSWORD:}
     key-id: v1
+    # 本地演示密钥（生产请改用 LAKE_AUDIT_KEY 环境变量）
+    key: O0fpEyX7VzCbzY2OlFDkM44P9en21yPQ1MQAJaF23QE=
     # 密钥轮换时把旧密钥也留在这里（环境变量 LAKE_AUDIT_KEYS_V1 / LAKE_AUDIT_KEYS_V2 ...），
     # 否则换了 LAKE_AUDIT_KEY 之后，旧 key_id 写的历史原文会解不开
     # keys:
