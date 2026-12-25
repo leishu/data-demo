@@ -1,0 +1,1253 @@
+<!doctype html>
+<!-- 原型说明：开发交接条目见 docs/作业编排与数据回填开发交接说明.md（PRD §3.7 作业编排与数据回填（共用能力）；数据为模拟） -->
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>原型 · 批作业（作业编排与数据回填）</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0a0d12;
+      --panel: #11161e;
+      --panel-2: #151c26;
+      --panel-3: #1a2230;
+      --border: #232c3a;
+      --border-soft: #1b2330;
+      --text: #e7ecf4;
+      --muted: #8b95a7;
+      --faint: #5a6474;
+      --accent: #5aa2f0;
+      --accent-weak: rgba(90, 162, 240, 0.13);
+      --ok: #3ddc97;
+      --ok-weak: rgba(61, 220, 151, 0.12);
+      --warn: #f0b74c;
+      --warn-weak: rgba(240, 183, 76, 0.12);
+      --err: #ff6f6f;
+      --err-weak: rgba(255, 111, 111, 0.12);
+      --violet: #b18cff;
+      --violet-weak: rgba(177, 140, 255, 0.12);
+      --radius: 10px;
+      --font: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
+        "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+      --mono: ui-monospace, SFMono-Regular, "JetBrains Mono", Menlo, Consolas,
+        "Liberation Mono", monospace;
+    }
+    * { box-sizing: border-box; }
+    html, body { height: 100%; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      font: 14px/1.6 var(--font);
+      -webkit-font-smoothing: antialiased;
+    }
+    button, input, select, textarea { font: inherit; color: inherit; }
+    button { cursor: pointer; }
+    a { color: var(--accent); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    ::-webkit-scrollbar { width: 8px; height: 8px; }
+    ::-webkit-scrollbar-thumb { background: #2a3444; border-radius: 99px; }
+    ::-webkit-scrollbar-track { background: transparent; }
+
+    /* ---------- 控制台外壳 ---------- */
+    .rp-app {
+      display: grid;
+      grid-template-columns: 220px minmax(0, 1fr);
+      height: 100vh;
+      height: 100dvh;
+      overflow: hidden;
+    }
+    .rp-sidebar {
+      display: flex; flex-direction: column; gap: 16px;
+      padding: 18px 12px;
+      border-right: 1px solid var(--border);
+      background: linear-gradient(180deg, #0e131b 0%, #0a0d12 100%);
+      min-height: 0; overflow: auto;
+    }
+    .rp-brand { display: flex; align-items: center; gap: 10px; padding: 4px 8px; }
+    .rp-brand-mark {
+      width: 30px; height: 30px; flex: none; border-radius: 8px;
+      background: var(--accent-weak); color: var(--accent);
+      display: grid; place-items: center;
+    }
+    .rp-brand-text { display: flex; flex-direction: column; line-height: 1.15; }
+    .rp-brand-text strong { font-size: 14px; }
+    .rp-brand-text span { font-size: 11px; color: var(--faint); letter-spacing: .14em; text-transform: uppercase; }
+    .rp-nav { display: flex; flex-direction: column; gap: 2px; }
+    .rp-nav-item {
+      display: flex; align-items: center; gap: 8px;
+      padding: 9px 10px; border-radius: 8px;
+      color: #a4aebd; font-size: 13px; text-decoration: none;
+      border: 1px solid transparent; background: none; text-align: left; width: 100%;
+    }
+    .rp-nav-item .idx { width: 14px; text-align: center; font-family: var(--mono); font-size: 11px; color: var(--faint); }
+    .rp-nav-item.active {
+      color: var(--accent); background: var(--accent-weak);
+      border-color: rgba(90, 162, 240, .25);
+    }
+    .rp-nav-item.active .idx { color: var(--accent); }
+    .rp-sidebar-foot {
+      margin-top: auto; padding: 10px; border-top: 1px solid var(--border-soft);
+      color: var(--faint); font-size: 11.5px; line-height: 1.8;
+    }
+    .rp-sidebar-foot code { color: var(--muted); font-family: var(--mono); font-size: 11px; }
+
+    .rp-main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+    .rp-topbar {
+      min-height: 66px; flex: none; display: flex; align-items: center;
+      justify-content: space-between; gap: 16px; padding: 10px 22px;
+      border-bottom: 1px solid var(--border);
+      background: rgba(10, 13, 18, .86);
+    }
+    .rp-topbar h1 { margin: 0; font-size: 15px; font-weight: 600; }
+    .rp-topbar p { margin: 2px 0 0; font-size: 11.5px; color: var(--muted); }
+    .rp-topbar-right { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .rp-chip {
+      display: inline-flex; align-items: center; gap: 5px;
+      padding: 3px 8px; border-radius: 99px; font-size: 11.5px;
+      border: 1px solid var(--border); color: var(--muted); background: var(--panel);
+    }
+    .rp-chip.primary { color: var(--accent); border-color: rgba(90, 162, 240, .35); background: var(--accent-weak); }
+    .rp-chip.ok { color: var(--ok); border-color: rgba(61, 220, 151, .3); }
+    .rp-chip.warn { color: var(--warn); border-color: rgba(240, 183, 76, .3); }
+    .rp-chip.err { color: var(--err); border-color: rgba(255, 111, 111, .3); }
+    .rp-chip .dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+    .rp-proto-flag {
+      font-family: var(--mono); font-size: 10.5px; letter-spacing: .04em;
+      padding: 3px 8px; border-radius: 6px;
+      background: #2a2112; color: var(--warn); border: 1px solid #4a3a1a;
+    }
+
+    /* 演示控制条 */
+    .demo-bar {
+      flex: none; display: flex; align-items: center; gap: 16px; flex-wrap: wrap;
+      padding: 9px 22px; border-bottom: 1px solid var(--border-soft);
+      background: var(--panel); font-size: 11.5px;
+    }
+    .demo-group { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+    .demo-group > span { color: var(--faint); margin-right: 2px; }
+    .demo-btn {
+      padding: 3px 9px; border-radius: 6px; font-size: 11.5px;
+      border: 1px solid var(--border); background: var(--panel-2); color: var(--muted);
+    }
+    .demo-btn.on { color: var(--accent); border-color: rgba(90, 162, 240, .4); background: var(--accent-weak); }
+    .demo-btn.err.on { color: var(--err); border-color: rgba(255, 111, 111, .4); background: var(--err-weak); }
+    .demo-note { color: var(--faint); margin-left: auto; }
+
+    .rp-view { flex: 1; min-height: 0; overflow: auto; padding: 16px 22px 132px; }
+    .stack { display: flex; flex-direction: column; gap: 14px; }
+
+    /* ---------- 通用卡片 ---------- */
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      overflow: hidden;
+    }
+    .card-head {
+      display: flex; align-items: center; justify-content: space-between;
+      gap: 12px; flex-wrap: wrap;
+      padding: 12px 16px; border-bottom: 1px solid var(--border-soft);
+    }
+    .head-left { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; min-width: 0; }
+    .card-title { font-size: 13.5px; font-weight: 600; }
+    .faint { color: var(--faint); }
+    .muted { color: var(--muted); }
+    .mono { font-family: var(--mono); }
+    .note { font-size: 11.5px; }
+    .extra { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .card-body { padding: 14px 16px; }
+    .ok-text { color: var(--ok); }
+    .err-text { color: var(--err); }
+    .warn-text { color: var(--warn); }
+
+    .tag {
+      display: inline-flex; align-items: center; gap: 4px;
+      padding: 2px 7px; border-radius: 5px; font-size: 11.5px;
+      border: 1px solid transparent; line-height: 1.5; white-space: nowrap;
+    }
+    .tag.ok { color: var(--ok); background: var(--ok-weak); border-color: rgba(61, 220, 151, .25); }
+    .tag.err { color: var(--err); background: var(--err-weak); border-color: rgba(255, 111, 111, .25); }
+    .tag.warn { color: var(--warn); background: var(--warn-weak); border-color: rgba(240, 183, 76, .25); }
+    .tag.info { color: var(--accent); background: var(--accent-weak); border-color: rgba(90, 162, 240, .25); }
+    .tag.dim { color: var(--muted); background: var(--panel-3); border-color: var(--border); }
+    .tag.violet { color: var(--violet); background: var(--violet-weak); border-color: rgba(177, 140, 255, .25); }
+
+    .btn {
+      padding: 4px 10px; border-radius: 7px; font-size: 12px;
+      border: 1px solid var(--border); background: var(--panel-2); color: var(--muted);
+    }
+    .btn:hover { color: var(--text); border-color: #33415a; }
+    .btn.on { color: var(--accent); border-color: rgba(90, 162, 240, .4); background: var(--accent-weak); }
+    .btn.danger { color: var(--err); border-color: rgba(255, 111, 111, .35); background: var(--err-weak); }
+    .btn.text { border-color: transparent; background: none; color: var(--accent); padding: 2px 4px; }
+    .btn[disabled] { opacity: .45; cursor: not-allowed; }
+
+    /* ---------- 参数条 ---------- */
+    .param-bar {
+      display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+      padding: 10px 16px; border-bottom: 1px solid var(--border-soft);
+      font-size: 12px;
+    }
+    .param-label { color: var(--faint); font-size: 11.5px; }
+    .field {
+      display: inline-flex; align-items: center; gap: 6px;
+      padding: 4px 8px; border-radius: 7px;
+      border: 1px solid var(--border); background: var(--panel-2);
+      color: var(--muted); font-size: 12px;
+      font-family: var(--mono);
+    }
+    .field.sel { color: var(--accent); border-color: rgba(90, 162, 240, .35); }
+    .field.placeholder { color: var(--faint); }
+    .hint-row {
+      padding: 8px 16px 12px; color: var(--faint); font-size: 11.5px;
+      border-bottom: 1px solid var(--border-soft);
+    }
+    .hint-row code { font-family: var(--mono); color: var(--muted); }
+
+    /* ---------- 作业卡片网格 ---------- */
+    .job-grid {
+      display: grid; grid-template-columns: repeat(auto-fill, minmax(212px, 1fr));
+      gap: 12px; padding: 14px 16px;
+    }
+    .job-card {
+      display: flex; flex-direction: column; gap: 8px;
+      padding: 12px; border-radius: 9px;
+      background: var(--panel-2); border: 1px solid var(--border-soft);
+      min-width: 0;
+    }
+    .job-card.featured { border-color: rgba(90, 162, 240, .35); }
+    .job-card.cli-only { opacity: .62; }
+    .job-card.locked { border-color: rgba(255, 111, 111, .25); }
+    .job-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+    .job-name { font-family: var(--mono); font-size: 12.5px; color: var(--text); }
+    .job-title { font-size: 12px; color: var(--muted); }
+    .job-desc { font-size: 11.5px; color: var(--faint); line-height: 1.55; min-height: 54px; }
+    .job-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: auto; }
+    .job-meta { display: flex; gap: 5px; flex-wrap: wrap; }
+    .divider { height: 1px; background: var(--border-soft); margin: 0 16px; }
+
+    /* ---------- 表格 ---------- */
+    .table-wrap { overflow-x: auto; }
+    table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+    thead th {
+      text-align: left; font-weight: 500; color: var(--faint); font-size: 11.5px;
+      padding: 9px 10px; border-bottom: 1px solid var(--border);
+      background: #0e141c; white-space: nowrap;
+    }
+    tbody td {
+      padding: 9px 10px; border-bottom: 1px solid var(--border-soft);
+      vertical-align: top;
+    }
+    tbody tr:last-child td { border-bottom: 0; }
+    tbody tr:hover td { background: rgba(90, 162, 240, .04); }
+    tbody tr.failed td { background: rgba(255, 111, 111, .035); }
+    .sub-row td { background: #0d1219; }
+    .run-link { font-family: var(--mono); font-size: 11.5px; color: var(--accent); cursor: pointer; }
+    .progress-cell { min-width: 300px; }
+    .progress-cell div { font-size: 12px; }
+    .progress-bar { height: 5px; border-radius: 99px; background: var(--panel-3); margin-top: 5px; overflow: hidden; }
+    .progress-bar i { display: block; height: 100%; background: var(--ok); }
+    .progress-bar i.warn { background: var(--warn); }
+    .progress-bar i.err { background: var(--err); }
+
+    /* ---------- KPI ---------- */
+    .kpi-row {
+      display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px;
+      padding: 12px 16px; border-bottom: 1px solid var(--border-soft);
+    }
+    .kpi {
+      padding: 10px 12px; border-radius: 8px; background: var(--panel-2);
+      border: 1px solid var(--border-soft); min-width: 0;
+    }
+    .kpi .k-label { font-size: 11.5px; color: var(--faint); display: flex; align-items: center; gap: 5px; }
+    .kpi .k-value { font-size: 20px; font-weight: 600; line-height: 1.25; margin-top: 3px; }
+    .kpi .k-sub { font-size: 11px; color: var(--faint); margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .kpi.ok .k-value { color: var(--ok); }
+    .kpi.err .k-value { color: var(--err); }
+    .kpi.warn .k-value { color: var(--warn); }
+    .kpi.dim .k-value { color: var(--muted); }
+
+    /* ---------- 状态与提示 ---------- */
+    .state-box {
+      display: flex; flex-direction: column; align-items: center; justify-content: center;
+      gap: 8px; padding: 42px 16px; color: var(--faint); text-align: center; font-size: 12.5px;
+    }
+    .state-box .big { font-size: 24px; color: var(--muted); }
+    .notice {
+      display: flex; align-items: flex-start; gap: 10px;
+      margin: 12px 16px; padding: 10px 12px; border-radius: 8px;
+      border: 1px solid rgba(255, 111, 111, .3); background: var(--err-weak);
+      color: #ffd7d7; font-size: 12px;
+    }
+    .notice.warn { border-color: rgba(240, 183, 76, .3); background: var(--warn-weak); color: #ffe8bd; }
+    .notice.ok { border-color: rgba(61, 220, 151, .3); background: var(--ok-weak); color: #d6ffe9; }
+    .notice .body { flex: 1; min-width: 0; }
+    .notice .title { font-weight: 600; color: var(--text); }
+    .notice code { font-family: var(--mono); font-size: 11px; color: var(--muted); }
+    .notice .actions { display: flex; gap: 8px; margin-top: 8px; flex-wrap: wrap; }
+
+    /* ---------- 运行详情抽屉 ---------- */
+    .drawer-mask {
+      position: fixed; inset: 0; background: rgba(4, 7, 11, .56);
+      display: flex; justify-content: flex-end; z-index: 30;
+    }
+    .drawer {
+      width: min(620px, 96vw); height: 100%;
+      background: var(--panel); border-left: 1px solid var(--border);
+      display: flex; flex-direction: column; min-height: 0;
+    }
+    .drawer-head {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      padding: 14px 16px; border-bottom: 1px solid var(--border-soft);
+    }
+    .drawer-body { flex: 1; min-height: 0; overflow: auto; padding: 14px 16px; display: flex; flex-direction: column; gap: 12px; }
+    .kv-list { display: grid; grid-template-columns: 110px minmax(0, 1fr); gap: 6px 10px; font-size: 12px; }
+    .kv-list .k { color: var(--faint); }
+    .kv-list .v { color: var(--text); word-break: break-all; }
+    .log-box {
+      background: #080b10; border: 1px solid var(--border-soft); border-radius: 8px;
+      padding: 10px 12px; font-family: var(--mono); font-size: 11.5px;
+      line-height: 1.75; color: #b9c4d4; white-space: pre-wrap; overflow: auto;
+      max-height: 340px;
+    }
+    .log-box .ts { color: var(--faint); }
+    .log-box .ok { color: var(--ok); }
+    .log-box .err { color: var(--err); }
+    .log-box .warn { color: var(--warn); }
+
+    /* ---------- 依赖图（P1 草案） ---------- */
+    .graph-wrap { padding: 16px; overflow-x: auto; }
+    .graph-row { display: flex; align-items: flex-start; gap: 0; min-width: 900px; }
+    .graph-node {
+      flex: 1; min-width: 180px; padding: 12px; border-radius: 9px;
+      background: var(--panel-2); border: 1px solid var(--border);
+    }
+    .graph-node.sel { border-color: rgba(90, 162, 240, .5); background: #141d29; }
+    .graph-node.blocked { border-color: rgba(255, 111, 111, .4); }
+    .graph-node h4 { margin: 0 0 2px; font-family: var(--mono); font-size: 12.5px; }
+    .graph-node .g-sub { font-size: 11px; color: var(--faint); margin-bottom: 8px; }
+    .graph-node .g-line { display: flex; justify-content: space-between; gap: 8px; font-size: 11.5px; color: var(--muted); padding: 2px 0; }
+    .graph-node .g-line span:last-child { font-family: var(--mono); }
+    .graph-arrow {
+      flex: none; width: 46px; display: flex; flex-direction: column;
+      align-items: center; justify-content: center; gap: 3px;
+      padding-top: 28px; color: var(--faint); font-size: 10.5px;
+      font-family: var(--mono);
+    }
+    .graph-arrow .line { width: 100%; height: 1px; background: var(--border); position: relative; }
+    .graph-arrow .line::after {
+      content: ""; position: absolute; right: 0; top: -3px;
+      border-left: 6px solid #3a475c; border-top: 3.5px solid transparent; border-bottom: 3.5px solid transparent;
+    }
+    .gate-row { display: flex; gap: 8px; flex-wrap: wrap; padding: 12px 16px; border-top: 1px solid var(--border-soft); font-size: 11.5px; }
+    .gate {
+      padding: 6px 10px; border-radius: 8px; border: 1px solid var(--border-soft);
+      background: var(--panel-2); color: var(--muted);
+    }
+    .gate b { color: var(--text); font-weight: 600; }
+    .gate.bad { border-color: rgba(255, 111, 111, .35); color: #ffd7d7; background: var(--err-weak); }
+    .gate.good { border-color: rgba(61, 220, 151, .3); color: #d6ffe9; background: var(--ok-weak); }
+
+    /* ---------- 图表 ---------- */
+    .chart-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; padding: 14px 16px; }
+    .chart-box { padding: 12px; border-radius: 8px; background: var(--panel-2); border: 1px solid var(--border-soft); }
+    .chart-box h4 { margin: 0 0 8px; font-size: 12px; font-weight: 600; color: var(--muted); }
+    svg.bars { width: 100%; height: 150px; display: block; }
+    .bar-label { font-size: 9px; fill: var(--faint); font-family: var(--mono); }
+
+    /* ---------- 403 ---------- */
+    .forbidden { padding: 60px 20px; text-align: center; }
+    .forbidden .code { font-family: var(--mono); font-size: 42px; color: var(--err); }
+    .forbidden h2 { margin: 8px 0 6px; font-size: 16px; }
+    .forbidden p { margin: 0; color: var(--muted); font-size: 12.5px; }
+
+    /* 底部原型切换条 */
+    .proto-bar {
+      position: fixed; left: 50%; transform: translateX(-50%); bottom: 14px;
+      display: flex; align-items: center; gap: 10px; padding: 7px 12px;
+      border-radius: 99px; border: 1px solid var(--border);
+      background: rgba(13, 18, 26, .92); backdrop-filter: blur(8px);
+      font-size: 11.5px; color: var(--muted); z-index: 20;
+    }
+    .proto-bar a { color: var(--muted); }
+    .proto-bar a.on { color: var(--accent); }
+
+    @media (max-width: 1180px) {
+      .job-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .chart-grid { grid-template-columns: 1fr; }
+    }
+    @media (max-width: 1080px) {
+      .rp-app { grid-template-columns: 1fr; }
+      .rp-sidebar { display: none; }
+      .kpi-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .job-grid { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+<div class="rp-app">
+  <aside class="rp-sidebar">
+    <div class="rp-brand">
+      <div class="rp-brand-mark" aria-hidden="true">
+        <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
+          <path d="M8 1.5 14 5v6l-6 3.5L2 11V5l6-3.5Z" stroke="currentColor" stroke-width="1.3"/>
+          <path d="M2 5l6 3.5L14 5M8 8.5V14.5" stroke="currentColor" stroke-width="1.3"/>
+        </svg>
+      </div>
+      <div class="rp-brand-text"><strong>湖仓控制台</strong><span>Lakehouse</span></div>
+    </div>
+    <nav class="rp-nav">
+      <a class="rp-nav-item" href="#"><span class="idx">1</span><span>治理总览</span></a>
+      <a class="rp-nav-item" href="#"><span class="idx">2</span><span>查询台</span></a>
+      <a class="rp-nav-item" href="#"><span class="idx">3</span><span>表浏览</span></a>
+      <a class="rp-nav-item" href="#"><span class="idx">4</span><span>经营报表</span></a>
+      <a class="rp-nav-item" href="#"><span class="idx">5</span><span>指标</span></a>
+      <a class="rp-nav-item active" href="#" aria-current="page"><span class="idx">6</span><span>批作业</span></a>
+      <a class="rp-nav-item" href="#"><span class="idx">7</span><span>到达与处理</span></a>
+      <a class="rp-nav-item" href="#"><span class="idx">8</span><span>审计</span></a>
+      <a class="rp-nav-item" href="#"><span class="idx">9</span><span>合规报告</span></a>
+      <a class="rp-nav-item" href="#"><span class="idx">10</span><span>治理</span></a>
+      <a class="rp-nav-item" href="#"><span class="idx">11</span><span>配置</span></a>
+    </nav>
+    <div class="rp-sidebar-foot">
+      原型 · 模拟数据<br />
+      交接说明见 <code>docs/作业编排与数据回填开发交接说明.md</code>
+    </div>
+  </aside>
+
+  <div class="rp-main">
+    <header class="rp-topbar">
+      <div>
+        <h1>批作业</h1>
+        <p>触发 Spark 批作业、按依赖回填、跟踪状态与日志尾部；查看需 QUERY，触发/取消需 BATCH</p>
+      </div>
+      <div class="rp-topbar-right">
+        <span class="rp-chip primary"><span class="dot"></span>批作业 · #/jobs</span>
+        <span class="rp-chip" id="roleChip">viewer · QUERY</span>
+        <span class="rp-proto-flag">PROTOTYPE</span>
+      </div>
+    </header>
+
+    <div class="demo-bar">
+      <div class="demo-group">
+        <span>视图</span>
+        <button class="demo-btn on" data-view="submit">触发作业</button>
+        <button class="demo-btn" data-view="batches">回填批次</button>
+        <button class="demo-btn" data-view="runs">运行与日志</button>
+        <button class="demo-btn" data-view="graph">依赖图 P1</button>
+        <button class="demo-btn" data-view="insights">耗时/成功率 P1</button>
+        <button class="demo-btn" data-view="empty">空态</button>
+      </div>
+      <div class="demo-group">
+        <span>场景</span>
+        <button class="demo-btn on" data-scenario="ok">正常</button>
+        <button class="demo-btn" data-scenario="queue_full">队列满 429</button>
+        <button class="demo-btn" data-scenario="not_ready">依赖门 409</button>
+        <button class="demo-btn" data-scenario="disabled">编排关闭 403</button>
+      </div>
+      <div class="demo-group">
+        <span>角色</span>
+        <button class="demo-btn on" data-role="viewer">viewer</button>
+        <button class="demo-btn" data-role="operator">operator</button>
+        <button class="demo-btn err" data-role="auditor">auditor</button>
+      </div>
+      <span class="demo-note">对应 <code>POST /api/batch/{job} · /api/batch/backfill-batches · /api/batch/runs · GET /api/batch/runs/{id}/events</code></span>
+    </div>
+
+    <main class="rp-view" id="viewRoot"></main>
+  </div>
+</div>
+
+<div class="proto-bar">
+  <span>原型对照</span>
+  <a href="pipeline-monitor.html">运维监控</a>
+  <a href="self-service-query.html">自助查询</a>
+  <a href="report-dashboard.html">经营报表</a>
+  <a href="quality-center.html">数据质量中心</a>
+  <a href="governance-compliance.html">治理合规</a>
+  <a class="on" href="job-orchestration.html">作业编排</a>
+</div>
+
+<script>
+  const params = new URLSearchParams(location.search);
+  const state = {
+    view: params.get('view') || 'submit',
+    scenario: params.get('scenario') || 'ok',
+    role: params.get('role') || 'viewer',
+    semantics: false,
+    openRun: null,
+    denied: false,
+    selectedNode: 'transform',
+    expandedBatch: 'bf-20261223'
+  };
+
+  // 与 /api/config 的 batch.jobs 同源（LakeJobs.METAS）
+  const JOBS = [
+    { name: 'init', title: '建库建表', desc: '建业务库、三层 Iceberg 表与 ops.batch_runs；全部 IF NOT EXISTS，幂等可重跑', group: 'pipeline', semantics: 'DDL_IDEMPOTENT', cliOnly: false, repeatable: true },
+    { name: 'ingest', title: '数据入湖', desc: '只读外部落地目录写入 bronze；目录缺失或 schema 与契约不兼容即失败', group: 'pipeline', semantics: 'WRITE_BUSINESS', cliOnly: false, repeatable: false },
+    { name: 'transform', title: '加工汇总', desc: 'bronze MERGE 进 silver，再 INSERT OVERWRITE 重算 gold 的 GMV / 退款 / 净收入', group: 'pipeline', semantics: 'WRITE_BUSINESS', cliOnly: false, repeatable: false },
+    { name: 'evolve', title: 'Schema 演进', desc: '给 silver 增加 channel 列并回填；列已存在自动跳过', group: 'other', semantics: 'WRITE_BUSINESS', cliOnly: false, repeatable: false },
+    { name: 'maintain', title: '表维护', desc: '默认安全压缩；--cleanup 清过期快照须带 --approval 并过新鲜备份门', group: 'pipeline', semantics: 'WRITE_BUSINESS', cliOnly: false, repeatable: false },
+    { name: 'show', title: '数据概览', desc: '只读巡检：三层行数、快照与数据抽样', group: 'pipeline', semantics: 'READ_ONLY', cliOnly: false, repeatable: true },
+    { name: 'verify-sql', title: 'SQL 校验', desc: 'Spark 执行 ad-hoc 脚本，跳过 @trino-only 语句', group: 'other', semantics: 'READ_ONLY', cliOnly: true, repeatable: true },
+    { name: 'restore-verify', title: '恢复校验', desc: '只读对比备份 manifest 与 live 表，不一致退出码 4', group: 'other', semantics: 'READ_ONLY', cliOnly: true, repeatable: true },
+    { name: 'quality', title: '数据质量', desc: '跑 12 项检查，结果写 ops.dq_results；ERROR 项失败即作业失败', group: 'other', semantics: 'AUDIT_WRITE', cliOnly: false, repeatable: true },
+    { name: 'retention', title: '保留治理', desc: '按保留期列出/删除旧分区，默认 dry-run，--execute 必带 --approval', group: 'other', semantics: 'WRITE_BUSINESS', cliOnly: false, repeatable: false },
+    { name: 'readiness', title: '数据就绪', desc: '只读检查落地区是否就绪；不清不齐时阻塞下游', group: 'other', semantics: 'AUDIT_WRITE', cliOnly: false, repeatable: true },
+    { name: 'readiness-scan', title: '库存扫描', desc: '扫落地区窗口每天的目录，物化 LANDING 矩阵库存行', group: 'other', semantics: 'AUDIT_WRITE', cliOnly: false, repeatable: true },
+    { name: 'audit-retention', title: '审计清理', desc: '按保留期清理审计事件，默认 dry-run，--execute 必带 --approval', group: 'other', semantics: 'WRITE_BUSINESS', cliOnly: true, repeatable: false },
+    { name: 'all', title: '全链路', desc: 'init → ingest → transform → quality → maintain → show 一次跑完', group: 'other', semantics: 'WRITE_BUSINESS', cliOnly: false, repeatable: false, featured: true }
+  ];
+  const DEPENDENCIES = { transform: 'ingest', quality: 'transform' };
+
+  const RUNS = [
+    { id: 'r-7f3a91c2', job: 'quality', status: 'RUNNING', logicalDate: '2026-12-24', runKind: 'DAILY', runSeq: 2, queuedAt: '02:31:10', startedAt: '02:31:12', durationMs: 9600, exitCode: null, failureClass: null, command: 'bin/dev-batch.sh --job quality', message: null },
+    { id: 'r-5c20e7aa', job: 'transform', status: 'SUCCEEDED', logicalDate: '2026-12-24', runKind: 'DAILY', runSeq: 1, queuedAt: '02:14:02', startedAt: '02:14:04', durationMs: 584000, exitCode: 0, failureClass: null, command: 'bin/dev-batch.sh --job transform', message: 'silver: 14000 -> 13987 行（新增 0）' },
+    { id: 'r-4a91d0c5', job: 'ingest', status: 'SUCCEEDED', logicalDate: '2026-12-24', runKind: 'DAILY', runSeq: 1, queuedAt: '02:10:00', startedAt: '02:10:02', durationMs: 148000, exitCode: 0, failureClass: null, command: 'bin/dev-batch.sh --job ingest', message: null },
+    { id: 'r-38cc17f1', job: 'quality', status: 'FAILED', logicalDate: '2026-12-23', runKind: 'DAILY', runSeq: 1, queuedAt: '02:31:05', startedAt: '02:31:07', durationMs: 61200, exitCode: 4, failureClass: 'BLOCKING', command: 'bin/dev-batch.sh --job quality', message: '质量检查失败：silver_unique、silver_gold_reconcile' },
+    { id: 'r-2b77ae90', job: 'show', status: 'TIMEOUT', logicalDate: '2026-12-23', runKind: 'DAILY', runSeq: 3, queuedAt: '02:40:00', startedAt: '02:40:02', durationMs: 1800000, exitCode: null, failureClass: null, command: 'bin/dev-batch.sh --job show', message: '执行超时（timeout-seconds=1800）' },
+    { id: 'r-19e4c220', job: 'ingest', status: 'ABORTED', logicalDate: '2026-12-22', runKind: 'BACKFILL', runSeq: 1, queuedAt: '01:02:00', startedAt: '01:02:03', durationMs: 22000, exitCode: null, failureClass: 'MANUAL', command: 'bin/dev-batch.sh --job ingest', message: '用户取消（owner=operator）' },
+    { id: 'r-0d3a6f42', job: 'transform', status: 'SUCCEEDED', logicalDate: '2026-12-22', runKind: 'BACKFILL', runSeq: 1, queuedAt: '01:10:00', startedAt: '01:10:02', durationMs: 402000, exitCode: 0, failureClass: null, command: 'bin/dev-batch.sh --job transform', message: null }
+  ];
+
+  const BATCHES = [
+    {
+      batchId: 'bf-9c41e0b7a2d34f10', job: 'quality', from: '2026-12-22', to: '2026-12-24',
+      batchKey: 'bf-quality-2026-12-22-2026-12-24', createdBy: 'operator', createdMs: 1766443200000,
+      totalDays: 3, jobs: ['ingest', 'transform', 'quality'],
+      counts: { total: 9, succeeded: 5, failed: 1, running: 1, queued: 1, pending: 0, rejected: 1 },
+      days: [
+        { logicalDate: '2026-12-22', step: 0, job: 'ingest', runId: 'r-19e4c220', submitStatus: 'SUBMITTED', runStatus: 'ABORTED', exitCode: null, durationMs: 22000, message: '用户取消（owner=operator）' },
+        { logicalDate: '2026-12-22', step: 1, job: 'transform', runId: 'r-0d3a6f42', submitStatus: 'SUBMITTED', runStatus: 'SUCCEEDED', exitCode: 0, durationMs: 402000, message: null },
+        { logicalDate: '2026-12-22', step: 2, job: 'quality', runId: null, submitStatus: 'REJECTED', runStatus: null, exitCode: null, durationMs: null, message: '前置作业未完成: transform（date=2026-12-22）' },
+        { logicalDate: '2026-12-23', step: 0, job: 'ingest', runId: 'r-1a2b3c01', submitStatus: 'SUBMITTED', runStatus: 'SUCCEEDED', exitCode: 0, durationMs: 131000, message: null },
+        { logicalDate: '2026-12-23', step: 1, job: 'transform', runId: 'r-1a2b3c02', submitStatus: 'SUBMITTED', runStatus: 'SUCCEEDED', exitCode: 0, durationMs: 388000, message: null },
+        { logicalDate: '2026-12-23', step: 2, job: 'quality', runId: 'r-38cc17f1', submitStatus: 'SUBMITTED', runStatus: 'FAILED', exitCode: 4, durationMs: 61200, message: '质量检查失败：silver_unique、silver_gold_reconcile' },
+        { logicalDate: '2026-12-24', step: 0, job: 'ingest', runId: 'r-4a91d0c5', submitStatus: 'SUBMITTED', runStatus: 'SUCCEEDED', exitCode: 0, durationMs: 148000, message: null },
+        { logicalDate: '2026-12-24', step: 1, job: 'transform', runId: 'r-5c20e7aa', submitStatus: 'SUBMITTED', runStatus: 'SUCCEEDED', exitCode: 0, durationMs: 584000, message: null },
+        { logicalDate: '2026-12-24', step: 2, job: 'quality', runId: 'r-7f3a91c2', submitStatus: 'SUBMITTED', runStatus: 'RUNNING', exitCode: null, durationMs: 9600, message: null }
+      ]
+    },
+    {
+      batchId: 'bf-4d2a8c6e90b1f7a3', job: 'transform', from: '2026-12-19', to: '2026-12-21',
+      batchKey: 'bf-transform-2026-12-19-2026-12-21', createdBy: 'data-ops', createdMs: 1766200000000,
+      totalDays: 3, jobs: ['ingest', 'transform'],
+      counts: { total: 6, succeeded: 6, failed: 0, running: 0, queued: 0, pending: 0, rejected: 0 },
+      days: []
+    }
+  ];
+
+  const LOG_LINES = [
+    ['02:31:07', 'INFO', '[quality] 注册 12 项检查，--dq-thresholds 未覆盖任何项'],
+    ['02:31:08', 'INFO', '范围 2026-12-23，读取 ops.dq_results 历史快照'],
+    ['02:31:11', 'WARN', 'silver_unique observed=6 threshold=0'],
+    ['02:31:12', 'INFO', 'silver_gold_reconcile observed=0.0124 threshold=0.001'],
+    ['02:31:13', 'INFO', '结果写入 ops.dq_results（run_id=r-7f3a91c2）'],
+    ['02:31:14', 'INFO', '[transform] silver: 14000 -> 13987 行（新增 0）'],
+    ['02:31:15', 'OK', '终态 SUCCEEDED exit=0，耗时 5.8 分钟']
+  ];
+
+  function semanticsText(sem) {
+    return { READ_ONLY: '只读巡检', AUDIT_WRITE: '审计写入', WRITE_BUSINESS: '业务写入', DDL_IDEMPOTENT: '幂等 DDL' }[sem] || sem;
+  }
+  function semanticsTag(sem) {
+    if (sem === 'WRITE_BUSINESS') return '<span class="tag warn">业务写入</span>';
+    if (sem === 'READ_ONLY') return '<span class="tag dim">只读巡检</span>';
+    if (sem === 'AUDIT_WRITE') return '<span class="tag info">审计写入</span>';
+    return '<span class="tag dim">幂等 DDL</span>';
+  }
+  function statusTag(status) {
+    const map = { SUCCEEDED: ['ok', 'SUCCEEDED'], RUNNING: ['info', 'RUNNING'], QUEUED: ['warn', 'QUEUED'], FAILED: ['err', 'FAILED'], TIMEOUT: ['err', 'TIMEOUT'], ABORTED: ['dim', 'ABORTED'] };
+    const [tone, label] = map[status] || ['dim', status || '—'];
+    return `<span class="tag ${tone}">${label}</span>`;
+  }
+  function failTag(cls) {
+    if (!cls) return '<span class="faint">—</span>';
+    const tone = cls === 'BLOCKING' ? 'err' : cls === 'RETRYABLE' ? 'warn' : 'dim';
+    return `<span class="tag ${tone}">${cls}</span>`;
+  }
+  function fmtDuration(ms) {
+    if (ms == null) return '—';
+    if (ms < 60000) return (ms / 1000).toFixed(1) + 's';
+    return Math.floor(ms / 60000) + 'm ' + Math.round((ms % 60000) / 1000) + 's';
+  }
+  function batchStage(b) {
+    const { total, succeeded, failed, rejected } = b.counts;
+    const done = succeeded + failed + rejected;
+    return total ? Math.round((done / total) * 100) : 0;
+  }
+  function roleNote() {
+    return '<span class="tag dim">页面仅按 batch.enabled / cliOnly 禁用；角色限制由服务端 403 兜底</span>';
+  }
+  function deniedNotice() {
+    if (!state.denied) return '';
+    return `
+      <div class="notice">
+        <div class="body">
+          <div class="title">作业提交失败：AUTH_INSUFFICIENT_ROLE（403）</div>
+          当前角色 ${state.role} 不含 BATCH 权限，触发/取消/创建批次由服务端拒绝。
+        </div>
+      </div>`;
+  }
+
+  /* ---------------- 1) 触发作业（基线） ---------------- */
+  function renderSubmit() {
+    const disabled = state.scenario === 'disabled';
+    const pipelineJobs = JOBS.filter((j) => j.group === 'pipeline');
+    const otherJobs = JOBS.filter((j) => j.group !== 'pipeline');
+    const card = (j) => {
+      const locked = j.cliOnly;
+      const runDisabled = disabled || locked;
+      return `
+        <div class="job-card ${j.featured ? 'featured' : ''} ${locked ? 'cli-only' : ''}">
+          <div class="job-top">
+            <div>
+              <div class="job-name">${j.name}</div>
+              <div class="job-title">${j.title}</div>
+            </div>
+            <div class="job-meta">
+              ${j.repeatable ? '<span class="tag dim">可重复</span>' : ''}
+            </div>
+          </div>
+          <div class="job-desc">${j.desc}</div>
+          <div class="job-meta">
+            ${semanticsTag(j.semantics)}
+          </div>
+          <div class="job-foot">
+            <span class="faint note">${locked ? '页面不提供触发入口（API 是否允许取决于 allowed-jobs）' : (j.repeatable ? '每次都新增运行记录' : '重复提交返回原记录')}</span>
+            <button class="btn ${runDisabled ? '' : 'on'}" ${runDisabled ? 'disabled' : ''} data-run="${j.name}"
+              title="${j.repeatable ? '同一逻辑日可以重复执行' : '同一逻辑日只执行一次'}">
+              ${locked ? '仅命令行' : '运行'}
+            </button>
+          </div>
+        </div>
+      `;
+    };
+    let scenarioBlock = '';
+    if (state.scenario === 'disabled') {
+      scenarioBlock = `
+        <div class="notice warn">
+          <div class="body">
+            <div class="title">作业编排已关闭</div>
+            <code>lake.batch.enabled=false</code>，所有 <code>POST /api/batch/**</code> 返回 403 <code>BATCH_DISABLED</code>；页面仍可查看历史运行记录。
+          </div>
+        </div>`;
+    } else if (state.scenario === 'queue_full') {
+      scenarioBlock = `
+        <div class="notice">
+          <div class="body">
+            <div class="title">作业提交失败：BATCH_QUEUE_FULL（429）</div>
+            排队中的作业已达上限（<code>max-queued-jobs=10</code>）。等队列消化后再提交。
+            <div class="actions"><button class="btn" data-switch="runs">查看运行记录</button></div>
+          </div>
+        </div>`;
+    } else if (state.scenario === 'not_ready') {
+      scenarioBlock = `
+        <div class="notice">
+          <div class="body">
+            <div class="title">作业提交失败：BATCH_NOT_READY（409）</div>
+            前置作业未完成: transform（date=2026-12-24）；同逻辑日前置必须「成功过」。
+            <div class="actions">
+              <button class="btn on" data-switch="batches">用回填批次一键连带回填</button>
+              <button class="btn" data-switch="graph">看依赖图</button>
+            </div>
+          </div>
+        </div>`;
+    }
+
+    return `
+      <div class="stack">
+        <section class="card">
+          <div class="card-head">
+            <div class="head-left">
+              <span class="card-title">触发作业</span>
+              <span class="tag dim">${JOBS.length} 个作业</span>
+            </div>
+            <span class="faint note">命令模板 <code class="mono">bin/dev-batch.sh --job {job}</code></span>
+          </div>
+          <div class="param-bar">
+            <span class="param-label">提交参数</span>
+            <span class="field">逻辑日 2026-12-24</span>
+            <span class="field sel">运行类型 daily ▾</span>
+            <span class="field placeholder">幂等键（可选）</span>
+            <span class="faint note">回填必须带逻辑日；业务写入作业同逻辑日只有一条记录</span>
+          </div>
+          <div class="hint-row">
+            依赖顺序：<code>ingest → transform → quality</code>。直接提交单作业需同逻辑日前置已成功，否则请用「回填批次」按依赖顺序一键连带回填。
+          </div>
+          ${scenarioBlock}
+          ${deniedNotice()}
+          <div class="job-grid">${pipelineJobs.map(card).join('')}</div>
+          <div class="divider"></div>
+          <div class="job-grid">${otherJobs.map(card).join('')}</div>
+        </section>
+
+        <section class="card">
+          <div class="card-head">
+            <div class="head-left">
+              <span class="card-title">运行记录</span>
+              <span class="tag dim">最近 20 次</span>
+              <span class="faint note">● 实时跟随（SSE）</span>
+            </div>
+            <div class="extra">${roleNote()}</div>
+          </div>
+          ${renderRunsTable()}
+        </section>
+      </div>
+    `;
+  }
+
+  function renderRunsTable() {
+    const rows = RUNS.map((r) => `
+      <tr class="${r.status === 'FAILED' ? 'failed' : ''}">
+        <td><span class="mono">${r.job}</span></td>
+        <td>${statusTag(r.status)}</td>
+        <td><span class="mono faint">${r.logicalDate}</span></td>
+        <td>${r.runKind === 'BACKFILL' ? '<span class="tag warn">回填</span>' : '<span class="tag dim">日常</span>'}</td>
+        <td><span class="mono faint">${r.startedAt}</span></td>
+        <td><span class="mono">${fmtDuration(r.durationMs)}</span></td>
+        <td><span class="mono">${r.exitCode == null ? '—' : r.exitCode}</span></td>
+        <td><button class="btn text" data-open="${r.id}">详情</button></td>
+      </tr>
+    `).join('');
+    return `
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>作业</th><th>状态</th><th>逻辑日</th><th>类型</th><th>开始</th>
+              <th>耗时</th><th>退出码</th><th></th>
+            </tr>
+          </thead>
+          <tbody>${rows}</tbody>
+        </table>
+        <div class="faint note" style="padding:8px 16px">取消按钮在详情卡片头（仅 QUEUED/RUNNING 显示）；运行 ID 与失败分级在详情面板展示。</div>
+      </div>
+    `;
+  }
+
+  /* ---------------- 2) 回填批次（基线 P1） ---------------- */
+  function renderBatches() {
+    const batchRows = BATCHES.map((b) => {
+      const open = state.expandedBatch === b.batchId;
+      const stage = batchStage(b);
+      const days = b.days.length
+        ? `<tr class="sub-row"><td colspan="8" style="padding:0 10px 10px">
+            <table>
+              <thead><tr><th>逻辑日</th><th>作业</th><th>提交</th><th>运行状态</th><th>运行 ID</th><th>退出码</th><th>耗时</th><th>说明</th></tr></thead>
+              <tbody>${b.days.map((d) => `
+                <tr>
+                  <td><span class="mono faint">${d.logicalDate}</span></td>
+                  <td><span class="mono">${d.job}</span></td>
+                  <td>${d.submitStatus === 'REJECTED' ? '<span class="tag err">被拒</span>' : '<span class="tag ok">已提交</span>'}</td>
+                  <td>${d.runStatus ? statusTag(d.runStatus) : '<span class="faint">—</span>'}</td>
+                  <td><span class="mono faint">${d.runId || '—'}</span></td>
+                  <td><span class="mono">${d.exitCode == null ? '—' : d.exitCode}</span></td>
+                  <td><span class="mono">${fmtDuration(d.durationMs)}</span></td>
+                  <td><span class="faint">${d.message || '—'}</span></td>
+                </tr>`).join('')}
+              </tbody>
+            </table>
+          </td></tr>`
+        : '';
+      return `
+        <tr>
+          <td style="width:32px"><button class="btn text" data-toggle-batch="${b.batchId}">${open ? '▾' : '▸'}</button></td>
+          <td>
+            <div class="mono">${b.batchKey}</div>
+            <div class="faint note">${b.batchId} · ${b.createdBy}</div>
+          </td>
+          <td><span class="mono">${b.jobs.join(' → ')}</span></td>
+          <td><span class="mono faint">${b.from} → ${b.to}</span></td>
+          <td class="progress-cell">
+            <div>
+              <span class="ok-text">成功 ${b.counts.succeeded}</span><span class="faint">，</span>
+              <span class="err-text">失败 ${b.counts.failed}</span><span class="faint">，</span>
+              <span class="warn-text">运行中 ${b.counts.running}</span><span class="faint">；</span>
+              <span>排队 ${b.counts.queued}</span><span class="faint">，</span>
+              <span>待跑 ${b.counts.pending}</span><span class="faint">，</span>
+              <span>被拒 ${b.counts.rejected}</span><span class="faint"> · 共 ${b.counts.total} 次</span>
+            </div>
+            <div class="progress-bar"><i class="${b.counts.failed ? 'err' : (stage < 100 ? 'warn' : '')}" style="width:${stage}%"></i></div>
+          </td>
+          <td><span class="tag dim">${b.totalDays} 天</span></td>
+          <td><span class="faint note">${open ? '收起' : '查看逐日明细'}</span></td>
+        </tr>
+        ${open ? days : ''}
+      `;
+    }).join('');
+
+    return `
+      <div class="stack">
+        <section class="card">
+          <div class="card-head">
+            <div class="head-left">
+              <span class="card-title">回填批次</span>
+              <span class="tag dim">多日 BACKFILL 进度</span>
+              <span class="faint note">● 实时跟随</span>
+            </div>
+            <span class="faint note">跨度最多 92 天；按 lake.batch.dependencies 展开作业链</span>
+          </div>
+          <div class="param-bar">
+            <span class="field sel">目标作业 quality ▾</span>
+            <span class="field">2026-12-22</span>
+            <span class="faint">→</span>
+            <span class="field">2026-12-24</span>
+            <span class="field placeholder">批次键（可选）</span>
+            <button class="btn on" data-create-batch>创建回填批次</button>
+            ${roleNote()}
+          </div>
+          <div class="hint-row">将按依赖顺序连带回填：<code>ingest → transform → quality</code>（同一天里按拓扑序提交，前置成功入豁免集后下游才放行）</div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th></th><th>批次</th><th>作业链</th><th>逻辑日区间</th><th>进度</th><th>天数</th><th></th>
+                </tr>
+              </thead>
+              <tbody>${batchRows}</tbody>
+            </table>
+          </div>
+        </section>
+      </div>
+    `;
+  }
+
+  /* ---------------- 3) 运行与日志（基线） ---------------- */
+  function renderRuns() {
+    return `
+      <div class="stack">
+        <section class="card">
+          <div class="card-head">
+            <div class="head-left">
+              <span class="card-title">运行记录</span>
+              <span class="tag dim">状态库 ∪ 湖表历史</span>
+              <span class="faint note">ETag / 304；SSE 跟随，断线退避重连</span>
+            </div>
+            <div class="extra">
+              <span class="field">全部逻辑日</span>
+              <button class="btn">刷新</button>
+            </div>
+          </div>
+          ${renderRunsTable()}
+        </section>
+        <section class="card">
+          <div class="card-head">
+            <div class="head-left">
+              <span class="card-title">运行详情</span>
+              <span class="faint note">GET /api/batch/runs/{id} + /events（SSE）</span>
+            </div>
+          </div>
+          <div class="card-body">
+            <div class="kv-list">
+              <div class="k">运行 ID</div><div class="v mono">r-38cc17f1</div>
+              <div class="k">命令</div><div class="v mono">bin/dev-batch.sh --job quality</div>
+              <div class="k">状态</div><div class="v"><span class="tag err">FAILED</span></div>
+              <div class="k">逻辑日 / 运行类型</div><div class="v mono">2026-12-23 · DAILY</div>
+              <div class="k">开始 / 结束</div><div class="v mono">02:31:07 → 02:32:08（1m 1s）</div>
+              <div class="k">退出码 / 失败分级</div><div class="v mono">4 · BLOCKING</div>
+              <div class="k">日志文件</div><div class="v mono">logs/batch/r-38cc17f1.log</div>
+              <div class="k">说明</div><div class="v">质量检查失败：silver_unique、silver_gold_reconcile</div>
+            </div>
+            <div class="log-box" style="margin-top:12px">${LOG_LINES.map(([ts, lvl, text]) =>
+              `<span class="ts">${ts}</span> <span class="${lvl === 'ERR' ? 'err' : lvl === 'WARN' ? 'warn' : lvl === 'OK' ? 'ok' : ''}">[${lvl}]</span> ${text}`).join('\n')}</div>
+            <div class="faint note" style="margin-top:8px">终态前先读空日志再推 end 事件；取消顺序按执行器：本地先写 ABORTED 再杀进程，K8s 先确认删 Job 再写 ABORTED（跨实例本地执行器返回 409）。</div>
+          </div>
+        </section>
+      </div>
+    `;
+  }
+
+  /* ---------------- 4) 依赖图（P1 设计草案） ---------------- */
+  function renderGraph() {
+    const node = (job, pos) => {
+      const title = JOBS.find((j) => j.name === job)?.title || '';
+      const blocked = state.scenario === 'not_ready' && job === 'quality';
+      const sel = state.selectedNode === job;
+      const lines = {
+        ingest: [['语义', 'WRITE_BUSINESS'], ['今日', 'SUCCEEDED'], ['耗时', '2m 28s'], ['队列', '已完成']],
+        transform: [['语义', 'WRITE_BUSINESS'], ['今日', 'SUCCEEDED'], ['耗时', '9m 44s'], ['队列', '已完成']],
+        quality: [['语义', 'AUDIT_WRITE'], ['今日', blocked ? 'QUEUED' : 'RUNNING'], ['耗时', '9.6s'], ['队列', blocked ? '等待依赖' : '执行中']],
+        show: [['语义', 'READ_ONLY'], ['今日', '未运行'], ['耗时', '—'], ['队列', '—']]
+      }[job] || [];
+      return `
+        <div class="graph-node ${sel ? 'sel' : ''} ${blocked ? 'blocked' : ''}" data-node="${job}">
+          <h4>${job} <span class="faint" style="font-family:var(--font)">· ${title}</span></h4>
+          <div class="g-sub">${pos} · 逻辑日 2026-12-24</div>
+          ${lines.map(([k, v]) => `<div class="g-line"><span>${k}</span><span>${v}</span></div>`).join('')}
+          <div style="margin-top:8px">
+            ${blocked ? '<span class="tag err">依赖门 409</span>' : '<span class="tag ok">可提交</span>'}
+          </div>
+        </div>
+      `;
+    };
+    const arrow = (label) => `<div class="graph-arrow"><span>${label}</span><span class="line"></span></div>`;
+
+    const gates = state.scenario === 'not_ready'
+      ? `
+        <div class="gate good"><b>① 白名单</b> job ∈ allowedJobs ✓</div>
+        <div class="gate good"><b>② 幂等/语义</b> key=lake-backfill-quality-2026-12-24 未命中 ✓</div>
+        <div class="gate bad"><b>③ 依赖门</b> transform（date=2026-12-24）未成功 → 409 BATCH_NOT_READY</div>
+        <div class="gate"><b>④ 就绪门</b> 已关闭 / 未配置</div>
+        <div class="gate"><b>管道租约</b> orders：等待 transform 释放</div>`
+      : `
+        <div class="gate good"><b>① 白名单</b> job ∈ allowedJobs ✓</div>
+        <div class="gate good"><b>② 幂等/语义</b> 业务写入同日仅一条；只读可多次 ✓</div>
+        <div class="gate good"><b>③ 依赖门</b> 同逻辑日前置「成功过」✓</div>
+        <div class="gate"><b>④ 就绪门</b> lake.batch.readiness-jobs 未配置</div>
+        <div class="gate good"><b>管道租约</b> orders：写入类串行，只读/审计不抢锁</div>`;
+
+    return `
+      <div class="stack">
+        <section class="card">
+          <div class="card-head">
+            <div class="head-left">
+              <span class="card-title">调度依赖与闸门</span>
+              <span class="tag violet">P1 设计草案</span>
+              <span class="faint note">依赖事实源 lake.batch.dependencies；起点是 /api/config 的 batch.jobs + dependencies</span>
+            </div>
+            <div class="extra"><span class="field sel">逻辑日 2026-12-24 ▾</span></div>
+          </div>
+          <div class="graph-wrap">
+            <div class="graph-row">
+              ${node('ingest', '第 1 步')}
+              ${arrow('transform: ingest')}
+              ${node('transform', '第 2 步')}
+              ${arrow('quality: transform')}
+              ${node('quality', '第 3 步')}
+              ${arrow('手动 / 发布')}
+              ${node('show', '第 4 步')}
+            </div>
+          </div>
+          <div class="gate-row">${gates}</div>
+          <div class="card-body" style="border-top:1px solid var(--border-soft)">
+            <div class="faint note">
+              选中节点：<span class="mono" style="color:var(--muted)">${state.selectedNode}</span> ·
+              上游 <span class="mono" style="color:var(--muted)">${state.selectedNode === 'transform' ? 'ingest' : state.selectedNode === 'quality' ? 'transform' : '—'}</span> ·
+              下游 <span class="mono" style="color:var(--muted)">${state.selectedNode === 'ingest' ? 'transform' : state.selectedNode === 'transform' ? 'quality' : '—'}</span> ·
+              会写业务表时抢 <span class="mono" style="color:var(--muted)">orders</span> 管道租约
+            </div>
+          </div>
+        </section>
+        <section class="card">
+          <div class="card-head"><span class="card-title">最近一次依赖检查（模拟）</span><span class="faint note">BatchDependencyGuard 启动时校验配置成环/空依赖并与 Airflow DAG 直接前置对账</span></div>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>作业</th><th>前置</th><th>配置来源</th><th>环检测</th><th>Airflow 对账</th></tr></thead>
+              <tbody>
+                <tr><td class="mono">transform</td><td class="mono">ingest</td><td>application.yml</td><td><span class="tag ok">通过</span></td><td><span class="tag ok">一致</span></td></tr>
+                <tr><td class="mono">quality</td><td class="mono">transform</td><td>application.yml</td><td><span class="tag ok">通过</span></td><td><span class="tag ok">一致</span></td></tr>
+                <tr><td class="mono">show</td><td class="faint">—</td><td>无</td><td><span class="tag ok">通过</span></td><td><span class="tag dim">未配闸门</span></td></tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+      </div>
+    `;
+  }
+
+  /* ---------------- 5) 耗时/成功率看板（P1 设计草案） ---------------- */
+  function renderInsights() {
+    const jobStats = [
+      { job: 'ingest', runs: 32, ok: 32, p95: '2m 58s', avg: '2m 22s' },
+      { job: 'transform', runs: 32, ok: 31, p95: '11m 12s', avg: '8m 40s' },
+      { job: 'quality', runs: 64, ok: 58, p95: '1m 24s', avg: '52s' },
+      { job: 'show', runs: 18, ok: 17, p95: '6m 02s', avg: '3m 48s' },
+      { job: 'maintain', runs: 7, ok: 7, p95: '4m 10s', avg: '3m 05s' }
+    ];
+    const bars = (vals) => {
+      const max = Math.max(...vals, 1);
+      const w = 34, gap = 26, base = 130;
+      const rects = vals.map((v, i) => {
+        const h = Math.round((v / max) * 100);
+        const x = 20 + i * (w + gap);
+        const y = base - h;
+        const tone = v >= 95 ? 'var(--ok)' : v >= 85 ? 'var(--warn)' : 'var(--err)';
+        return `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="4" fill="${tone}" opacity=".85"/>
+          <text x="${x + w / 2}" y="${y - 5}" text-anchor="middle" class="bar-label">${v}%</text>
+          <text x="${x + w / 2}" y="${base + 13}" text-anchor="middle" class="bar-label">${jobStats[i].job}</text>`;
+      }).join('');
+      return `<svg class="bars" viewBox="0 0 340 150" preserveAspectRatio="none">
+        <line x1="12" y1="${base}" x2="332" y2="${base}" stroke="#232c3a" />
+        ${rects}
+      </svg>`;
+    };
+    const durBars = (durations) => {
+      const max = Math.max(...durations, 1);
+      const labels = jobStats.map((s) => s.job);
+      const w = 34, gap = 26, base = 130;
+      const rects = durations.map((v, i) => {
+        const h = Math.round((v / max) * 100);
+        const x = 20 + i * (w + gap);
+        const y = base - h;
+        return `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="4" fill="var(--accent)" opacity=".75"/>
+          <text x="${x + w / 2}" y="${y - 5}" text-anchor="middle" class="bar-label">${Math.round(v)}s</text>
+          <text x="${x + w / 2}" y="${base + 13}" text-anchor="middle" class="bar-label">${labels[i]}</text>`;
+      }).join('');
+      return `<svg class="bars" viewBox="0 0 340 150" preserveAspectRatio="none">
+        <line x1="12" y1="${base}" x2="332" y2="${base}" stroke="#232c3a" />
+        ${rects}
+      </svg>`;
+    };
+
+    const rows = jobStats.map((s) => {
+      const rate = Math.round((s.ok / s.runs) * 100);
+      return `
+        <tr>
+          <td><span class="mono">${s.job}</span></td>
+          <td class="mono">${s.runs}</td>
+          <td class="mono">${s.ok}</td>
+          <td><span class="tag ${rate >= 99 ? 'ok' : rate >= 90 ? 'warn' : 'err'}">${rate}%</span></td>
+          <td class="mono">${s.avg}</td>
+          <td class="mono">${s.p95}</td>
+        </tr>
+      `;
+    }).join('');
+
+    return `
+      <div class="stack">
+        <section class="card">
+          <div class="card-head">
+            <div class="head-left">
+              <span class="card-title">作业耗时与成功率</span>
+              <span class="tag violet">P1 设计草案</span>
+              <span class="faint note">口径：运行记录终态聚合；指标来自 lake.batch.completed / duration / queue.wait</span>
+            </div>
+            <div class="extra"><span class="field">近 7 天 ▾</span></div>
+          </div>
+          <div class="kpi-row">
+            <div class="kpi ok"><div class="k-label">成功率</div><div class="k-value">96.8%</div><div class="k-sub">SLO ≥ 99%（30 天）</div></div>
+            <div class="kpi warn"><div class="k-label">排队等待 P95</div><div class="k-value">48s</div><div class="k-sub">SLO ≤ 60s</div></div>
+            <div class="kpi"><div class="k-label">终态运行</div><div class="k-value">153</div><div class="k-sub">成功 148 · 失败 5</div></div>
+            <div class="kpi dim"><div class="k-label">平均耗时</div><div class="k-value">6m 12s</div><div class="k-sub">最长 transform 11m</div></div>
+            <div class="kpi err"><div class="k-label">失败分级</div><div class="k-value">3 / 1 / 1</div><div class="k-sub">BLOCKING / RETRYABLE / MANUAL</div></div>
+          </div>
+          <div class="chart-grid">
+            <div class="chart-box">
+              <h4>各作业成功率（近 7 天）</h4>
+              ${bars([100, 97, 91, 94, 100])}
+            </div>
+            <div class="chart-box">
+              <h4>各作业平均耗时（秒）</h4>
+              ${durBars([142, 520, 52, 228, 185])}
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>作业</th><th>运行数</th><th>成功</th><th>成功率</th><th>平均耗时</th><th>P95 耗时</th></tr></thead>
+              <tbody>${rows}</tbody>
+            </table>
+          </div>
+        </section>
+        <section class="card">
+          <div class="card-head">
+            <div class="head-left">
+              <span class="card-title">失败自动告警（复用到达监控告警出口）</span>
+              <span class="tag dim">P1 设计草案</span>
+            </div>
+            <span class="faint note">JOB_FAILED 事件 + owner 路由（lake.pipeline.alert-owners）</span>
+          </div>
+          <div class="card-body">
+            <div class="kv-list">
+              <div class="k">触发条件</div><div class="v">运行终态为 FAILED / TIMEOUT（BLOCKING 自动 enhance 为 critical）</div>
+              <div class="k">去重</div><div class="v">按 (source, type, logical_date) 指纹；重复失败不重复刷告警</div>
+              <div class="k">通知</div><div class="v">webhook 或仅日志（未配 webhook 时）；确认后 OPEN → ACKED，数据恢复自动 RESOLVED</div>
+              <div class="k">页面入口</div><div class="v">#/pipeline 顶部告警条 + 本页失败行状态标签</div>
+            </div>
+          </div>
+        </section>
+      </div>
+    `;
+  }
+
+  /* ---------------- 6) 空态 ---------------- */
+  function renderEmpty() {
+    return `
+      <div class="stack">
+        <section class="card">
+          <div class="card-head"><span class="card-title">回填批次</span><span class="tag dim">多日 BACKFILL 进度</span></div>
+          <div class="state-box">
+            <div class="big">◎</div>
+            <div>还没有回填批次，选择作业与起止逻辑日后创建</div>
+          </div>
+        </section>
+        <section class="card">
+          <div class="card-head"><span class="card-title">运行记录</span><span class="tag dim">最近 20 次</span></div>
+          <div class="state-box">
+            <div class="big">◎</div>
+            <div>还没有运行记录，上面点一个作业就会出现在这里</div>
+          </div>
+        </section>
+        <section class="card">
+          <div class="card-head"><span class="card-title">湖表历史降级提示</span></div>
+          <div class="notice warn">
+            <div class="body">
+              <div class="title">湖表历史暂不可用（ops.batch_runs）</div>
+              本进程记录照常显示；历史归档读不到只是降级，不影响触发与实时状态。
+            </div>
+          </div>
+        </section>
+      </div>
+    `;
+  }
+
+  /* ---------------- 7) 详情抽屉 ---------------- */
+  function renderDrawer() {
+    const run = RUNS.find((r) => r.id === state.openRun);
+    if (!run) return '';
+    return `
+      <div class="drawer-mask" id="drawerMask">
+        <aside class="drawer">
+          <div class="drawer-head">
+            <div>
+              <div class="card-title">${statusTag(run.status)} <span class="faint note mono">${run.job}</span></div>
+              <div class="faint note mono">${run.id}</div>
+            </div>
+            <div class="extra">
+              ${run.status === 'RUNNING' || run.status === 'QUEUED'
+                ? `<button class="btn danger" data-cancel="${run.id}">取消</button>`
+                : ''}
+              <button class="btn" id="closeDrawer">关闭</button>
+            </div>
+          </div>
+          <div class="drawer-body">
+            <div class="kv-list">
+              <div class="k">运行 ID</div><div class="v mono">${run.id}</div>
+              <div class="k">命令</div><div class="v mono">${run.command}</div>
+              <div class="k">逻辑日</div><div class="v mono">${run.logicalDate}</div>
+              <div class="k">运行类型</div><div class="v mono">${run.runKind}</div>
+              <div class="k">开始</div><div class="v mono">${run.startedAt}</div>
+              <div class="k">结束</div><div class="v mono">${run.finishedAt || '—'}</div>
+              <div class="k">耗时</div><div class="v mono">${fmtDuration(run.durationMs)}</div>
+              <div class="k">退出码</div><div class="v mono">${run.exitCode == null ? '—' : run.exitCode}</div>
+              <div class="k">失败分级</div><div class="v mono">${run.failureClass || '—'}</div>
+              <div class="k">日志文件</div><div class="v mono">logs/batch/${run.id}.log</div>
+              <div class="k">说明</div><div class="v">${run.message || '—'}</div>
+            </div>
+            <div class="log-box">${LOG_LINES.map(([ts, lvl, text]) =>
+              `<span class="ts">${ts}</span> <span class="${lvl === 'ERR' ? 'err' : lvl === 'WARN' ? 'warn' : lvl === 'OK' ? 'ok' : ''}">[${lvl}]</span> ${text}`).join('\n')}</div>
+            <div class="faint note">SSE 事件：status / log / ping / end；断线退避重连，切后台暂停，回前台补一次。</div>
+          </div>
+        </aside>
+      </div>
+    `;
+  }
+
+  function renderForbidden() {
+    return `
+      <div class="forbidden">
+        <div class="code">403</div>
+        <h2>AUTH_INSUFFICIENT_ROLE</h2>
+        <p>当前角色 auditor 不含 QUERY 权限，/api/batch/** 读取接口与触发接口均拒绝访问。</p>
+        <p>审计角色请从「审计」页进入；批作业查看需要 QUERY，触发/取消需要 BATCH。</p>
+      </div>
+    `;
+  }
+
+  function render() {
+    const root = document.getElementById('viewRoot');
+    const roleChip = document.getElementById('roleChip');
+    roleChip.textContent = state.role === 'auditor'
+      ? 'auditor · 无 QUERY'
+      : (state.role === 'operator' ? 'operator · QUERY + BATCH' : 'viewer · QUERY');
+    roleChip.className = 'rp-chip ' + (state.role === 'auditor' ? 'err' : 'primary');
+
+    let html = '';
+    if (state.role === 'auditor') {
+      html = renderForbidden();
+    } else if (state.view === 'batches') {
+      html = renderBatches();
+    } else if (state.view === 'runs') {
+      html = renderRuns();
+    } else if (state.view === 'graph') {
+      html = renderGraph();
+    } else if (state.view === 'insights') {
+      html = renderInsights();
+    } else if (state.view === 'empty') {
+      html = renderEmpty();
+    } else {
+      html = renderSubmit();
+    }
+    root.innerHTML = html + renderDrawer();
+    document.querySelectorAll('.demo-btn[data-view]').forEach((btn) => {
+      btn.classList.toggle('on', btn.dataset.view === state.view);
+    });
+    document.querySelectorAll('.demo-btn[data-scenario]').forEach((btn) => {
+      btn.classList.toggle('on', btn.dataset.scenario === state.scenario);
+    });
+    document.querySelectorAll('.demo-btn[data-role]').forEach((btn) => {
+      btn.classList.toggle('on', btn.dataset.role === state.role);
+    });
+    bind();
+  }
+
+  function bind() {
+    const root = document.getElementById('viewRoot');
+    root.querySelectorAll('[data-open]').forEach((el) => {
+      el.addEventListener('click', () => { state.openRun = el.dataset.open; render(); });
+    });
+    const close = document.getElementById('closeDrawer');
+    if (close) close.addEventListener('click', () => { state.openRun = null; render(); });
+    const mask = document.getElementById('drawerMask');
+    if (mask) mask.addEventListener('click', (e) => { if (e.target === mask) { state.openRun = null; render(); } });
+    root.querySelectorAll('[data-toggle-batch]').forEach((el) => {
+      el.addEventListener('click', () => {
+        const id = el.dataset.toggleBatch;
+        state.expandedBatch = state.expandedBatch === id ? null : id;
+        render();
+      });
+    });
+    root.querySelectorAll('[data-switch]').forEach((el) => {
+      el.addEventListener('click', () => { state.view = el.dataset.switch; render(); });
+    });
+    root.querySelectorAll('[data-node]').forEach((el) => {
+      el.addEventListener('click', () => { state.selectedNode = el.dataset.node; render(); });
+    });
+    root.querySelectorAll('[data-run]').forEach((el) => {
+      el.addEventListener('click', () => {
+        if (el.disabled) return;
+        if (state.role === 'viewer') {
+          state.denied = true;
+          render();
+          return;
+        }
+        state.denied = false;
+        state.view = 'runs';
+        render();
+      });
+    });
+    root.querySelectorAll('[data-create-batch]').forEach((el) => {
+      el.addEventListener('click', () => {
+        if (state.role === 'viewer') {
+          state.denied = true;
+          render();
+        }
+      });
+    });
+    root.querySelectorAll('[data-cancel]').forEach((el) => {
+      el.addEventListener('click', () => {
+        if (el.disabled) return;
+        el.textContent = '取消中…';
+      });
+    });
+  }
+
+  document.querySelectorAll('.demo-btn[data-view]').forEach((btn) => {
+    btn.addEventListener('click', () => { state.view = btn.dataset.view; render(); });
+  });
+  document.querySelectorAll('.demo-btn[data-scenario]').forEach((btn) => {
+    btn.addEventListener('click', () => { state.scenario = btn.dataset.scenario; render(); });
+  });
+  document.querySelectorAll('.demo-btn[data-role]').forEach((btn) => {
+    btn.addEventListener('click', () => { state.role = btn.dataset.role; render(); });
+  });
+  document.querySelectorAll('.rp-nav-item').forEach((a) => {
+    a.addEventListener('click', (e) => e.preventDefault());
+  });
+
+  render();
+</script>
+</body>
+</html>
