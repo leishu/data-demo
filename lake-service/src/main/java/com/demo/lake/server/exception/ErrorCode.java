@@ -99,7 +99,7 @@ public enum ErrorCode {
             HttpStatus.BAD_REQUEST,
             "提交参数不合法",
             "日期用 YYYY-MM-DD；幂等键只用字母数字与 . _ : -（最长 128 字符）",
-            "Idempotency-Key / X-Logical-Date / date 查询参数未通过格式校验"),
+            "请求体 idempotencyKey / logicalDate / runKind 或 date 查询参数未通过格式校验"),
     BATCH_STATE_DB_UNAVAILABLE(
             HttpStatus.SERVICE_UNAVAILABLE,
             "运行状态库不可用",
@@ -172,7 +172,7 @@ public enum ErrorCode {
     REQUEST_CONFLICT(
             HttpStatus.CONFLICT,
             "请求与当前状态冲突",
-            "稍后重试；重复提交请复用同一个 Idempotency-Key",
+            "稍后重试；重复提交请复用同一个 idempotencyKey",
             "框架抛出的 409"),
     CLIENT_UNSUPPORTED_MEDIA_TYPE(
             HttpStatus.UNSUPPORTED_MEDIA_TYPE,

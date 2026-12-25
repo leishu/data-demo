@@ -36,7 +36,7 @@ JSON 异常、鉴权短路、静态资源 404、SSE 首帧前失败都走同一�
 | `AUTH_LOGIN_UNAVAILABLE` | 400 | 本页不支持登录 | 认证由网关接管，请经网关访问 | external 模式下 /api/auth/login 不可用 |
 | `BATCH_DISABLED` | 403 | 批作业编排已关闭 | 联系管理员开启批作业能力 | lake.batch.enabled=false |
 | `BATCH_JOB_UNKNOWN` | 400 | 不支持的作业 | 用控制台列出的作业名提交 | 作业名不在 allowedJobs 白名单内 |
-| `BATCH_KEY_INVALID` | 400 | 提交参数不合法 | 日期用 YYYY-MM-DD；幂等键只用字母数字与 . _ : -（最长 128 字符） | Idempotency-Key / X-Logical-Date / date 查询参数未通过格式校验 |
+| `BATCH_KEY_INVALID` | 400 | 提交参数不合法 | 日期用 YYYY-MM-DD；幂等键只用字母数字与 . _ : -（最长 128 字符） | 请求体 idempotencyKey / logicalDate / runKind 或 date 查询参数未通过格式校验 |
 | `BATCH_STATE_DB_UNAVAILABLE` | 503 | 运行状态库不可用 | 稍后重试；持续失败请提供 traceId | 状态库读写失败；原始异常见日志 |
 | `BATCH_QUEUE_FULL` | 429 | 排队中的作业已达上限 | 等队列消化后再提交 | maxQueuedJobs 已满；上限见 details.limit |
 | `BATCH_RUN_NOT_FOUND` | 404 | 没有这个运行记录 | 先用 GET /api/batch/runs 确认 runId | 状态库与湖表历史都没有该 runId |
@@ -50,7 +50,7 @@ JSON 异常、鉴权短路、静态资源 404、SSE 首帧前失败都走同一�
 | `CLIENT_BAD_REQUEST` | 400 | 请求不合法 | 检查请求参数 | 框架抛出的 400，尚未归类到具体业务码 |
 | `CLIENT_NOT_FOUND` | 404 | 资源不存在 | 检查请求路径或资源 ID | 框架或静态资源解析抛了 404 |
 | `CLIENT_METHOD_NOT_ALLOWED` | 405 | HTTP 方法不支持 | 检查请求方法（GET / POST / ...） | 框架抛了 405 |
-| `REQUEST_CONFLICT` | 409 | 请求与当前状态冲突 | 稍后重试；重复提交请复用同一个 Idempotency-Key | 框架抛出的 409 |
+| `REQUEST_CONFLICT` | 409 | 请求与当前状态冲突 | 稍后重试；重复提交请复用同一个 idempotencyKey | 框架抛出的 409 |
 | `CLIENT_UNSUPPORTED_MEDIA_TYPE` | 415 | 请求内容类型不支持 | 用 application/json | 框架抛了 415 |
 | `REQUEST_RATE_LIMITED` | 429 | 请求过于频繁 | 稍后重试 | 框架抛出的 429，尚未归类到具体业务码 |
 | `SYS_UNAVAILABLE` | 503 | 服务暂不可用 | 稍后重试；持续失败请联系运维并提供 traceId | 依赖不可用（状态库 / 执行器等） |

@@ -30,7 +30,7 @@ bin/scheduled-batch.sh --job show --dry-run     # 不联网，只看会生成什
 | `daily` | `lake-<job>-<逻辑日期>` |
 | `backfill` | `lake-backfill-<job>-<逻辑日期>` |
 
-通过 `Idempotency-Key` + `X-Logical-Date` + `X-Run-Kind` 头传给服务。
+通过请求体 JSON 的 `logicalDate` + `runKind` + 可选 `idempotencyKey` 传给服务（不读请求头）。
 同一 `(job, date, kind)` 的重试只会拿到同一条运行记录，不会重复执行。
 同一逻辑日的 daily 与 backfill 是两条独立运行（运行记录层互不覆盖；数据层见 `../docs/gap/G02_DESIGN.md` 3.6）。
 
@@ -41,7 +41,7 @@ bin/scheduled-batch.sh --job show --dry-run     # 不联网，只看会生成什
 | 只读 / 审计写入 / 幂等 DDL | `show`、`verify-sql`、`quality`、`readiness`、`readiness-scan`、`init` | 每次都新增一条运行记录 |
 | 业务写入 | `ingest`、`transform`、`evolve`、`maintain`、`retention`、`audit-retention`、`all` | 返回原记录（同一天只跑一次） |
 
-所以给只读巡检配 cron 时，`Idempotency-Key` 不要写成固定的 `lake-<job>-<date>`——
+所以给只读巡检配 cron 时，`idempotencyKey` 不要写成固定的 `lake-<job>-<date>`——
 那样第二次会被当成重放。不传键即可。`readiness-scan` 一天跑 4 次，属于这一类：
 `bin/scheduled-batch.sh` 已按服务的 `repeatable` 语义自动不发键，手写 `curl` 时别自己加。
 
