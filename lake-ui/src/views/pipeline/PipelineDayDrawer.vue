@@ -208,7 +208,7 @@ function reconciliationItems() {
       label: '跨日搬出',
       value: fmtNum(value.movedOut),
       tone: 'muted',
-      hint: '本日有事件，但该订单的最新事件在别日；正常 upsert 行为'
+      hint: '本日有事件但最新事件在别日，或最新事件搬入本日而 silver 行仍停在相邻日；正常跨日搬行，不算残差'
     },
     { key: 'cancelled', label: '取消', value: fmtNum(value.cancelled), tone: 'muted', hint: 'silver 中 CANCELLED 行数' },
     {
@@ -225,7 +225,7 @@ function reconciliationItems() {
       label: '该处理却没处理',
       value: fmtNum(value.staleMissing),
       tone: staleMissing > 0 ? 'err' : '',
-      hint: '唯一要动手的数字：事件在上次处理之前就到了，但 silver 没有这一天'
+      hint: '唯一要动手的数字：事件在上次处理之前就到了，但 silver 里根本没有这个订单（跨日搬行不计入，归「跨日搬出」）'
     },
     {
       key: 'staleRows',

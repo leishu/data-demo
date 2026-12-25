@@ -427,13 +427,15 @@ public record PipelineCalendarView(
             long expected,
             @Schema(description = "B_biz - O：同日同订单的多条事件（灰色，不参与配色）")
             long dupEvents,
-            @Schema(description = "O - E：本日有事件但最新事件在别日（正常 upsert，灰色）")
+            @Schema(description = "跨日搬出与搬行（正常 upsert，灰色）：本日有事件但最新事件在别日，"
+                    + "以及最新事件搬入本日但 silver 行仍停在相邻日（crossDayMove）")
             long movedOut,
             @Schema(description = "本日 silver 里 CANCELLED 的行数")
             long cancelled,
             @Schema(description = "最新事件在本日、但到得比上次处理晚（正常迟到；超过宽限期才转黄）")
             long lateMissing,
-            @Schema(description = "最新事件在本日、且到得不晚却没进 silver：该处理却没处理，红色")
+            @Schema(description = "最新事件在本日、且到得不晚却没进 silver（silver 里也没有该订单的任何日期行）："
+                    + "该处理却没处理，红色；跨日搬行计入 movedOut，不在此列")
             long staleMissing,
             @Schema(description = "silver 有行但该订单最新事件已不在本日（下次 transform 自动消失，灰色）")
             long staleRows,

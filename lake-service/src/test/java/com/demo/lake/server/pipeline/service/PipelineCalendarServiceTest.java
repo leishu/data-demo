@@ -445,6 +445,19 @@ class PipelineCalendarServiceTest {
     }
 
     @Test
+    void reconciliationFoldsCrossDayMoveIntoMovedOut() {
+        // 列顺序：dt, biz_rows, distinct_orders, expected, in_silver_same_day,
+        //         late_missing, stale_missing, source_dt, cross_day_move
+        FakeQueries queryFake = emptyQueries();
+        queryFake.respond(3, result(List.of(Arrays.asList(
+                DAY, "5", "5", "3", "1", "0", "0", DAY, "2"))));
+        DayView day = service(queryFake, new LakeProperties(), NOW, 0, 0)
+                .calendar(DATE, DATE, "orders", null).days().getFirst();
+        assertEquals(4, day.reconcile().movedOut(), "O-E=2 加上跨日搬行 2，共 4");
+        assertEquals(0, day.reconcile().staleMissing(), "跨日搬行不计入红残差");
+    }
+
+    @Test
     void explicitOversusEConstructionDoesNotTurnMovedOutIntoDuplicate() {
         // “当天有事件、最新在次日”的订单：B_biz=1 O=1 E=0；dupEvents=0 movedOut=1。
         FakeQueries queryFake = emptyQueries();
@@ -1679,6 +1692,62 @@ class PipelineCalendarServiceTest {
                     assertEquals(Date.valueOf(nextDay), resultSet.getDate(1));
                     assertEquals(1L, resultSet.getLong(4), "最新事件在本日的订单仍计入 expected");
                     assertEquals(1L, resultSet.getLong(6), "本日最新事件未进 silver 仍应计入 late_missing");
+                    assertFalse(resultSet.next());
+                }
+            }
+        }
+    }
+
+    /**
+     * 真实执行对账 SQL：跨零点搬行（最新事件搬入本日，但 silver 行还停在相邻日）归为灰色
+     * {@code cross_day_move}，不计入红色 {@code stale_missing}；silver 里根本没有的订单仍判红。
+     */
+    @Test
+    void reconcileCrossDayMoveIsNotStaleMissing() throws Exception {
+        FakeQueries queryFake = emptyQueries();
+        LocalDate nextDay = DATE.plusDays(1);
+        service(queryFake, new LakeProperties(), NOW, 0, 0).calendar(DATE, nextDay, "orders", null);
+        String reconcileSql = queryFake.sql.get(3);
+        Object[] reconcileParams = queryFake.params.get(3);
+
+        PlatformConfig platformConfig = PlatformConfig.load();
+        String catalog = platformConfig.catalogName();
+        String schema = platformConfig.database();
+        try (Connection connection = DriverManager.getConnection("jdbc:h2:mem:" + catalog, "sa", "")) {
+            try (Statement statement = connection.createStatement()) {
+                statement.execute("DROP ALL OBJECTS");
+                statement.execute("CREATE SCHEMA " + schema);
+                statement.execute("CREATE TABLE " + catalog + "." + schema + ".bronze_orders"
+                        + " (order_id VARCHAR, event_time TIMESTAMP, ingest_time TIMESTAMP, source_dt DATE)");
+                statement.execute("CREATE TABLE " + catalog + "." + schema + ".silver_orders"
+                        + " (order_id VARCHAR, dt DATE, updated_at TIMESTAMP)");
+                // order-move：DATE 22:00 PAID，跨零点 nextDay 00:00 REFUNDED，最新事件在 nextDay
+                // order-ok：nextDay 的普通订单，silver 有本日行（撑起 last_processed）
+                // order-lost：nextDay 的真漏单，到得早但 silver 里完全没有
+                statement.execute("INSERT INTO " + catalog + "." + schema + ".bronze_orders VALUES"
+                        + " ('order-move', TIMESTAMP '" + DATE + " 22:00:00', TIMESTAMP '" + DATE + " 12:00:00', DATE '" + DATE + "'),"
+                        + " ('order-move', TIMESTAMP '" + nextDay + " 00:00:00', TIMESTAMP '" + DATE + " 13:00:00', DATE '" + DATE + "'),"
+                        + " ('order-ok', TIMESTAMP '" + nextDay + " 10:00:00', TIMESTAMP '" + DATE + " 14:00:00', DATE '" + DATE + "'),"
+                        + " ('order-lost', TIMESTAMP '" + nextDay + " 11:00:00', TIMESTAMP '" + DATE + " 14:00:00', DATE '" + DATE + "')");
+                statement.execute("INSERT INTO " + catalog + "." + schema + ".silver_orders VALUES"
+                        + " ('order-move', DATE '" + DATE + "', TIMESTAMP '" + DATE + " 15:00:00'),"
+                        + " ('order-ok', DATE '" + nextDay + "', TIMESTAMP '" + DATE + " 16:00:00')");
+            }
+            try (PreparedStatement prepared = connection.prepareStatement(reconcileSql)) {
+                for (int i = 0; i < reconcileParams.length; i++) {
+                    prepared.setObject(i + 1, reconcileParams[i]);
+                }
+                try (ResultSet resultSet = prepared.executeQuery()) {
+                    assertTrue(resultSet.next());
+                    assertEquals(Date.valueOf(DATE), resultSet.getDate(1));
+                    assertEquals(0L, resultSet.getLong(4), "DATE 的订单最新事件都搬到了次日");
+                    assertTrue(resultSet.next());
+                    assertEquals(Date.valueOf(nextDay), resultSet.getDate(1));
+                    assertEquals(3L, resultSet.getLong(4), "expected=3");
+                    assertEquals(1L, resultSet.getLong(5), "in_silver_same_day=1 (order-ok)");
+                    assertEquals(0L, resultSet.getLong(6), "late_missing=0");
+                    assertEquals(1L, resultSet.getLong(7), "只有 silver 里完全不存在的 order-lost 判 stale_missing");
+                    assertEquals(1L, resultSet.getLong(9), "跨零点搬行的 order-move 计入 cross_day_move");
                     assertFalse(resultSet.next());
                 }
             }

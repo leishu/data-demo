@@ -277,9 +277,15 @@ bronze/silver/gold 里已经有这一天的数据（`ingestRows > 0`、`bizRows 
 当校验用等于什么也没检：
 
 - `dupEvents(D) = B_biz(D) - O(D)`：同一天里同一订单的多条事件，按上面的排序归属到**最新一条所在的日**。灰。
-- `movedOut(D) = O(D) - E(D)`：这天有事件，但该订单的最新事件在别的日子（退款/取消发生在次日）。
-  正常 upsert 行为，灰。
-- `missing(D) = E(D) - inSilverSameDay(D)`：最新事件在 `D`，但 silver 没有这一天的行。再按到达时刻分两类：
+- `movedOut(D) = O(D) - E(D) + crossDayMove(D)`：跨日搬动，正常 upsert 行为，灰。含两类：
+  - 本日有事件、但最新事件在别的日子（退款/取消发生在次日）；
+  - `crossDayMove`：**跨零点搬行**——最新事件搬入 `D`，silver 里却没有 `dt=D` 的行，但按 `order_id`
+    查 silver 任意日是有行的（行还停在 `dt=D-1`）。silver 按 `order_id` 全局 upsert，同一订单只有一行，
+    下一次包含 `D-1` 与 `D` 的 daily transform 会自动把它搬过来，**不该判「该处理却没处理」的红色残差**。
+    典型触发是跨零点 `00:00:00` 的退款/取消：单日回填 `matched_condition` 要求 `t.dt = 回填日`，
+    不会把 `D-1` 的行搬到 `D`，于是这类订单在单日回填后仍停在相邻日——这是回填语义的正常产物，不是漏处理。
+- `missing(D) = E(D) - inSilverSameDay(D) - crossDayMove(D)`：最新事件在 `D`，但 silver 里**根本没有这个订单**。
+  再按到达时刻分两类：
   - `lateMissing`：这些事件的 `ingest_time > T(D)`（或 `T(D)` 为空）→ 到得比上次处理晚，正常迟到，灰；
   - `staleMissing`：`ingest_time <= T(D)` 却不在 silver → **红：该处理却没处理**，这是唯一要动手的数字。
 - `staleRows(D) = S(D) - inSilverSameDay(D)`：silver 有行，但该订单的最新事件已经不在 `D`
@@ -288,13 +294,14 @@ bronze/silver/gold 里已经有这一天的数据（`ingestRows > 0`、`bizRows 
 它们满足 `B_biz(D) = S(D) - staleRows(D) + missing(D) + movedOut(D) + dupEvents(D)`。这是**由定义
 推出的等式**，恒成立，不是校验项；页面要展示的是其中那几个可行动的数字，而不是这条等式。
 
-把定义代进去就能看出它为什么恒成立（`E - inSilver` 就是 `missing`，`O - E` 就是 `movedOut`）：
+把定义代进去就能看出它为什么恒成立（`E - inSilver - crossDayMove` 就是 `missing`，
+`O - E + crossDayMove` 就是 `movedOut`，`crossDayMove` 在两项间互相抵消）：
 
 ```
 S - staleRows + missing + movedOut + dupEvents
-= S - (S - inSilver) + (E - inSilver) + (O - E) + (B_biz - O)
-= inSilver + E - inSilver + O - E + B_biz - O
-= B_biz                                    ✓
+= S - (S - inSilver) + (E - inSilver - C) + (O - E + C) + (B_biz - O)
+= inSilver + E - inSilver - C + O - E + C + B_biz - O
+= B_biz                                    ✓    (C = crossDayMove)
 ```
 
 所以不要为它写断言。**真正值得写断言的是 `dupEvents` 的构造**：取一个"当天有事件、最新事件在次日"的
@@ -316,9 +323,9 @@ D+3 起转黄（配置 `0` 时 D 当天灰、D+1 起黄；负值按 `0` 处理�
 gold 由 `status <> 'CANCELLED'` 排除，差额落在恒等式 1 里，不进 `dupEvents`。只有取消发生在次日零点后，
 才表现为 `missing(D)` 与 `staleRows(D)` 的一对——也就是"取消单"其实只是**跨日搬日**的一个特例。
 
-页面口径：恒等式 1、2 的残差为红；`staleMissing` 为红；`lateMissing` / `staleRows` / `dupEvents` 为灰
-（正常现象，tooltip 里给数字）。`sum(buyer_cnt)` 不参与对账——它是 `(dt, 商户, 品类)` 粒度去重，
-跨行相加得到的是人次。
+页面口径：恒等式 1、2 的残差为红；`staleMissing` 为红；`lateMissing` / `staleRows` / `dupEvents` /
+`movedOut`（含 `crossDayMove`）为灰（正常现象，tooltip 里给数字）。`sum(buyer_cnt)` 不参与对账——
+它是 `(dt, 商户, 品类)` 粒度去重，跨行相加得到的是人次。
 
 **没有对账口径时整块给 `null`，不给全 0 对象。** 两种情况下 `DayView.reconcile` 是 `null`：
 对账查询失败（`warnings` 里能看到 `QUERY_FAILED`/`QUERY_CANCELLED`），或该日窗口内没有事件归属。

@@ -1120,7 +1120,7 @@ class="faint"
           <p>常见来源（点开某一天，抽屉会给出当日具体原因和下一步命令）：</p>
           <ol>
             <li><b>已入湖未处理</b>：本日投递批次已进 bronze，但 silver 还缺这些订单（transform 还没跑）。</li>
-            <li><b>该处理却没处理（staleMissing）</b>：订单最新事件在上次 transform 之前就到了，silver 却缺这一天。</li>
+            <li><b>该处理却没处理（staleMissing）</b>：订单最新事件在上次 transform 之前就到了，silver 里却根本没有这个订单（跨日搬行不算，归「跨日搬出」）。</li>
             <li><b>跨层不平（恒等式 1/2）</b>：gold 的订单数 / GMV 与 silver 非取消行对不上。</li>
             <li><b>上游有缺口</b>：ODS/DWD 断链或有残差时，下游会被封顶为有残差。</li>
           </ol>

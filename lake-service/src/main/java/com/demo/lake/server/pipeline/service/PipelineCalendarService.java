@@ -216,6 +216,15 @@ public class PipelineCalendarService {
      * {@code sum(CASE ...)}，某业务日的订单最新事件全部落在别的日期时 {@code joined} 没有匹配行，
      * LEFT JOIN 补出的全 NULL 扩展行会被 CASE 当成「未进 silver」计成 {@code late_missing=1}。
      * 聚合子查询 + {@code coalesce} 让「当天没有最新事件可对」明确落到 0。</p>
+     *
+     * <p><b>跨日搬行不算残差</b>：silver 按 {@code order_id} 全局 upsert，同一订单只有一行。
+     * 当最新事件因跨零点退款/取消从 D-1 搬到 D、而 silver 行还停在 {@code dt=D-1} 时，
+     * silver 里没有 {@code dt=D} 的行（{@code silver_order IS NULL}），但按 {@code order_id}
+     * 查 silver 任意日是有行的（{@code silver_any IS NOT NULL}）。这是正常的跨日搬行，
+     * 下一次包含两日的 daily transform 会自动把它搬过来，不该判「该处理却没处理」的红色
+     * {@code stale_missing}。因此 {@code late_missing}/{@code stale_missing} 都要求
+     * {@code silver_any IS NULL}（silver 里根本没有这个订单），跨日搬行单独计为
+     * {@code cross_day_move}，并在 {@link #reconciliation} 里并入灰色 {@code movedOut}。</p>
      */
     private static final String RECONCILE_SQL = """
             WITH ev AS (
@@ -250,9 +259,11 @@ public class PipelineCalendarService {
               SELECT dt, source_dt FROM dominant_ranked WHERE rn = 1
             ),
             joined AS (
-              SELECT l.dt, l.order_id, l.ingest_time, t.last_processed, s.order_id AS silver_order
+              SELECT l.dt, l.order_id, l.ingest_time, t.last_processed,
+                     s.order_id AS silver_order, sa.order_id AS silver_any
               FROM latest l
               LEFT JOIN %s s ON s.order_id = l.order_id AND s.dt = l.dt
+              LEFT JOIN (SELECT DISTINCT order_id FROM %s) sa ON sa.order_id = l.order_id
               LEFT JOIN (
                 SELECT dt, max(updated_at) AS last_processed FROM %s
                 WHERE dt BETWEEN ? AND ? GROUP BY dt
@@ -262,12 +273,14 @@ public class PipelineCalendarService {
               SELECT dt,
                      count(order_id) AS expected,
                      count(silver_order) AS in_silver_same_day,
-                     sum(CASE WHEN silver_order IS NULL
+                     sum(CASE WHEN silver_order IS NULL AND silver_any IS NULL
                                AND (last_processed IS NULL OR ingest_time > last_processed)
                               THEN 1 ELSE 0 END) AS late_missing,
-                     sum(CASE WHEN silver_order IS NULL
+                     sum(CASE WHEN silver_order IS NULL AND silver_any IS NULL
                                AND last_processed IS NOT NULL AND ingest_time <= last_processed
-                              THEN 1 ELSE 0 END) AS stale_missing
+                              THEN 1 ELSE 0 END) AS stale_missing,
+                     sum(CASE WHEN silver_order IS NULL AND silver_any IS NOT NULL
+                              THEN 1 ELSE 0 END) AS cross_day_move
               FROM joined
               GROUP BY dt
             )
@@ -276,7 +289,8 @@ public class PipelineCalendarService {
                    coalesce(j.in_silver_same_day, 0) AS in_silver_same_day,
                    coalesce(j.late_missing, 0) AS late_missing,
                    coalesce(j.stale_missing, 0) AS stale_missing,
-                   d.source_dt
+                   d.source_dt,
+                   coalesce(j.cross_day_move, 0) AS cross_day_move
             FROM biz b
             LEFT JOIN joined_agg j ON j.dt = b.dt
             LEFT JOIN dominant d ON d.dt = b.dt
@@ -961,6 +975,7 @@ public class PipelineCalendarService {
         return String.format(RECONCILE_SQL,
                 databaseTable(LakeTables.BRONZE_ORDERS),
                 databaseTable(LakeTables.SILVER_ORDERS),
+                databaseTable(LakeTables.SILVER_ORDERS),
                 databaseTable(LakeTables.SILVER_ORDERS));
     }
 
@@ -1367,16 +1382,21 @@ public class PipelineCalendarService {
         long inSilverSameDay = reconcileRow == null ? 0 : longValue(reconcileRow, 4);
         long lateMissing = reconcileRow == null ? 0 : longValue(reconcileRow, 5);
         long staleMissing = reconcileRow == null ? 0 : longValue(reconcileRow, 6);
+        long crossDayMove = reconcileRow == null ? 0 : longValue(reconcileRow, 8);
         long silverRows = silverRow == null ? 0 : longValue(silverRow, 1);
         long cancelled = silverRow == null ? 0 : longValue(silverRow, 2);
         BigDecimal silverGmv = silverRow == null ? BigDecimal.ZERO : decimalValue(silverRow);
         long goldOrderCnt = goldRow == null ? 0 : longValue(goldRow, 2);
         BigDecimal goldGmv = goldRow == null ? BigDecimal.ZERO : decimalValue(goldRow);
         long nonCancelled = silverRows - cancelled;
+        // 跨日搬行从 stale/late missing 中剔除后并入 movedOut，保持
+        // B_biz = S - staleRows + missing + movedOut + dupEvents 恒等：
+        // expected = inSilverSameDay + lateMissing + staleMissing + crossDayMove，
+        // 故 movedOut = distinctOrders - expected + crossDayMove。
         return new ReconciliationView(
                 expected,
                 bizRows - distinctOrders,
-                distinctOrders - expected,
+                distinctOrders - expected + crossDayMove,
                 cancelled,
                 lateMissing,
                 staleMissing,
