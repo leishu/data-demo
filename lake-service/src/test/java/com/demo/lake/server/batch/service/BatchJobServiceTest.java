@@ -560,6 +560,25 @@ class BatchJobServiceTest {
     }
 
     @Test
+    void 回填前置成功后日常下游放行() {
+        LakeProperties properties = props("/bin/echo {job}");
+        properties.getBatch().setDependencies(Map.of(LakeJobs.QUALITY, LakeJobs.TRANSFORM));
+        BatchJobService service = newService(properties);
+        LocalDate date = LocalDate.parse("2026-12-24");
+
+        // 上游 transform 只跑过 BACKFILL 并成功（回填批次产出 D 日 silver/gold）
+        BatchRun upstream = new BatchRun("run-upstream-bf", LakeJobs.TRANSFORM, "--job transform",
+                BatchRunStatus.SUCCEEDED, 0, Instant.now(), Instant.now(), 10L, null, "完成",
+                Instant.now(), date, RunKind.BACKFILL, null, null);
+        store.insert(upstream, identity.id());
+        store.recordIdempotency(RunKind.BACKFILL.idempotencyKey(LakeJobs.TRANSFORM, date.toString()), upstream.id());
+
+        // 再以 daily 提交下游 quality：依赖门看的是 D 日数据是否产出，不该卡 run_kind
+        BatchRun submitted = service.submit(LakeJobs.QUALITY, null, date, "daily");
+        assertEquals(BatchRunStatus.QUEUED, submitted.status());
+    }
+
+    @Test
     void 回填批次同链前置豁免只对内生效() {
         LakeProperties properties = props("/bin/echo {job}");
         properties.getBatch().setDependencies(Map.of(LakeJobs.TRANSFORM, LakeJobs.INGEST));

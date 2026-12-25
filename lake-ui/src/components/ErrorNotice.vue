@@ -3,10 +3,12 @@ import { computed } from 'vue'
 
 const props = defineProps({
   error: { type: Object, default: null },
-  title: { type: String, default: '' }
+  title: { type: String, default: '' },
+  /** 依赖门拦截时展示「转入回填批次按 DAG 连带回填」的引导 */
+  backfill: { type: Boolean, default: false }
 })
 
-defineEmits(['retry'])
+defineEmits(['retry', 'backfill'])
 
 const codeText = computed(() => props.error?.code || 'CLIENT_UNKNOWN')
 const statusText = computed(() =>
@@ -28,9 +30,12 @@ const canRetry = computed(() => props.error?.retryable !== false)
     <div v-if="error.hint" class="hint">提示：{{ error.hint }}</div>
     <div v-if="error.traceId" class="trace">traceId：{{ error.traceId }}</div>
 
-    <div v-if="canRetry" class="actions">
-      <el-button size="small" @click="$emit('retry')">重试</el-button>
-      <span v-if="error.retryAfterSeconds" class="hint">建议 {{ error.retryAfterSeconds }} 秒后重试</span>
+    <div v-if="canRetry || backfill" class="actions">
+      <el-button v-if="canRetry" size="small" @click="$emit('retry')">重试</el-button>
+      <span v-if="canRetry && error.retryAfterSeconds" class="hint">建议 {{ error.retryAfterSeconds }} 秒后重试</span>
+      <el-button v-if="backfill" size="small" type="primary" @click="$emit('backfill')">
+        用回填批次一键连带回填
+      </el-button>
     </div>
   </el-alert>
 </template>

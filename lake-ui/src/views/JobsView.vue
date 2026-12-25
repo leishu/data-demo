@@ -88,6 +88,39 @@ const batchPipeline = computed(() => {
   dfs(target)
   return order
 })
+/** 从 dependencies 还原主链路，给单作业提交卡片做事前提示（与后端 expandPipeline 同口径） */
+const dependencyChain = computed(() => {
+  const dependencies = store.config?.batch?.dependencies || {}
+  const visible = new Set(backfillJobs.value.map((j) => j.name))
+  const upstream = new Set()
+  for (const raw of Object.values(dependencies)) {
+    for (const dep of String(raw || '').split(',').map((s) => s.trim())) {
+      if (dep) upstream.add(dep)
+    }
+  }
+  const roots = Object.keys(dependencies).filter((job) => !upstream.has(job) && visible.has(job))
+  const orderOf = (start) => {
+    const order = []
+    const visiting = new Set()
+    const dfs = (job) => {
+      if (order.includes(job) || visiting.has(job) || !visible.has(job)) return
+      visiting.add(job)
+      for (const dep of String(dependencies[job] || '').split(',').map((s) => s.trim())) {
+        if (dep) dfs(dep)
+      }
+      visiting.delete(job)
+      order.push(job)
+    }
+    dfs(start)
+    return order
+  }
+  return roots.map(orderOf).sort((a, b) => b.length - a.length)[0] || []
+})
+/** 依赖门拦截时给出「一键转入回填批次」的引导，避免用户反复点同一个必失败的请求 */
+const backfillHelp = computed(() =>
+  submitError.value?.code === 'BATCH_NOT_READY'
+  && lastJob
+  && backfillJobs.value.some((j) => j.name === lastJob))
 const commandTemplate = computed(() => store.config?.batch?.commandTemplate || '—')
 const logText = computed(() => (logTail.value.length ? logTail.value.join('\n') : '暂无日志'))
 /** 未选中时也渲染同样的详情骨架，避免点击时卡片高度突变导致页面闪一下 */
@@ -181,6 +214,20 @@ async function submit(job) {
   } finally {
     submitting.value = null
   }
+}
+
+/** 依赖门拦截后，把失败的作业和逻辑日带入回填批次，按 DAG 一键连带回填 */
+function useBackfill() {
+  if (!lastJob) return
+  const date = lastSubmitParams?.logicalDate || ''
+  batchForm.value.job = lastJob
+  if (date) {
+    batchForm.value.from = date
+    batchForm.value.to = date
+  }
+  submitError.value = null
+  document.querySelector('.backfill-card')?.scrollIntoView?.({ behavior: 'smooth' })
+  ElMessage.info(`已带入回填批次，点「创建回填批次」按依赖顺序连带回填 ${lastJob}`)
 }
 
 function retrySubmit() {
@@ -617,6 +664,9 @@ onUnmounted(() => {
       />
       <span class="faint note">回填必须带逻辑日；业务写入作业同逻辑日只有一条记录</span>
     </div>
+    <div v-if="dependencyChain.length > 1" class="faint note dep-chain">
+      依赖顺序：{{ dependencyChain.join(' → ') }}。直接提交单作业需同逻辑日前置已成功，否则请用下方「回填批次」按依赖顺序一键连带回填
+    </div>
 
     <el-empty
       v-if="!jobCards.length"
@@ -652,7 +702,14 @@ onUnmounted(() => {
     </template>
   </el-card>
 
-  <ErrorNotice v-if="submitError" :error="submitError" title="作业提交失败" @retry="retrySubmit" />
+  <ErrorNotice
+    v-if="submitError"
+    :error="submitError"
+    title="作业提交失败"
+    :backfill="backfillHelp"
+    @retry="retrySubmit"
+    @backfill="useBackfill"
+  />
 
   <el-card class="backfill-card">
     <template #header>
@@ -1018,7 +1075,8 @@ onUnmounted(() => {
   margin-bottom: 12px;
 }
 
-.batch-chain {
+.batch-chain,
+.dep-chain {
   margin: -4px 0 10px;
 }
 

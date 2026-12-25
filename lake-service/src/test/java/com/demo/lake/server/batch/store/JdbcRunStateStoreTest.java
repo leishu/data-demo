@@ -29,6 +29,7 @@ import java.util.concurrent.TimeUnit;
 import static com.demo.lake.common.batch.RunSemantics.READ_ONLY;
 import static com.demo.lake.common.batch.RunSemantics.WRITE_BUSINESS;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -194,6 +195,20 @@ class JdbcRunStateStoreTest {
         assertEquals("logical-c", store.submitQueued(backfill, "svc-a", "key-c", 10, WRITE_BUSINESS).id(),
                 "daily 与 backfill 是两条独立运行");
         assertEquals(2, store.queuedCount());
+    }
+
+    @Test
+    void 同逻辑日成功过即放行不限运行类型() {
+        LocalDate date = LocalDate.parse("2026-12-01");
+        Instant now = Instant.now();
+        BatchRun backfill = queuedLogical("bf-init", date, RunKind.BACKFILL, now);
+        store.submitQueued(backfill, "svc-a", "bf-key", 10, WRITE_BUSINESS);
+        store.finish(new BatchRun("bf-init", "init", "--job init", BatchRunStatus.SUCCEEDED, 0,
+                now, now.plusSeconds(1), 1000L, null, "完成", now, date, RunKind.BACKFILL, null, null));
+
+        assertTrue(store.hasSucceeded("init", date), "BACKFILL 成功也算这个逻辑日成功过");
+        assertEquals("bf-init", store.findLatestByLogicalDate("init", date).orElseThrow().id());
+        assertFalse(store.hasSucceeded("init", date.plusDays(1)), "其他逻辑日不认");
     }
 
     @Test

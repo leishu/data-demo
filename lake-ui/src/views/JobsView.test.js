@@ -194,6 +194,46 @@ describe('JobsView P1 参数表单与回填批次', () => {
     expect(view.vm.batchPipeline).toEqual(['ingest', 'transform', 'quality'])
   })
 
+  it('单作业提交卡片事前展示依赖链顺序', async () => {
+    const view = await mountView()
+    expect(view.vm.dependencyChain).toEqual(['ingest', 'transform', 'quality'])
+    expect(view.text()).toContain('依赖顺序：ingest → transform → quality')
+  })
+
+  it('依赖门 409 拦截后引导一键转入回填批次，且无无效重试按钮', async () => {
+    const view = await mountView()
+    mocks.submitJob.mockRejectedValueOnce({
+      code: 'BATCH_NOT_READY',
+      status: 409,
+      message: '前置作业未完成: transform（date=2026-12-24）',
+      hint: '等上游作业完成、数据就绪后再提交',
+      retryable: false,
+      traceId: '92f3c454-28'
+    })
+    view.vm.submitForm.runKind = 'backfill'
+    view.vm.submitForm.logicalDate = '2026-12-24'
+    await flushPromises()
+
+    const qualityCard = view.findAll('.job-grid')[0].findAllComponents({ name: 'JobCard' })
+      .find((card) => card.props('job').name === 'quality')
+    await qualityCard.vm.$emit('run', 'quality')
+    await flushPromises()
+
+    expect(view.text()).toContain('作业提交失败')
+    expect(view.text()).toContain('前置作业未完成: transform')
+    expect(view.findAll('button').some((button) => button.text().trim() === '重试')).toBe(false)
+    const backfillButton = view.findAll('button').find((button) => button.text().includes('用回填批次一键连带回填'))
+    expect(backfillButton).toBeTruthy()
+    await backfillButton.trigger('click')
+    await flushPromises()
+
+    expect(view.vm.batchForm.job).toBe('quality')
+    expect(view.vm.batchForm.from).toBe('2026-12-24')
+    expect(view.vm.batchForm.to).toBe('2026-12-24')
+    expect(view.vm.submitError).toBe(null)
+    expect(view.text()).toContain('将按依赖顺序连带回填：ingest → transform → quality')
+  })
+
   it('挂载后自动监听回填批次流，无需手动点刷新', async () => {
     let onList = null
     mocks.watchBackfillBatches.mockImplementation((limit, handlers) => {

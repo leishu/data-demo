@@ -98,14 +98,16 @@ public class JdbcRunStateStore implements RunStateStore {
     private static final String SELECT_BY_ID = SELECT + " WHERE run_id=?";
     private static final String SELECT_BY_LOGICAL = SELECT
             + " WHERE job=? AND logical_date=? AND run_kind=? ORDER BY started_ms DESC LIMIT 1";
+    private static final String SELECT_LATEST_BY_LOGICAL = SELECT
+            + " WHERE job=? AND logical_date=? ORDER BY started_ms DESC LIMIT 1";
     private static final String SELECT_RECENT = SELECT + " ORDER BY started_ms DESC LIMIT ?";
     /** 提交锁内分配 run_seq：同一个 (job, 逻辑日, 运行类型) 下取下一个序号 */
     private static final String SELECT_NEXT_RUN_SEQ = """
             SELECT COALESCE(MAX(run_seq),0)+1 FROM %s WHERE job=? AND logical_date=? AND run_kind=?
             """.formatted(TABLE);
-    /** 依赖门问的是「这个日子成功过没有」，不是「最后一次成没成功」 */
+    /** 依赖门问的是「这个日子成功过没有」，不是「最后一次成没成功」；不限 run_kind */
     private static final String SELECT_SUCCEEDED = """
-            SELECT 1 FROM %s WHERE job=? AND logical_date=? AND run_kind=? AND status=? LIMIT 1
+            SELECT 1 FROM %s WHERE job=? AND logical_date=? AND status=? LIMIT 1
             """.formatted(TABLE);
 
     private static final String SELECT_STALE = SELECT + " WHERE status=? AND heartbeat_ms < ? ORDER BY started_ms";
@@ -501,16 +503,21 @@ public class JdbcRunStateStore implements RunStateStore {
     }
 
     @Override
-    public boolean hasSucceeded(
-            String job,
-            LocalDate logicalDate,
-            RunKind runKind) {
-        if (logicalDate == null || runKind == null) {
+    public Optional<BatchRun> findLatestByLogicalDate(String job, LocalDate logicalDate) {
+        List<BatchRun> rows = jdbc.query(SELECT_LATEST_BY_LOGICAL,
+                (rs, n) -> map(rs),
+                new Object[]{job, Date.valueOf(logicalDate)});
+        return rows.isEmpty() ? Optional.empty() : Optional.of(rows.getFirst());
+    }
+
+    @Override
+    public boolean hasSucceeded(String job, LocalDate logicalDate) {
+        if (logicalDate == null) {
             return false;
         }
         List<Integer> hits = jdbc.query(SELECT_SUCCEEDED,
                 (rs, n) -> rs.getInt(1),
-                new Object[]{job, Date.valueOf(logicalDate), runKind.name(), S_SUCCEEDED});
+                new Object[]{job, Date.valueOf(logicalDate), S_SUCCEEDED});
         return !hits.isEmpty();
     }
 

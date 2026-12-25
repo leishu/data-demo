@@ -133,8 +133,11 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_batch_runs_logical_seq
 
 ```sql
 SELECT 1 FROM lake_batch.batch_runs
-WHERE job=? AND logical_date=? AND run_kind=? AND status='SUCCEEDED' LIMIT 1
+WHERE job=? AND logical_date=? AND status='SUCCEEDED' LIMIT 1
 ```
+
+判据同时**不限 `run_kind`**：上游产出按逻辑日分区，与触发方式（daily / backfill）无关，
+回填跑成的 `transform` 已经把 D 日的 silver/gold 写好，之后再提交 daily 的 `quality` 不该被判前置未完成。
 
 理由是只读作业放开重跑之后，「最新一条」会随重跑抖动：上午 `readiness` 成功、下游已经跑了，
 下午有人手动再跑一次失败，按老判据下游就被 409 卡死。判据改成「曾成功」后，

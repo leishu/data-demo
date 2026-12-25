@@ -497,10 +497,12 @@ public class BatchJobService {
                 try {
                     // 判据是「这个逻辑日成功过没有」，而不是「最新一次成没成功」：
                     // 只读作业重跑失败不该把已经发布过的下游信号作废，否则依赖门会随重跑抖动。
-                    upstreamSucceeded = state.hasSucceeded(depJob, logicalDate, runKind);
+                    // 也不限 run_kind：上游产出按逻辑日分区，回填跑成的 transform 已经把 D 日数据写好，
+                    // 之后再提交 daily 的 quality 不该被判「前置未完成」。
+                    upstreamSucceeded = state.hasSucceeded(depJob, logicalDate);
                     latest = upstreamSucceeded
                             ? null
-                            : state.findByLogicalRun(depJob, logicalDate, runKind)
+                            : state.findLatestByLogicalDate(depJob, logicalDate)
                                     // 兼容 G02 之前的老记录：没有 logical_date，只能按派生键找回
                                     .or(() -> state.findByIdempotencyKey(
                                             runKind.idempotencyKey(depJob, dateStr)))

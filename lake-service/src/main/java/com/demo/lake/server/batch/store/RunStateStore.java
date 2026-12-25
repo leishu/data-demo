@@ -65,6 +65,33 @@ public interface RunStateStore {
                 .orElse(false);
     }
 
+    /**
+     * 该逻辑日不限运行类型是否已经成功过一次。
+     *
+     * <p>上游产出按逻辑日分区，与触发方式（daily / backfill）无关：回填跑成的 transform
+     * 已经把 D 日的 silver/gold 写好，之后再提交 daily 的 quality 不该被判「前置未完成」。
+     * 默认实现组合两种运行类型，JDBC 实现直接用一条不带 run_kind 的 SQL。</p>
+     */
+    default boolean hasSucceeded(String job, LocalDate logicalDate) {
+        return hasSucceeded(job, logicalDate, RunKind.DAILY)
+                || hasSucceeded(job, logicalDate, RunKind.BACKFILL);
+    }
+
+    /** 同逻辑日不限运行类型的最近一条运行；用于依赖门报错时展示真实的最新状态。 */
+    default Optional<BatchRun> findLatestByLogicalDate(String job, LocalDate logicalDate) {
+        Optional<BatchRun> daily = findByLogicalRun(job, logicalDate, RunKind.DAILY);
+        Optional<BatchRun> backfill = findByLogicalRun(job, logicalDate, RunKind.BACKFILL);
+        if (daily.isEmpty()) {
+            return backfill;
+        }
+        if (backfill.isEmpty()) {
+            return daily;
+        }
+        Instant ds = daily.get().startedAt();
+        Instant bs = backfill.get().startedAt();
+        return bs != null && (ds == null || bs.isAfter(ds)) ? backfill : daily;
+    }
+
     List<BatchRun> recent(int limit);
 
     /** 只刷新指定 run 的心跳：注册里还活着的 run 才续期，避免一次写库失败留下永久 RUNNING */
