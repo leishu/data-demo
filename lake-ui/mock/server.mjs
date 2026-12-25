@@ -138,6 +138,7 @@ const JOBS = [
   { name: 'maintain', title: '表维护', desc: 'rewrite_data_files 合并小文件 + expire_snapshots', group: 'pipeline' },
   { name: 'show', title: '数据概览', desc: '打印三层行数与分区分布', group: 'pipeline', repeatable: true },
   { name: 'verify-sql', title: 'SQL 校验', desc: '用 Spark 执行 Trino 脚本，需要 --sql-file 参数', group: 'other', cliOnly: true, repeatable: true },
+  { name: 'restore-verify', title: '恢复校验', desc: '对比备份 manifest 与 live 表，不一致退出码 4', group: 'other', cliOnly: true, repeatable: true },
   { name: 'quality', title: '数据质量', desc: '跑七项质量检查，结果写 ops.dq_results', group: 'other' },
   { name: 'retention', title: '保留治理', desc: '按保留期处理旧分区，默认 dry-run', group: 'other' },
   { name: 'readiness', title: '数据就绪', desc: '单日闸门：检查落地区分区/schema 是否就绪', group: 'other', repeatable: true },
@@ -148,6 +149,7 @@ const JOBS = [
     group: 'other',
     repeatable: true
   },
+  { name: 'audit-retention', title: '审计清理', desc: '按保留期清理审计事件，默认 dry-run', group: 'other', cliOnly: true },
   { name: 'all', title: '全链路', desc: 'init → ingest → transform → quality → maintain → show', group: 'other', featured: true }
 ].map((j) => ({ cliOnly: false, featured: false, repeatable: false, ...j }))
 
@@ -169,12 +171,56 @@ const config = {
     enabled: true,
     commandTemplate: 'bin/dev-batch.sh --job {job}',
     allowedJobs: JOBS.map((j) => j.name),
+    dependencies: { transform: 'ingest', quality: 'transform' },
     // 与服务端 /api/config 同形：前端拿它直接渲染卡片，不再自己维护文案
     jobs: JOBS
   }
 }
 
-const runs = []
+const utcDay = (daysAgo) => new Date(Date.now() - daysAgo * 86400000).toISOString().slice(0, 10)
+const runs = [
+  {
+    id: 'run-mock-0001', job: 'ingest', command: 'bin/dev-batch.sh --job ingest',
+    status: 'SUCCEEDED', exitCode: 0,
+    startedAt: new Date(Date.now() - 2 * 3600000).toISOString(),
+    finishedAt: new Date(Date.now() - 2 * 3600000 + 90000).toISOString(),
+    durationMs: 90000, logFile: 'logs/batch/run-mock-0001.log', message: 'ok',
+    logicalDate: utcDay(0), runKind: 'DAILY', failureClass: null, runSeq: 1
+  },
+  {
+    id: 'run-mock-0002', job: 'transform', command: 'bin/dev-batch.sh --job transform',
+    status: 'SUCCEEDED', exitCode: 0,
+    startedAt: new Date(Date.now() - 3600000).toISOString(),
+    finishedAt: new Date(Date.now() - 3600000 + 420000).toISOString(),
+    durationMs: 420000, logFile: 'logs/batch/run-mock-0002.log', message: 'ok',
+    logicalDate: utcDay(0), runKind: 'DAILY', failureClass: null, runSeq: 1
+  },
+  {
+    id: 'run-mock-0003', job: 'quality', command: 'bin/dev-batch.sh --job quality',
+    status: 'FAILED', exitCode: 4,
+    startedAt: new Date(Date.now() - 20 * 3600000).toISOString(),
+    finishedAt: new Date(Date.now() - 20 * 3600000 + 60000).toISOString(),
+    durationMs: 60000, logFile: 'logs/batch/run-mock-0003.log', message: '质量检查失败',
+    logicalDate: utcDay(1), runKind: 'DAILY', failureClass: 'BLOCKING', runSeq: 1
+  },
+  {
+    id: 'run-mock-0004', job: 'show', command: 'bin/dev-batch.sh --job show',
+    status: 'SUCCEEDED', exitCode: 0,
+    startedAt: new Date(Date.now() - 26 * 3600000).toISOString(),
+    finishedAt: new Date(Date.now() - 26 * 3600000 + 150000).toISOString(),
+    durationMs: 150000, logFile: 'logs/batch/run-mock-0004.log', message: 'ok',
+    logicalDate: utcDay(2), runKind: 'DAILY', failureClass: null, runSeq: 1
+  },
+  {
+    id: 'run-mock-0005', job: 'ingest', command: 'bin/dev-batch.sh --job ingest',
+    status: 'SUCCEEDED', exitCode: 0,
+    startedAt: new Date(Date.now() - 30 * 86400000).toISOString(),
+    finishedAt: new Date(Date.now() - 30 * 86400000 + 80000).toISOString(),
+    durationMs: 80000, logFile: 'logs/batch/run-mock-0005.log', message: 'ok',
+    logicalDate: utcDay(30), runKind: 'DAILY', failureClass: null, runSeq: 1
+  }
+]
+const mockBatches = []
 const idempotency = new Map() // Idempotency-Key -> runId，与后端去重语义保持一致
 let seq = 0
 
@@ -1398,6 +1444,153 @@ const server = http.createServer(async (req, res) => {
       return send(res, 404, { status: 404, error: 'Not Found', message: '没有这个运行记录: ' + id, hint: null })
     }
     return send(res, 200, { run, tail: TAIL(run.job) })
+  }
+
+  if (p === '/api/batch/dependency-graph') {
+    const date = url.searchParams.get('date') || utcDay(0)
+    const deps = config.batch.dependencies || {}
+    const upstreamsOf = (name) => String(deps[name] || '').split(',').map((item) => item.trim()).filter(Boolean)
+    const downstreamsOf = (name) => JOBS.filter((job) => upstreamsOf(job.name).includes(name)).map((job) => job.name)
+    const succeeded = (name) => runs.some((run) => run.job === name && run.logicalDate === date && run.status === 'SUCCEEDED')
+    const chain = []
+    const visit = (name, visiting) => {
+      if (chain.includes(name) || visiting.has(name)) return
+      visiting.add(name)
+      upstreamsOf(name).forEach((upstream) => visit(upstream, visiting))
+      visiting.delete(name)
+      chain.push(name)
+    }
+    JOBS.forEach((job) => {
+      if (upstreamsOf(job.name).length || downstreamsOf(job.name).length) visit(job.name, new Set())
+    })
+    const edges = []
+    const nodes = JOBS.map((job) => {
+      const upstreams = upstreamsOf(job.name)
+      upstreams.forEach((upstream) => edges.push({ from: upstream, to: job.name }))
+      const blockedReasons = upstreams
+        .filter((upstream) => !succeeded(upstream))
+        .map((upstream) => `前置作业未成功: ${upstream}（date=${date}）`)
+      return {
+        job: job.name, title: job.title, group: job.group, cliOnly: job.cliOnly,
+        featured: job.featured, semantics: job.repeatable ? 'READ_ONLY' : 'WRITE_BUSINESS',
+        repeatable: job.repeatable, upstreams, downstreams: downstreamsOf(job.name),
+        lockKey: ['init', 'ingest', 'transform', 'quality', 'maintain', 'evolve', 'retention', 'all'].includes(job.name) ? 'orders' : null,
+        dependencyReady: blockedReasons.length === 0, blockedReasons,
+        succeeded: succeeded(job.name),
+        latestRun: runs.find((run) => run.job === job.name && run.logicalDate === date) || null,
+        readinessRequired: false, readinessSource: null, qualityGate: job.name === 'show'
+      }
+    })
+    const blockedJobs = nodes.filter((node) => node.blockedReasons.length).map((node) => node.job)
+    return send(res, 200, {
+      logicalDate: date, chain, nodes, edges,
+      gates: [
+        { key: 'whitelist', label: '① 白名单', status: 'OK', detail: `可见作业 ${JOBS.length} 个（allowed-jobs）` },
+        { key: 'idempotency', label: '② 幂等/运行语义', status: 'OK', detail: '业务写入同日单条；只读/审计类可多次' },
+        { key: 'dependency', label: '③ 依赖门', status: blockedJobs.length ? 'BLOCKED' : 'OK', detail: blockedJobs.length ? `阻塞作业：${blockedJobs.join('、')}` : '同逻辑日前置均已成功或无需前置' },
+        { key: 'readiness', label: '④ 就绪门', status: 'OFF', detail: 'lake.batch.readiness-jobs 未配置' },
+        { key: 'quality_gate', label: '发布质量闸门', status: 'CONFIGURED', detail: '需同逻辑日无 ERROR 级质量失败：show' },
+        { key: 'lease', label: '管道租约 orders', status: 'IDLE', detail: '当前空闲' }
+      ],
+      warnings: []
+    })
+  }
+
+  if (p === '/api/batch/insights') {
+    const rawDays = url.searchParams.get('days')
+    if (rawDays !== null && rawDays !== '' && !/^-?\d+$/.test(rawDays)) {
+      return send(res, 400, {
+        code: 'CLIENT_BAD_REQUEST', status: 400,
+        message: '提交参数不合法', hint: 'days 必须为整数', details: {},
+        traceId: 'mock-trace'
+      })
+    }
+    const parsedDays = rawDays === null || rawDays === '' ? 7 : Number(rawDays)
+    const days = Math.min(90, Math.max(1, parsedDays))
+    const to = utcDay(0)
+    const from = utcDay(days - 1)
+    const terminal = runs.filter((run) =>
+      ['SUCCEEDED', 'FAILED', 'TIMEOUT', 'ABORTED'].includes(run.status)
+      && run.logicalDate && run.logicalDate >= from && run.logicalDate <= to)
+    const aggregate = (list) => {
+      const succeeded = list.filter((run) => run.status === 'SUCCEEDED').length
+      const failed = list.length - succeeded
+      const durations = list.map((run) => run.durationMs).filter((value) => value !== null && value !== undefined)
+      const sorted = durations.slice().sort((a, b) => a - b)
+      const p95 = sorted.length ? sorted[Math.max(0, Math.ceil(sorted.length * 0.95) - 1)] : null
+      return {
+        totalRuns: list.length,
+        succeededRuns: succeeded,
+        failedRuns: failed,
+        successRate: list.length ? succeeded / list.length : null,
+        averageDurationMs: durations.length ? Math.round(durations.reduce((sum, value) => sum + value, 0) / durations.length) : null,
+        p95DurationMs: p95
+      }
+    }
+    const summary = aggregate(terminal)
+    const jobs = JOBS.map((job) => {
+      const list = terminal.filter((run) => run.job === job.name)
+      return { job: job.name, title: job.title, ...aggregate(list) }
+    }).filter((item) => item.totalRuns > 0)
+    return send(res, 200, {
+      windowDays: days, from, to, generatedAt: new Date().toISOString(),
+      ...summary,
+      retryableFailures: terminal.filter((run) => run.failureClass === 'RETRYABLE').length,
+      manualFailures: terminal.filter((run) => run.failureClass === 'MANUAL').length,
+      blockingFailures: terminal.filter((run) => run.failureClass === 'BLOCKING').length,
+      runningCount: runs.filter((run) => run.status === 'RUNNING').length,
+      queuedCount: runs.filter((run) => run.status === 'QUEUED').length,
+      jobs, warnings: []
+    })
+  }
+
+  if (p === '/api/batch/backfill-batches/events') {
+    const emit = sse(res)
+    res.on('close', () => clearInterval(timer))
+    const timer = setInterval(() => {
+      emit('batches', { batches: mockBatches, warnings: [] })
+      res.write(': ping\n\n')
+    }, 2000)
+    emit('batches', { batches: mockBatches, warnings: [] })
+    return
+  }
+
+  if (p === '/api/batch/backfill-batches' && method === 'GET') {
+    const limit = Number(url.searchParams.get('limit') || 20) || 20
+    return send(res, 200, { batches: mockBatches.slice(0, limit), warnings: [] })
+  }
+
+  if (p === '/api/batch/backfill-batches' && method === 'POST') {
+    let body = {}
+    try { body = JSON.parse((await readBody(req)) || '{}') } catch { /* 空请求 */ }
+    const payload = body || {}
+    const from = payload.from || utcDay(0)
+    const to = payload.to || utcDay(0)
+    const deps = config.batch.dependencies || {}
+    const chain = []
+    const visit = (name, visiting) => {
+      if (chain.includes(name) || visiting.has(name)) return
+      visiting.add(name)
+      String(deps[name] || '').split(',').map((item) => item.trim()).filter(Boolean)
+        .forEach((upstream) => visit(upstream, visiting))
+      visiting.delete(name)
+      chain.push(name)
+    }
+    visit(payload.job || 'ingest', new Set())
+    const totalDays = Math.max(1, Math.round((new Date(`${to}T00:00:00Z`) - new Date(`${from}T00:00:00Z`)) / 86400000) + 1)
+    const total = totalDays * chain.length
+    const batch = {
+      batchId: `bf-mock-${(seq++).toString(16).padStart(6, '0')}`,
+      job: payload.job || 'ingest',
+      from, to,
+      batchKey: payload.batchKey || `bf-${payload.job || 'ingest'}-${from}-${to}`,
+      createdBy: 'operator', createdMs: Date.now(), totalDays,
+      jobs: chain,
+      counts: { total, succeeded: 0, failed: 0, running: 0, queued: 0, pending: total, rejected: 0 },
+      days: []
+    }
+    mockBatches.unshift(batch)
+    return send(res, 200, batch)
   }
 
   if (p === '/api/batch/runs' && method === 'POST') {

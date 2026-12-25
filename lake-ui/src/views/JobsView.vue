@@ -45,6 +45,9 @@ let listWatch = null
 let listSeq = 0
 let listRetryTimer = null
 let listRetryDelay = 1000
+/** 依赖图 / 看板请求序号：快速切换日期或窗口时丢弃过期响应 */
+let graphSeq = 0
+let insightsSeq = 0
 /** 回填批次 SSE 连接与断线重连状态 */
 let batchWatch = null
 let batchSeq = 0
@@ -52,6 +55,16 @@ let batchRetryTimer = null
 let batchRetryDelay = 1000
 /** 列表请求是否在飞：首帧/手动刷新共用，刷新按钮的 loading 也绑它 */
 const runsLoading = ref(false)
+/** 依赖图（P1）：只读聚合，date 为空时按 UTC 今天 */
+const graph = ref(null)
+const graphError = ref(null)
+const graphLoading = ref(false)
+const graphDate = ref('')
+/** 耗时/成功率看板（P1）：只读聚合，窗口天数默认 7 */
+const insights = ref(null)
+const insightsError = ref(null)
+const insightsLoading = ref(false)
+const insightsDays = ref(7)
 
 /** SSE 监控流与断线重连状态（不放到 ref：它们不参与渲染） */
 let watch = null
@@ -134,6 +147,27 @@ const isActive = computed(() => {
   const status = activeRun.value?.status
   return status === 'RUNNING' || status === 'QUEUED'
 })
+const insightMaxAvgMs = computed(() => {
+  const jobs = insights.value?.jobs || []
+  return Math.max(1, ...jobs.map((job) => job.averageDurationMs || 0))
+})
+
+function gateTagType(status) {
+  if (status === 'OK' || status === 'IDLE') return 'success'
+  if (status === 'BLOCKED') return 'danger'
+  if (status === 'BUSY' || status === 'STALE' || status === 'CONFIGURED') return 'warning'
+  return 'info'
+}
+
+function ratePercent(rate) {
+  if (rate === null || rate === undefined) return '—'
+  return `${Math.round(rate * 1000) / 10}%`
+}
+
+function avgBarWidth(job) {
+  return `${Math.round(((job.averageDurationMs || 0) / insightMaxAvgMs.value) * 100)}%`
+}
+
 const historyNotice = computed(() => {
   const info = historyInfo.value
   if (!info || info.status === 'OK') return null
@@ -147,6 +181,38 @@ async function scrollLogBottom() {
   await nextTick()
   const el = logWrap.value?.querySelector('.log')
   if (el) el.scrollTop = el.scrollHeight
+}
+
+async function loadGraph() {
+  const seq = ++graphSeq
+  graphLoading.value = true
+  graphError.value = null
+  try {
+    const data = await api.dependencyGraph(graphDate.value || undefined)
+    if (seq !== graphSeq) return
+    graph.value = data
+  } catch (e) {
+    if (seq !== graphSeq) return
+    graphError.value = e
+  } finally {
+    if (seq === graphSeq) graphLoading.value = false
+  }
+}
+
+async function loadInsights() {
+  const seq = ++insightsSeq
+  insightsLoading.value = true
+  insightsError.value = null
+  try {
+    const data = await api.batchInsights(insightsDays.value)
+    if (seq !== insightsSeq) return
+    insights.value = data
+  } catch (e) {
+    if (seq !== insightsSeq) return
+    insightsError.value = e
+  } finally {
+    if (seq === insightsSeq) insightsLoading.value = false
+  }
 }
 
 async function loadRuns() {
@@ -207,7 +273,7 @@ async function submit(job) {
     const suffix = params.logicalDate ? `（逻辑日 ${params.logicalDate}）` : ''
     ElMessage.success(`已提交 ${job}${suffix}，运行 ID ${run.id}`)
     follow(run.id)
-    await loadRuns()
+    await Promise.all([loadRuns(), loadGraph(), loadInsights()])
   } catch (e) {
     submitError.value = e
     ElMessage.error(e.message || '提交失败')
@@ -241,7 +307,7 @@ function retrySubmit() {
       logTail.value = []
       ElMessage.success(`已提交 ${lastJob}，运行 ID ${run.id}`)
       follow(run.id)
-      await loadRuns()
+      await Promise.all([loadRuns(), loadGraph(), loadInsights()])
     })
     .catch((e) => {
       submitError.value = e
@@ -355,7 +421,7 @@ async function createBackfillBatch() {
     batchForm.value.from = ''
     batchForm.value.to = ''
     batchForm.value.batchKey = ''
-    await Promise.all([loadBatches(), loadRuns()])
+    await Promise.all([loadBatches(), loadRuns(), loadGraph(), loadInsights()])
   } catch (e) {
     batchError.value = e
     ElMessage.error(e.message || '创建回填批次失败')
@@ -394,7 +460,7 @@ async function cancelRun() {
     } else {
       ElMessage.info('作业已结束，无需取消')
     }
-    await loadRuns()
+    await Promise.all([loadRuns(), loadGraph(), loadInsights()])
   } catch (e) {
     detailError.value = e
     ElMessage.error(e.message || '取消失败')
@@ -589,6 +655,8 @@ function onVisibility() {
   }
   loadRuns().then(startListWatch)
   loadBatches().then(startBatchWatch)
+  loadGraph()
+  loadInsights()
   if (!activeRun.value) return
   if (isActive.value) {
     follow(activeRun.value.id)
@@ -603,7 +671,7 @@ onMounted(async () => {
   if (!batchForm.value.job) {
     batchForm.value.job = backfillJobs.value[0]?.name || ''
   }
-  await Promise.all([loadRuns(), loadBatches()])
+  await Promise.all([loadRuns(), loadBatches(), loadGraph(), loadInsights()])
   const target = route.query.run
   if (target) {
     const hit = runs.value.find((r) => r.id === target)
@@ -1015,6 +1083,208 @@ onUnmounted(() => {
       </div>
     </el-card>
   </div>
+
+  <el-card class="graph-card">
+    <template #header>
+      <div class="card-head">
+        <div class="head-left">
+          <span class="card-title">调度依赖与闸门</span>
+          <el-tag size="small" effect="light" type="info">只读</el-tag>
+          <span class="faint note">依赖事实源 lake.batch.dependencies；叠加该逻辑日运行状态</span>
+        </div>
+        <div class="extra">
+          <el-date-picker
+            v-model="graphDate"
+            type="date"
+            size="small"
+            value-format="YYYY-MM-DD"
+            placeholder="逻辑日（默认 UTC 今天）"
+            class="param-date"
+            @change="loadGraph"
+          />
+          <el-button size="small" :loading="graphLoading" @click="loadGraph">刷新</el-button>
+        </div>
+      </div>
+    </template>
+    <ErrorNotice v-if="graphError" :error="graphError" title="依赖图读取失败" @retry="loadGraph" />
+    <template v-else-if="graph">
+      <el-alert
+        v-for="(warning, index) in graph.warnings || []"
+        :key="index"
+        class="history-hint"
+        type="warning"
+        :closable="false"
+        show-icon
+        :title="warning"
+      />
+      <div v-if="graph.chain && graph.chain.length" class="chain-line">
+        <span class="faint note">依赖链</span>
+        <el-tag v-for="(job, index) in graph.chain" :key="job" size="small" effect="light" type="info">
+          {{ job }}{{ index < graph.chain.length - 1 ? ' →' : '' }}
+        </el-tag>
+        <span class="faint note">逻辑日 {{ fmtDay(graph.logicalDate) }}</span>
+      </div>
+      <div class="gate-row">
+        <el-tag
+          v-for="gate in graph.gates || []"
+          :key="gate.key"
+          size="small"
+          effect="light"
+          :type="gateTagType(gate.status)"
+          class="gate-tag"
+        >
+          {{ gate.label }} · {{ gate.detail }}
+        </el-tag>
+      </div>
+      <el-table :data="graph.nodes || []" size="small" class="graph-table">
+        <el-table-column label="作业" min-width="150">
+          <template #default="{ row }">
+            <span class="mono">{{ row.job }}</span>
+            <span class="faint note"> {{ row.title }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="依赖" min-width="160">
+          <template #default="{ row }">
+            <span v-if="row.upstreams && row.upstreams.length" class="faint note">
+              前置 {{ row.upstreams.join('、') }}
+            </span>
+            <span v-else class="faint note">无前置</span>
+            <span v-if="row.downstreams && row.downstreams.length" class="faint note">
+              · 下游 {{ row.downstreams.join('、') }}
+            </span>
+          </template>
+        </el-table-column>
+        <el-table-column label="当日最新运行" min-width="200">
+          <template #default="{ row }">
+            <template v-if="row.latestRun">
+              <el-tag size="small" effect="light" :type="tagType(statusTone(row.latestRun.status))">
+                {{ fmtJobStatus(row.latestRun.status) }}
+              </el-tag>
+              <span class="faint note">
+                {{ row.latestRun.runKind === 'BACKFILL' ? '回填' : '日常' }} · {{ fmtDuration(row.latestRun.durationMs) }}
+              </span>
+              <el-button size="small" text @click="showDetail(row.latestRun.id)">详情</el-button>
+            </template>
+            <span v-else class="faint">未运行</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="依赖门" min-width="180">
+          <template #default="{ row }">
+            <el-tag v-if="row.dependencyReady" size="small" effect="light" type="success">放行</el-tag>
+            <template v-else>
+              <el-tag size="small" effect="light" type="danger">阻断</el-tag>
+              <div class="faint note">{{ row.blockedReasons.join('；') }}</div>
+            </template>
+          </template>
+        </el-table-column>
+        <el-table-column label="其他闸门" min-width="160">
+          <template #default="{ row }">
+            <span v-if="row.readinessRequired" class="faint note">就绪：{{ row.readinessSource || '已配置' }} </span>
+            <span v-if="row.qualityGate" class="faint note">质量闸门 </span>
+            <span v-if="row.lockKey" class="faint note mono">租约 {{ row.lockKey }}</span>
+          </template>
+        </el-table-column>
+      </el-table>
+    </template>
+    <el-empty v-else description="暂无依赖图数据" />
+  </el-card>
+
+  <el-card class="insights-card">
+    <template #header>
+      <div class="card-head">
+        <div class="head-left">
+          <span class="card-title">作业耗时与成功率</span>
+          <el-tag size="small" effect="light" type="info">只读</el-tag>
+          <span class="faint note">按 UTC 逻辑日窗口聚合终态运行；口径与 lake.batch.* 指标一致</span>
+        </div>
+        <div class="extra">
+          <el-select v-model="insightsDays" size="small" class="param-select" @change="loadInsights">
+            <el-option :value="7" label="近 7 天" />
+            <el-option :value="30" label="近 30 天" />
+            <el-option :value="90" label="近 90 天" />
+          </el-select>
+          <el-button size="small" :loading="insightsLoading" @click="loadInsights">刷新</el-button>
+        </div>
+      </div>
+    </template>
+    <ErrorNotice v-if="insightsError" :error="insightsError" title="看板读取失败" @retry="loadInsights" />
+    <template v-else-if="insights">
+      <el-alert
+        v-for="(warning, index) in insights.warnings || []"
+        :key="index"
+        class="history-hint"
+        type="warning"
+        :closable="false"
+        show-icon
+        :title="warning"
+      />
+      <div class="kpi-row">
+        <div class="kpi">
+          <div class="k-label">成功率</div>
+          <div class="k-value">{{ ratePercent(insights.successRate) }}</div>
+          <div class="k-sub">{{ insights.succeededRuns }} / {{ insights.totalRuns }} 终态</div>
+        </div>
+        <div class="kpi">
+          <div class="k-label">平均耗时</div>
+          <div class="k-value">{{ fmtDuration(insights.averageDurationMs) }}</div>
+          <div class="k-sub">{{ fmtDay(insights.from) }} → {{ fmtDay(insights.to) }}</div>
+        </div>
+        <div class="kpi">
+          <div class="k-label">P95 耗时</div>
+          <div class="k-value">{{ fmtDuration(insights.p95DurationMs) }}</div>
+          <div class="k-sub">近 {{ insights.windowDays }} 天</div>
+        </div>
+        <div class="kpi">
+          <div class="k-label">终态运行</div>
+          <div class="k-value">{{ insights.totalRuns }}</div>
+          <div class="k-sub">失败 {{ insights.failedRuns }} · 运行中 {{ insights.runningCount }} · 排队 {{ insights.queuedCount }}</div>
+        </div>
+        <div class="kpi">
+          <div class="k-label">失败分级</div>
+          <div class="k-value">{{ insights.blockingFailures }} / {{ insights.retryableFailures }} / {{ insights.manualFailures }}</div>
+          <div class="k-sub">BLOCKING / RETRYABLE / MANUAL</div>
+        </div>
+      </div>
+      <el-table v-if="insights.jobs && insights.jobs.length" :data="insights.jobs" size="small" class="insights-table">
+        <el-table-column label="作业" min-width="150">
+          <template #default="{ row }">
+            <span class="mono">{{ row.job }}</span>
+            <span class="faint note"> {{ row.title }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="运行数" width="78" align="right">
+          <template #default="{ row }"><span class="mono">{{ row.totalRuns }}</span></template>
+        </el-table-column>
+        <el-table-column label="成功" width="70" align="right">
+          <template #default="{ row }"><span class="mono ok-text">{{ row.succeededRuns }}</span></template>
+        </el-table-column>
+        <el-table-column label="失败" width="70" align="right">
+          <template #default="{ row }"><span class="mono err-text">{{ row.failedRuns }}</span></template>
+        </el-table-column>
+        <el-table-column label="成功率" min-width="150">
+          <template #default="{ row }">
+            <div class="bar-line">
+              <span class="mono" style="width: 54px">{{ ratePercent(row.successRate) }}</span>
+              <div class="bar-track"><i class="ok-fill" :style="{ width: `${Math.round((row.successRate || 0) * 100)}%` }"></i></div>
+            </div>
+          </template>
+        </el-table-column>
+        <el-table-column label="平均耗时" min-width="170">
+          <template #default="{ row }">
+            <div class="bar-line">
+              <span class="mono" style="width: 62px">{{ fmtDuration(row.averageDurationMs) }}</span>
+              <div class="bar-track"><i :style="{ width: avgBarWidth(row) }"></i></div>
+            </div>
+          </template>
+        </el-table-column>
+        <el-table-column label="P95 耗时" width="96" align="right">
+          <template #default="{ row }"><span class="mono">{{ fmtDuration(row.p95DurationMs) }}</span></template>
+        </el-table-column>
+      </el-table>
+      <el-empty v-else description="窗口内没有终态运行记录" />
+    </template>
+    <el-empty v-else description="暂无看板数据" />
+  </el-card>
 </template>
 
 <style scoped>
@@ -1153,9 +1423,99 @@ onUnmounted(() => {
   white-space: pre;
 }
 
+.graph-card,
+.insights-card {
+  margin-top: 14px;
+}
+
+.chain-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+
+.gate-row {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+
+.gate-tag {
+  white-space: normal;
+  height: auto;
+  line-height: 1.6;
+  padding: 3px 8px;
+}
+
+.kpi-row {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.kpi {
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border-soft);
+  min-width: 0;
+}
+
+.k-label {
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.k-value {
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 1.3;
+  margin-top: 2px;
+}
+
+.k-sub {
+  font-size: 11px;
+  color: var(--muted);
+  margin-top: 2px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.bar-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.bar-track {
+  flex: 1;
+  height: 6px;
+  border-radius: 99px;
+  background: var(--border-soft);
+  overflow: hidden;
+}
+
+.bar-track i {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+}
+
+.bar-track i.ok-fill {
+  background: var(--ok, #3ddc97);
+}
+
 @media (max-width: 1080px) {
   .split {
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  .kpi-row {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 </style>

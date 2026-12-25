@@ -9,6 +9,8 @@ const mocks = vi.hoisted(() => ({
   cancelRun: vi.fn(),
   backfillBatches: vi.fn(),
   createBackfillBatch: vi.fn(),
+  dependencyGraph: vi.fn(),
+  batchInsights: vi.fn(),
   watchRun: vi.fn(() => ({ close: vi.fn() })),
   watchRuns: vi.fn(() => ({ close: vi.fn() })),
   watchBackfillBatches: vi.fn(() => ({ close: vi.fn() })),
@@ -32,7 +34,9 @@ vi.mock('@/api', () => ({
     run: (...args) => mocks.run(...args),
     cancelRun: (...args) => mocks.cancelRun(...args),
     backfillBatches: (...args) => mocks.backfillBatches(...args),
-    createBackfillBatch: (...args) => mocks.createBackfillBatch(...args)
+    createBackfillBatch: (...args) => mocks.createBackfillBatch(...args),
+    dependencyGraph: (...args) => mocks.dependencyGraph(...args),
+    batchInsights: (...args) => mocks.batchInsights(...args)
   },
   watchRun: (...args) => mocks.watchRun(...args),
   watchRuns: (...args) => mocks.watchRuns(...args),
@@ -78,6 +82,32 @@ beforeEach(() => {
   mocks.config.mockResolvedValue(CONFIG)
   mocks.runs.mockResolvedValue(EMPTY_RUNS)
   mocks.backfillBatches.mockResolvedValue({ batches: [], warnings: [] })
+  mocks.dependencyGraph.mockResolvedValue({
+    logicalDate: '2026-12-24',
+    chain: ['ingest', 'transform', 'quality'],
+    nodes: [],
+    edges: [],
+    gates: [],
+    warnings: []
+  })
+  mocks.batchInsights.mockResolvedValue({
+    windowDays: 7,
+    from: '2026-12-18',
+    to: '2026-12-24',
+    totalRuns: 0,
+    succeededRuns: 0,
+    failedRuns: 0,
+    successRate: null,
+    averageDurationMs: null,
+    p95DurationMs: null,
+    retryableFailures: 0,
+    manualFailures: 0,
+    blockingFailures: 0,
+    runningCount: 0,
+    queuedCount: 0,
+    jobs: [],
+    warnings: []
+  })
   mocks.submitJob.mockResolvedValue({
     id: 'run-1', job: 'ingest', status: 'QUEUED', logicalDate: '2026-12-01', runKind: 'BACKFILL'
   })
@@ -260,5 +290,93 @@ describe('JobsView P1 参数表单与回填批次', () => {
     expect(view.text()).toContain('ingest → transform')
     expect(view.text()).toContain('成功 2，失败 0，运行中 0；')
     expect(view.text()).toContain('排队 0，待跑 2，被拒 0。共 4 次')
+  })
+
+  it('依赖图展示拓扑链、闸门与节点阻断原因', async () => {
+    mocks.dependencyGraph.mockResolvedValue({
+      logicalDate: '2026-12-24',
+      chain: ['ingest', 'transform', 'quality'],
+      nodes: [
+        {
+          job: 'ingest', title: '数据入湖', group: 'pipeline', cliOnly: false, featured: false,
+          semantics: 'WRITE_BUSINESS', repeatable: false,
+          upstreams: [], downstreams: ['transform'], lockKey: 'orders',
+          dependencyReady: true, blockedReasons: [], succeeded: true,
+          latestRun: { id: 'r1', job: 'ingest', status: 'SUCCEEDED', runKind: 'DAILY', durationMs: 1200 },
+          readinessRequired: true, readinessSource: 'orders', qualityGate: false
+        },
+        {
+          job: 'quality', title: '数据质量', group: 'other', cliOnly: false, featured: false,
+          semantics: 'AUDIT_WRITE', repeatable: true,
+          upstreams: ['transform'], downstreams: [], lockKey: 'orders',
+          dependencyReady: false, blockedReasons: ['前置作业未成功: transform（date=2026-12-24）'],
+          succeeded: false, latestRun: null, readinessRequired: false, readinessSource: null, qualityGate: false
+        }
+      ],
+      edges: [{ from: 'ingest', to: 'transform' }],
+      gates: [{ key: 'dependency', label: '③ 依赖门', status: 'BLOCKED', detail: '阻塞作业：quality' }],
+      warnings: ['租约状态不可读']
+    })
+    const view = await mountView()
+    expect(mocks.dependencyGraph).toHaveBeenCalled()
+    expect(view.text()).toContain('调度依赖与闸门')
+    expect(view.text()).toContain('依赖链')
+    expect(view.text()).toContain('ingest →')
+    expect(view.text()).toContain('前置作业未成功: transform（date=2026-12-24）')
+    expect(view.text()).toContain('租约状态不可读')
+    expect(view.text()).toContain('就绪：orders')
+  })
+
+  it('耗时与成功率看板展示 KPI、按作业统计与窗口切换', async () => {
+    mocks.batchInsights.mockResolvedValue({
+      windowDays: 7,
+      from: '2026-12-18',
+      to: '2026-12-24',
+      totalRuns: 4,
+      succeededRuns: 3,
+      failedRuns: 1,
+      successRate: 0.75,
+      averageDurationMs: 2500,
+      p95DurationMs: 4000,
+      retryableFailures: 0,
+      manualFailures: 0,
+      blockingFailures: 1,
+      runningCount: 1,
+      queuedCount: 2,
+      jobs: [
+        { job: 'ingest', title: '数据入湖', totalRuns: 2, succeededRuns: 2, failedRuns: 0, successRate: 1, averageDurationMs: 1200, p95DurationMs: 1500 }
+      ],
+      warnings: []
+    })
+    const view = await mountView()
+    expect(mocks.batchInsights).toHaveBeenCalledWith(7)
+    expect(view.text()).toContain('作业耗时与成功率')
+    expect(view.text()).toContain('75%')
+    expect(view.text()).toContain('3 / 4 终态')
+    expect(view.text()).toContain('数据入湖')
+
+    view.vm.insightsDays = 30
+    await view.vm.loadInsights()
+    expect(mocks.batchInsights).toHaveBeenLastCalledWith(30)
+  })
+
+  it('依赖图快速切换日期时丢弃过期响应', async () => {
+    const view = await mountView()
+    let resolveFirst = null
+    let resolveSecond = null
+    mocks.dependencyGraph
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveFirst = resolve }))
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveSecond = resolve }))
+    view.vm.graphDate = '2026-12-23'
+    const first = view.vm.loadGraph()
+    view.vm.graphDate = '2026-12-24'
+    const second = view.vm.loadGraph()
+    resolveSecond({ logicalDate: '2026-12-24', chain: ['new'], nodes: [], edges: [], gates: [], warnings: [] })
+    await second
+    resolveFirst({ logicalDate: '2026-12-23', chain: ['old'], nodes: [], edges: [], gates: [], warnings: [] })
+    await first
+    await flushPromises()
+    expect(view.vm.graph.chain).toEqual(['new'])
+    expect(view.vm.graphLoading).toBe(false)
   })
 })

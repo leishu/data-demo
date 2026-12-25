@@ -2,13 +2,19 @@ package com.demo.lake.server.controller;
 
 import com.demo.lake.common.batch.BatchRunStatus;
 import com.demo.lake.server.batch.model.BatchRun;
+import com.demo.lake.server.batch.model.BatchInsightsView;
+import com.demo.lake.server.batch.model.DependencyGraphView;
 import com.demo.lake.server.batch.model.RunsView;
+import com.demo.lake.server.batch.service.BatchInsightsService;
+import com.demo.lake.server.batch.service.DependencyGraphService;
+import com.demo.lake.server.exception.ApiExceptionHandler;
 import com.demo.lake.server.batch.service.BatchJobService;
 import com.demo.lake.server.batch.service.JobDispatcher;
 import com.demo.lake.server.observability.model.AuditContext;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.test.web.reactive.server.WebTestClient;
 import reactor.core.scheduler.Schedulers;
 
 import java.security.Principal;
@@ -57,7 +63,7 @@ class BatchControllerTest {
                 return VIEW;
             }
         };
-        BatchController controller = new BatchController(service, null, null, null, null, Schedulers.immediate());
+        BatchController controller = new BatchController(service, null, null, null, null, null, null, Schedulers.immediate());
 
         ResponseEntity<RunsView> notModified = controller.runs(
                 new BatchController.RunsRequest(20, null), etag).block();
@@ -82,7 +88,7 @@ class BatchControllerTest {
                 return VIEW;
             }
         };
-        BatchController controller = new BatchController(service, null, null, null, null, Schedulers.immediate());
+        BatchController controller = new BatchController(service, null, null, null, null, null, null, Schedulers.immediate());
 
         controller.runs(new BatchController.RunsRequest(20, LocalDate.parse("2026-12-08")), null).block();
         assertEquals(LocalDate.parse("2026-12-08"), askedDate.get(), "date 查询参数必须交给服务层过滤，不能被控制器吞掉");
@@ -103,7 +109,7 @@ class BatchControllerTest {
                 return aborted;
             }
         };
-        BatchController controller = new BatchController(null, null, null, dispatcher, null, Schedulers.immediate());
+        BatchController controller = new BatchController(null, null, null, null, null, dispatcher, null, Schedulers.immediate());
         Principal principal = () -> "alice";
         ResponseEntity<BatchRun> response = controller.cancel("run-1", principal, null).block();
         assertEquals(HttpStatus.OK, response.getStatusCode());
@@ -128,9 +134,67 @@ class BatchControllerTest {
                         Instant.now(), null, null, null, "已排队");
             }
         };
-        BatchController controller = new BatchController(service, null, null, null, null, Schedulers.immediate());
+        BatchController controller = new BatchController(service, null, null, null, null, null, null, Schedulers.immediate());
         Principal principal = () -> "alice";
         controller.submit("init", new BatchController.SubmitRequest(null, null, null), principal, null).block();
         assertEquals("alice", askedActor.get(), "提交作业的审计 actor 必须是真实用户，不是 batch-service");
+    }
+
+    @Test
+    void 看板days非整数返回CLIENT_BAD_REQUEST而非法日期返回BATCH_KEY_INVALID() {
+        BatchController controller = new BatchController(null, null, null, null, null, null, null,
+                Schedulers.immediate());
+        WebTestClient client = WebTestClient.bindToController(controller)
+                .controllerAdvice(new ApiExceptionHandler())
+                .build();
+
+        client.get().uri("/api/batch/insights?days=abc")
+                .exchange()
+                .expectStatus().isBadRequest()
+                .expectBody(java.util.Map.class)
+                .consumeWith(result -> assertEquals("CLIENT_BAD_REQUEST",
+                        result.getResponseBody().get("code")));
+
+        client.get().uri("/api/batch/dependency-graph?date=2026-13-99")
+                .exchange()
+                .expectStatus().isBadRequest()
+                .expectBody(java.util.Map.class)
+                .consumeWith(result -> assertEquals("BATCH_KEY_INVALID",
+                        result.getResponseBody().get("code")));
+    }
+
+    @Test
+    void 依赖图接口把逻辑日透传给服务层() {
+        AtomicReference<LocalDate> askedDate = new AtomicReference<>();
+        DependencyGraphService graphService = new DependencyGraphService(null, null, null) {
+            @Override
+            public DependencyGraphView graph(LocalDate logicalDateRaw) {
+                askedDate.set(logicalDateRaw);
+                return new DependencyGraphView(logicalDateRaw, List.of(), List.of(), List.of(), List.of(), List.of());
+            }
+        };
+        BatchController controller = new BatchController(null, null, graphService, null, null, null, null,
+                Schedulers.immediate());
+        LocalDate date = LocalDate.parse("2026-12-24");
+        DependencyGraphView view = controller.dependencyGraph(date).block();
+        assertEquals(date, askedDate.get());
+        assertEquals(date, view.logicalDate());
+    }
+
+    @Test
+    void 看板接口把窗口天数透传给服务层() {
+        AtomicReference<Integer> askedDays = new AtomicReference<>();
+        BatchInsightsService insightsService = new BatchInsightsService(null, null) {
+            @Override
+            public BatchInsightsView insights(Integer daysRaw) {
+                askedDays.set(daysRaw);
+                return new BatchInsightsView(7, LocalDate.parse("2026-12-18"), LocalDate.parse("2026-12-24"),
+                        Instant.now(), 0, 0, 0, null, null, null, 0, 0, 0, 0, 0, List.of(), List.of());
+            }
+        };
+        BatchController controller = new BatchController(null, null, null, insightsService, null, null, null,
+                Schedulers.immediate());
+        controller.insights(30).block();
+        assertEquals(30, askedDays.get());
     }
 }

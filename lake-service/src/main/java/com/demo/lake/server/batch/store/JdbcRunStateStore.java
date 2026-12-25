@@ -101,6 +101,8 @@ public class JdbcRunStateStore implements RunStateStore {
     private static final String SELECT_LATEST_BY_LOGICAL = SELECT
             + " WHERE job=? AND logical_date=? ORDER BY started_ms DESC LIMIT 1";
     private static final String SELECT_RECENT = SELECT + " ORDER BY started_ms DESC LIMIT ?";
+    private static final String SELECT_RECENT_BY_LOGICAL_DATE = SELECT
+            + " WHERE logical_date BETWEEN ? AND ? ORDER BY started_ms DESC LIMIT ?";
     /** 提交锁内分配 run_seq：同一个 (job, 逻辑日, 运行类型) 下取下一个序号 */
     private static final String SELECT_NEXT_RUN_SEQ = """
             SELECT COALESCE(MAX(run_seq),0)+1 FROM %s WHERE job=? AND logical_date=? AND run_kind=?
@@ -526,6 +528,16 @@ public class JdbcRunStateStore implements RunStateStore {
         return jdbc.query(SELECT_RECENT,
                 (rs, n) -> map(rs),
                 new Object[]{limit});
+    }
+
+    @Override
+    public List<BatchRun> recentByLogicalDate(
+            LocalDate from,
+            LocalDate to,
+            int limit) {
+        return jdbc.query(SELECT_RECENT_BY_LOGICAL_DATE,
+                (rs, n) -> map(rs),
+                new Object[]{Date.valueOf(from), Date.valueOf(to), limit});
     }
 
     @Override

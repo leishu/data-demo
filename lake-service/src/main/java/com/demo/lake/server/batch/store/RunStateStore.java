@@ -77,6 +77,59 @@ public interface RunStateStore {
                 || hasSucceeded(job, logicalDate, RunKind.BACKFILL);
     }
 
+    /**
+     * 依赖前置的判定结果：是否成功过 + 用于展示的最新一条运行。
+     *
+     * @param latestRun 该逻辑日最新一条运行（含老记录回退结果）；找不到时为 null
+     * @param succeeded 该逻辑日是否成功过（不限 run_kind）
+     */
+    record DependencyState(BatchRun latestRun, boolean succeeded) {
+    }
+
+    /**
+     * 统一的依赖判定（提交侧依赖门与依赖图共用）：
+     * <ol>
+     *   <li>新记录按逻辑日查：{@link #hasSucceeded(String, LocalDate)} 不限 run_kind，最新运行取开始时间最新一条；</li>
+     *   <li>没有逻辑日的老记录（G02 之前）按 daily/backfill 两种派生幂等键回退；任意一条 SUCCEEDED 即算成功过，
+     *       展示用最新运行仍取开始时间最新一条（即使它失败了，只要另一条成功过，页面也应显示放行）。</li>
+     * </ol>
+     */
+    default DependencyState resolveDependency(String job, LocalDate logicalDate) {
+        boolean succeeded = hasSucceeded(job, logicalDate);
+        BatchRun latest = findLatestByLogicalDate(job, logicalDate).orElse(null);
+        if (latest == null) {
+            String dateText = logicalDate.toString();
+            BatchRun daily = findByIdempotencyKey(RunKind.DAILY.idempotencyKey(job, dateText)).orElse(null);
+            BatchRun backfill = findByIdempotencyKey(RunKind.BACKFILL.idempotencyKey(job, dateText)).orElse(null);
+            if (daily != null && daily.status() == BatchRunStatus.SUCCEEDED) {
+                succeeded = true;
+            }
+            if (backfill != null && backfill.status() == BatchRunStatus.SUCCEEDED) {
+                succeeded = true;
+            }
+            latest = newerOf(daily, backfill);
+        } else if (!succeeded && latest.status() == BatchRunStatus.SUCCEEDED) {
+            succeeded = true;
+        }
+        return new DependencyState(latest, succeeded);
+    }
+
+    private static BatchRun newerOf(BatchRun left, BatchRun right) {
+        if (left == null) {
+            return right;
+        }
+        if (right == null) {
+            return left;
+        }
+        if (left.startedAt() == null) {
+            return right;
+        }
+        if (right.startedAt() == null) {
+            return left;
+        }
+        return right.startedAt().isAfter(left.startedAt()) ? right : left;
+    }
+
     /** 同逻辑日不限运行类型的最近一条运行；用于依赖门报错时展示真实的最新状态。 */
     default Optional<BatchRun> findLatestByLogicalDate(String job, LocalDate logicalDate) {
         Optional<BatchRun> daily = findByLogicalRun(job, logicalDate, RunKind.DAILY);
@@ -93,6 +146,21 @@ public interface RunStateStore {
     }
 
     List<BatchRun> recent(int limit);
+
+    /**
+     * 按逻辑日闭区间 [from, to] 取运行记录（开始时间倒序、最多 limit 条），供看板按逻辑日窗口聚合。
+     * 没有 logical_date 的老记录不进入任何窗口；默认从 {@link #recent(int)} 过滤，只给测试替身用。
+     */
+    default List<BatchRun> recentByLogicalDate(
+            LocalDate from,
+            LocalDate to,
+            int limit) {
+        return recent(limit).stream()
+                .filter(run -> run.logicalDate() != null
+                        && !run.logicalDate().isBefore(from)
+                        && !run.logicalDate().isAfter(to))
+                .toList();
+    }
 
     /** 只刷新指定 run 的心跳：注册里还活着的 run 才续期，避免一次写库失败留下永久 RUNNING */
     void heartbeat(String runId, Instant now);

@@ -132,6 +132,54 @@ class JdbcRunStateStoreTest {
     }
 
     @Test
+    void 按逻辑日窗口与开始时间过滤运行记录() {
+        LocalDate day = LocalDate.parse("2026-12-24");
+        store.insert(runAt("logical-a", day.minusDays(1), Instant.parse("2026-12-23T01:00:00Z"), 1), "svc-a");
+        store.insert(runAt("logical-b", day, Instant.parse("2026-12-24T02:00:00Z"), 1), "svc-a");
+        store.insert(runAt("logical-c", day, Instant.parse("2026-12-24T01:00:00Z"), 2), "svc-a");
+        store.insert(runAt("logical-old", day.minusDays(10), Instant.parse("2026-12-14T01:00:00Z"), 1), "svc-a");
+
+        List<BatchRun> window = store.recentByLogicalDate(day.minusDays(1), day, 10);
+        assertEquals(List.of("logical-b", "logical-c", "logical-a"),
+                window.stream().map(BatchRun::id).toList(), "按逻辑日闭区间过重且按开始时间倒序");
+
+        List<BatchRun> limited = store.recentByLogicalDate(day.minusDays(1), day, 2);
+        assertEquals(2, limited.size(), "limit 应生效");
+    }
+
+    @Test
+    void 老记录依赖解析按两种派生键回退且任一条成功即视为成功过() {
+        LocalDate day = LocalDate.parse("2026-12-24");
+        BatchRun dailyOk = new BatchRun("legacy-daily", "ingest", "--job ingest", BatchRunStatus.SUCCEEDED, 0,
+                Instant.parse("2026-12-24T01:00:00Z"), Instant.parse("2026-12-24T01:01:00Z"),
+                60000L, "/tmp/legacy-daily.log", null,
+                Instant.parse("2026-12-24T00:59:00Z"), null, null, null, 1);
+        BatchRun backfillFailed = new BatchRun("legacy-backfill", "ingest", "--job ingest", BatchRunStatus.FAILED, 3,
+                Instant.parse("2026-12-24T02:00:00Z"), Instant.parse("2026-12-24T02:01:00Z"),
+                60000L, "/tmp/legacy-backfill.log", "失败",
+                Instant.parse("2026-12-24T01:59:00Z"), null, null, null, 1);
+        store.insert(dailyOk, "svc-a");
+        store.insert(backfillFailed, "svc-a");
+        store.recordIdempotency("lake-ingest-2026-12-24", dailyOk.id());
+        store.recordIdempotency("lake-backfill-ingest-2026-12-24", backfillFailed.id());
+
+        RunStateStore.DependencyState state = store.resolveDependency("ingest", day);
+
+        assertTrue(state.succeeded(), "daily 成功过，即使较新的 backfill 失败也应算成功过");
+        assertEquals("legacy-backfill", state.latestRun().id(), "展示用最新运行仍取开始时间最新一条");
+    }
+
+    private static BatchRun runAt(
+            String id,
+            LocalDate logicalDate,
+            Instant started,
+            int runSeq) {
+        return new BatchRun(id, "ingest", "--job ingest", BatchRunStatus.SUCCEEDED, 0,
+                started, started.plusSeconds(5), 5000L, "/tmp/" + id + ".log", null,
+                started, logicalDate, RunKind.DAILY, null, runSeq);
+    }
+
+    @Test
     void 幂等键与排队认领() {
         BatchRun queued = new BatchRun("q1", "init", "--job init", BatchRunStatus.QUEUED, null,
                 Instant.now(), null, null, null, "已排队");

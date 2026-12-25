@@ -1,12 +1,16 @@
 package com.demo.lake.server.controller;
 
 import com.demo.lake.server.batch.model.BackfillBatchView;
+import com.demo.lake.server.batch.model.BatchInsightsView;
+import com.demo.lake.server.batch.model.DependencyGraphView;
 import com.demo.lake.server.batch.model.BatchEvent;
 import com.demo.lake.server.batch.model.BatchRun;
 import com.demo.lake.server.batch.model.ReadinessView;
 import com.demo.lake.server.batch.model.RunsView;
 import com.demo.lake.server.batch.service.BackfillBatchService;
+import com.demo.lake.server.batch.service.BatchInsightsService;
 import com.demo.lake.server.batch.service.BatchJobService;
+import com.demo.lake.server.batch.service.DependencyGraphService;
 import com.demo.lake.server.batch.service.BatchWatcher;
 import com.demo.lake.server.batch.service.JobDispatcher;
 import com.demo.lake.server.batch.service.ReadinessService;
@@ -50,6 +54,8 @@ public class BatchController {
 
     private final BatchJobService jobService;
     private final BackfillBatchService backfillBatchService;
+    private final DependencyGraphService dependencyGraphService;
+    private final BatchInsightsService insightsService;
     private final BatchWatcher watcher;
     private final JobDispatcher dispatcher;
     private final ReadinessService readinessService;
@@ -187,6 +193,38 @@ public class BatchController {
                         .event("batches").id(BackfillBatchService.version(view)).build())
                 .mergeWith(Flux.interval(Duration.ofSeconds(10))
                         .map(tick -> ServerSentEvent.<BackfillBatchView.ListView>builder().comment("ping").build()));
+    }
+
+    @Operation(summary = "调度依赖图", description = """
+            只读聚合：可见作业节点、依赖边（lake.batch.dependencies）与闸门/管道租约汇总，
+            再叠加该逻辑日的最新运行与「是否成功过」。date 省略按 UTC 今天。需要 QUERY 角色。
+            """)
+    @ApiResponses({
+            @ApiResponse(responseCode = "200", description = "返回依赖图"),
+            @ApiResponse(responseCode = "400", description = "BATCH_KEY_INVALID：日期不是 YYYY-MM-DD")
+    })
+    @GetMapping("/dependency-graph")
+    public Mono<DependencyGraphView> dependencyGraph(
+            @Parameter(description = "逻辑日 YYYY-MM-DD，默认 UTC 今天")
+            @RequestParam(required = false)
+            LocalDate date) {
+        return Mono.fromCallable(() -> dependencyGraphService.graph(date)).subscribeOn(blocking);
+    }
+
+    @Operation(summary = "作业耗时与成功率", description = """
+            按 UTC 逻辑日闭区间窗口聚合状态库里的终态运行：成功率、平均耗时、P95、失败分级与按作业统计；
+            days 默认 7、夹到 1..90（越界不报错）。只读，需要 QUERY 角色。
+            """)
+    @ApiResponses({
+            @ApiResponse(responseCode = "200", description = "返回聚合结果"),
+            @ApiResponse(responseCode = "400", description = "CLIENT_BAD_REQUEST：days 不是整数")
+    })
+    @GetMapping("/insights")
+    public Mono<BatchInsightsView> insights(
+            @Parameter(description = "统计窗口天数，默认 7，最大 90")
+            @RequestParam(defaultValue = "7")
+            int days) {
+        return Mono.fromCallable(() -> insightsService.insights(days)).subscribeOn(blocking);
     }
 
     @Operation(summary = "运行记录列表", description = """

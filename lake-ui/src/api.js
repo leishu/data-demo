@@ -309,6 +309,13 @@ export const api = {
   /** 确认告警（BATCH） */
   ackPipelineAlert: (id) =>
     request(`/api/pipeline/alerts/${encodeURIComponent(id)}/ack`, { method: 'POST' }),
+  /** 调度依赖图（QUERY，只读）：不传 date 时服务端按 UTC 今天 */
+  dependencyGraph: (date) => {
+    const query = date ? `?date=${encodeURIComponent(date)}` : ''
+    return request(`/api/batch/dependency-graph${query}`)
+  },
+  /** 作业耗时与成功率看板（QUERY，只读）：days 默认 7，上限 90 */
+  batchInsights: (days = 7) => request(`/api/batch/insights?days=${days}`),
   /** 回填批次列表（QUERY） */
   backfillBatches: (limit = 20) => request(`/api/batch/backfill-batches?limit=${limit}`),
   /** 创建回填批次并逐日提交（BATCH） */

@@ -499,17 +499,10 @@ public class BatchJobService {
                     // 只读作业重跑失败不该把已经发布过的下游信号作废，否则依赖门会随重跑抖动。
                     // 也不限 run_kind：上游产出按逻辑日分区，回填跑成的 transform 已经把 D 日数据写好，
                     // 之后再提交 daily 的 quality 不该被判「前置未完成」。
-                    upstreamSucceeded = state.hasSucceeded(depJob, logicalDate);
-                    latest = upstreamSucceeded
-                            ? null
-                            : state.findLatestByLogicalDate(depJob, logicalDate)
-                                    // 兼容 G02 之前的老记录：没有 logical_date，只能按派生键找回
-                                    .or(() -> state.findByIdempotencyKey(
-                                            runKind.idempotencyKey(depJob, dateStr)))
-                                    .orElse(null);
-                    if (!upstreamSucceeded && latest != null) {
-                        upstreamSucceeded = latest.status() == BatchRunStatus.SUCCEEDED;
-                    }
+                    // 老记录兼容回退与依赖图共用同一个解析方法，避免两边判据分叉。
+                    RunStateStore.DependencyState dependencyState = state.resolveDependency(depJob, logicalDate);
+                    upstreamSucceeded = dependencyState.succeeded();
+                    latest = dependencyState.latestRun();
                 } catch (RuntimeException e) {
                     throw new ApiException(ErrorCode.BATCH_STATE_DB_UNAVAILABLE,
                             "运行状态库不可用，无法校验前置依赖", Map.of(), e);
