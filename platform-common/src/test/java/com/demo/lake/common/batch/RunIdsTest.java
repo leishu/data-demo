@@ -76,4 +76,20 @@ class RunIdsTest {
         Args args = Args.parse(new String[]{"--backfill-key", "oct-2026", "--run-id", "run-daily"});
         assertThrows(IllegalArgumentException.class, () -> RunIds.resolveBackfill(args));
     }
+
+    @Test
+    void 回填key长度受状态库runId列宽约束() {
+        // backfill- 占 9 字符，key 最多 71 字符，拼出的 run_id 恰好 80 字符
+        String maxKey = "k".repeat(RunIds.MAX_RUN_ID_LENGTH - "backfill-".length());
+        assertEquals("backfill-" + maxKey,
+                RunIds.resolveBackfill(Args.parse(new String[]{"--backfill-key", maxKey})));
+        assertThrows(IllegalArgumentException.class,
+                () -> RunIds.resolveBackfill(Args.parse(new String[]{"--backfill-key", maxKey + "x"})));
+    }
+
+    @Test
+    void 显式runId原样透传由下游按列宽截断() {
+        String longId = "r".repeat(100);
+        assertEquals(longId, RunIds.resolve(Args.parse(new String[]{"--run-id", longId})));
+    }
 }

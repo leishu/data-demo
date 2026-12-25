@@ -33,6 +33,14 @@ public final class RunIds {
     /** 命令行参数名；BatchApp 解析后会回填到 Args，作业侧直接读同一个键 */
     public static final String ARG = "run-id";
 
+    /**
+     * 回填生成的 run_id 长度上限，与状态库各 run_id 列（batch_runs / idempotency /
+     * batch_log_lines / backfill_batch_runs / batch_pipeline_locks.owner_run_id）统一为 VARCHAR(80)。
+     * 仅约束 {@link #resolveBackfill} 派生的 ID；{@code --run-id} 自由传入时由下游按各自列宽截断
+     * （见 AuditRetentionJob.MAX_RUN_ID_LENGTH）。
+     */
+    public static final int MAX_RUN_ID_LENGTH = 80;
+
     /** run id 的时间部分精确到分钟；用展示时区，让 ID 上的时间与页面显示的开始时间同源 */
     private static final DateTimeFormatter TIME =
             DateTimeFormatter.ofPattern("uuuu-MM-dd-HH-mm").withZone(PlatformConfig.DEFAULT_DISPLAY_ZONE);
@@ -67,9 +75,13 @@ public final class RunIds {
             args.put(ARG, fromEnv);
             return fromEnv;
         }
+        int maxKeyLength = MAX_RUN_ID_LENGTH - "backfill-".length();
         String backfillKey = args.get("backfill-key");
-        if (backfillKey == null || !backfillKey.matches("[A-Za-z0-9][A-Za-z0-9_-]{0,127}")) {
-            throw new IllegalArgumentException("--backfill-key 只允许字母/数字/下划线/连字符，长度 1-128");
+        if (backfillKey == null
+                || !backfillKey.matches("[A-Za-z0-9][A-Za-z0-9_-]{0," + (maxKeyLength - 1) + "}")) {
+            throw new IllegalArgumentException(
+                    "--backfill-key 只允许字母/数字/下划线/连字符，长度 1-" + maxKeyLength + "（保证 run_id 不超过 "
+                            + MAX_RUN_ID_LENGTH + " 字符）");
         }
         String runId = "backfill-" + backfillKey;
         args.put(ARG, runId);

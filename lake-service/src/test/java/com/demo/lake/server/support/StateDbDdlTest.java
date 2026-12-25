@@ -7,6 +7,10 @@ import org.junit.jupiter.api.Test;
 import java.util.List;
 import java.util.Map;
 
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -112,5 +116,43 @@ class StateDbDdlTest {
         }
         assertTrue(StateDbDdl.batchRunsDropLegacyLogicalIndex().contains("uq_batch_runs_logical"),
                 "老库的三列索引必须显式删掉，否则新索引建了也不生效");
+    }
+
+    @Test
+    void 跨表相同语义字段类型与长度一致() {
+        // 同名字段
+        assertEquals("VARCHAR(64)", columnType(StateDbDdl.auditEvents(), "event_id"));
+        assertEquals("VARCHAR(64)", columnType(StateDbDdl.queryText(), "event_id"));
+        assertEquals("VARCHAR(64)", columnType(StateDbDdl.serverLocks(), "name"));
+        assertEquals("VARCHAR(64)", columnType(StateDbDdl.batchCounters(), "name"));
+        // 引用字段：owner_run_id 指向 batch_runs.run_id，不能比被引列短
+        assertEquals(columnType(StateDbDdl.batchRuns(), "run_id"),
+                columnType(StateDbDdl.pipelineLocks(), "owner_run_id"));
+        assertEquals(columnType(StateDbDdl.batchRuns(), "run_id"),
+                columnType(StateDbDdl.idempotency(), "run_id"));
+        assertEquals(columnType(StateDbDdl.batchRuns(), "run_id"),
+                columnType(StateDbDdl.batchLogLines(), "run_id"));
+        assertEquals(columnType(StateDbDdl.batchRuns(), "run_id"),
+                columnType(StateDbDdl.backfillBatchRuns(), "run_id"));
+        // 用户身份标识系列统一 VARCHAR(200)，与 AuditService.MAX_ACTOR 对齐
+        for (String[] pair : List.of(
+                new String[]{StateDbDdl.auditEvents(), "actor"},
+                new String[]{StateDbDdl.queryText(), "actor"},
+                new String[]{StateDbDdl.queryFavorites(), "actor"},
+                new String[]{StateDbDdl.batchRuns(), "owner"},
+                new String[]{StateDbDdl.pipelineAlerts(), "owner"},
+                new String[]{StateDbDdl.pipelineAlerts(), "acked_by"},
+                new String[]{StateDbDdl.backfillBatches(), "created_by"},
+                new String[]{StateDbDdl.dqThresholds(), "updated_by"})) {
+            assertEquals("VARCHAR(200)", columnType(pair[0], pair[1]),
+                    "身份字段定义漂移: " + pair[1]);
+        }
+    }
+
+    private static String columnType(String ddl, String column) {
+        Matcher matcher = Pattern.compile("(?m)^\\s*" + Pattern.quote(column) + "\\s+([A-Za-z]+(?:\\(\\d+\\))?)")
+                .matcher(ddl);
+        assertTrue(matcher.find(), "建表缺列 " + column);
+        return matcher.group(1);
     }
 }

@@ -36,7 +36,8 @@ public class AuditService {
     private static final Logger AUDIT = LoggerFactory.getLogger("AUDIT");
 
     /** 列宽上限（与 51_audit_events.sql 对齐），超长截断而不是让整条事件写失败 */
-    private static final int MAX_EVENT_ID = 36;
+    // 与 lake_audit.events.event_id / lake_audit.query_text.event_id 的 VARCHAR(64) 及 AuditTextStore.EVENT_ID 对齐
+    private static final int MAX_EVENT_ID = 64;
     private static final int MAX_EVENT = 96;
     private static final int MAX_ACTOR = 200;
     private static final int MAX_ROLES = 200;

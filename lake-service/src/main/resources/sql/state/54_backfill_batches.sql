@@ -6,7 +6,7 @@ CREATE TABLE IF NOT EXISTS lake_batch.backfill_batches (
   from_date DATE NOT NULL,
   to_date DATE NOT NULL,
   batch_key VARCHAR(128) NOT NULL,
-  created_by VARCHAR(80) NOT NULL,
+  created_by VARCHAR(200) NOT NULL,
   created_ms BIGINT NOT NULL,
   total_days INTEGER NOT NULL
 );

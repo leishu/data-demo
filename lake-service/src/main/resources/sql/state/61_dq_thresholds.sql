@@ -4,6 +4,6 @@ CREATE TABLE IF NOT EXISTS lake_batch.dq_thresholds (
   check_name VARCHAR(128) PRIMARY KEY,
   threshold DOUBLE PRECISION NOT NULL,
   reason VARCHAR(500),
-  updated_by VARCHAR(128) NOT NULL,
+  updated_by VARCHAR(200) NOT NULL,
   updated_ms BIGINT NOT NULL
 );

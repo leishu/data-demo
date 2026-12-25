@@ -37,6 +37,8 @@ public class AuditTextStore {
 
     private static final String TABLE = StateDbTables.QUERY_TEXT;
     private static final Pattern EVENT_ID = Pattern.compile("[A-Za-z0-9-]{1,64}");
+    // 与 lake_audit.events.actor / AuditService.MAX_ACTOR / query_text.actor 统一为 VARCHAR(200)
+    private static final int MAX_ACTOR = 200;
     private static final int NONCE_BYTES = 12;
     private static final SecureRandom RANDOM = new SecureRandom();
 
@@ -134,8 +136,12 @@ public class AuditTextStore {
                     keys.get(properties.getAudit().getKeyId()));
             long now = System.currentTimeMillis();
             long expires = now + Math.max(1, properties.getAudit().effectiveQueryTextRetentionDays()) * 86_400_000L;
+            String cleanActor = actor == null ? "-" : actor;
+            if (cleanActor.length() > MAX_ACTOR) {
+                cleanActor = cleanActor.substring(0, MAX_ACTOR);
+            }
             jdbc.update(INSERT_TEXT,
-                    new Object[]{eventId, actor == null ? "-" : actor, clientIp, now, expires,
+                    new Object[]{eventId, cleanActor, clientIp, now, expires,
                             false, properties.getAudit().getKeyId(), redacted, nonce, payload},
                     new int[]{Types.VARCHAR, Types.VARCHAR, Types.VARCHAR, Types.BIGINT, Types.BIGINT,
                             Types.BOOLEAN, Types.VARCHAR, Types.BOOLEAN, Types.BINARY, Types.BINARY});

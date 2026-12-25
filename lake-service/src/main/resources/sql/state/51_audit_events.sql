@@ -3,7 +3,7 @@
 -- 链列（chain_id / seq / prev_hash / hash）在建表时一次到位：G04.8 写 chain_id + seq，G04.7 填 prev_hash + hash。
 -- legal_hold 由独立维护账号设置，应用账号（lake_audit_app）只有 INSERT / SELECT，没有 UPDATE / DELETE。
 CREATE TABLE IF NOT EXISTS lake_audit.events (
-  event_id VARCHAR(36) PRIMARY KEY,
+  event_id VARCHAR(64) PRIMARY KEY,
   chain_id VARCHAR(64) NOT NULL,
   seq BIGINT NOT NULL,
   at_ms BIGINT NOT NULL,

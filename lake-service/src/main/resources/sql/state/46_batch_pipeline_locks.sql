@@ -3,7 +3,7 @@
 -- 行由 JdbcPipelineLeaseStore.ensure() 按 LakeJobs.lockKeyOf 预置；owner_run_id 为 NULL 表示空闲。
 CREATE TABLE IF NOT EXISTS lake_batch.batch_pipeline_locks (
   lock_key VARCHAR(64) PRIMARY KEY,
-  owner_run_id VARCHAR(64),
+  owner_run_id VARCHAR(80),
   acquired_ms BIGINT,
   updated_ms BIGINT
 );

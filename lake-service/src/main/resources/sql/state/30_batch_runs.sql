@@ -15,7 +15,7 @@ CREATE TABLE IF NOT EXISTS lake_batch.batch_runs (
   duration_ms BIGINT,
   log_file VARCHAR(1000),
   message VARCHAR(1000),
-  owner VARCHAR(80) NOT NULL,
+  owner VARCHAR(200) NOT NULL,
   heartbeat_ms BIGINT NOT NULL,
   updated_ms BIGINT NOT NULL,
   handle VARCHAR(255),

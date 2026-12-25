@@ -2,7 +2,7 @@
 -- BYTEA 在 H2（PostgreSQL 模式）和 Postgres 都能用；方言保持两者交集。
 CREATE TABLE IF NOT EXISTS lake_audit.query_text (
   event_id VARCHAR(64) PRIMARY KEY,
-  actor VARCHAR(80) NOT NULL,
+  actor VARCHAR(200) NOT NULL,
   client_ip VARCHAR(64),
   at_ms BIGINT NOT NULL,
   expires_at BIGINT NOT NULL,
