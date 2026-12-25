@@ -9,7 +9,7 @@ const loading = ref(false)
 
 const cfg = computed(() => store.config)
 
-/** 内部拓扑只有 BATCH/OPS 拿得到；普通查询账号隐藏对应卡片与字段 */
+/** 内部拓扑只有 BATCH 角色回显（且访问 /api/config 需 QUERY）；普通查询账号隐藏对应卡片与字段 */
 const hasTopology = computed(() => Boolean(cfg.value?.trinoUrl || cfg.value?.platform))
 
 /** 兜底格式化：数组里是对象时取 name，绝不让 [object Object] 露到页面上 */
@@ -131,7 +131,7 @@ onMounted(reload)
           </el-descriptions-item>
         </el-descriptions>
         <span v-if="!cfg.trinoUrl" class="faint note">
-          连接地址与连接池只有 BATCH / OPS 角色可见；查询上限对所有账号开放
+          连接地址与连接池只有 BATCH 角色可见；查询上限对所有账号开放
         </span>
       </el-card>
     </div>
@@ -159,7 +159,7 @@ onMounted(reload)
           <div class="head-left">
             <span class="card-title">作业编排</span>
             <el-tag size="small" effect="light" type="info">作业名必须命中白名单</el-tag>
-            <span v-if="!cfg.batch?.commandTemplate" class="faint note">命令模板仅 BATCH / OPS 可见</span>
+            <span v-if="!cfg.batch?.commandTemplate" class="faint note">命令模板仅 BATCH 可见</span>
           </div>
         </div>
       </template>

@@ -27,6 +27,30 @@ const reason = ref('compliance-review')
 const holdBusy = ref(false)
 const copied = ref(false)
 
+// 哈希链校验（GET /api/audit/verify，需 AUDITOR）：缺省校验近 7 天，也可指定 UTC 日窗口
+const verifyFrom = ref('')
+const verifyTo = ref('')
+const verifyLoading = ref(false)
+const verifyResult = ref(null)
+const verifyError = ref(null)
+const verifyLabel = computed(() => (verifyFrom.value || verifyTo.value ? '校验指定窗口' : '校验近 7 天'))
+
+async function runVerify() {
+  verifyLoading.value = true
+  verifyError.value = null
+  try {
+    verifyResult.value = await api.auditVerify({
+      from: verifyFrom.value || undefined,
+      to: verifyTo.value || undefined
+    })
+  } catch (e) {
+    verifyResult.value = null
+    verifyError.value = e
+  } finally {
+    verifyLoading.value = false
+  }
+}
+
 const eventId = computed(() => selected.value?.fields?.event_id || '')
 const eventFields = computed(() => {
   const fields = selected.value?.fields || {}
@@ -288,6 +312,102 @@ onMounted(loadEvents)
         <span v-else class="faint note">没有更多了</span>
       </div>
     </template>
+  </el-card>
+
+  <el-card>
+    <template #header>
+      <div class="card-head">
+        <div class="head-left">
+          <span class="card-title">哈希链校验</span>
+          <el-tag size="small" effect="plain" type="warning">需 AUDITOR · 上限 366 天</el-tag>
+        </div>
+        <div class="head-right">
+          <el-date-picker
+            v-model="verifyFrom"
+            type="date"
+            size="small"
+            value-format="YYYY-MM-DD"
+            placeholder="起始日（UTC）"
+            class="filter date"
+          />
+          <el-date-picker
+            v-model="verifyTo"
+            type="date"
+            size="small"
+            value-format="YYYY-MM-DD"
+            placeholder="结束日（UTC）"
+            class="filter date"
+          />
+          <el-button
+            size="small"
+            type="primary"
+            :loading="verifyLoading"
+            @click="runVerify"
+          >
+            {{ verifyLabel }}
+          </el-button>
+        </div>
+      </div>
+    </template>
+
+    <p class="faint note verify-note">
+      按 <code class="mono">chain_id</code> 逐链、<code class="mono">seq</code> 逐条重算，校验序列连续、prev_hash 与 hash 一致；
+      发现断点立即返回（<code class="mono">seq-gap / prev-hash-mismatch / hash-mismatch / fields-mismatch</code>），不自动修复。
+      对应 CLI：<code class="mono">bin/audit-verify.sh</code>（0 连续 / 4 断链）。
+    </p>
+
+    <el-alert
+      v-if="verifyError && verifyError.status === 403"
+      class="vault-alert"
+      type="warning"
+      :closable="false"
+      show-icon
+      title="权限不足：哈希链校验需要 AUDITOR 角色"
+    >
+      用 <code class="mono">auditor/auditor</code> 重新登录；若浏览器缓存了上一个账号的凭据，需先清除该站点的登录信息。
+    </el-alert>
+    <el-alert
+      v-else-if="verifyError && verifyError.code === 'AUDIT_RANGE_TOO_WIDE'"
+      class="vault-alert"
+      type="warning"
+      :closable="false"
+      show-icon
+      title="时间范围不合法或超过 366 天上限"
+    >
+      请调整起始日 / 结束日，或分段校验。
+    </el-alert>
+    <ErrorNotice
+      v-else-if="verifyError"
+      :error="verifyError"
+      title="哈希链校验失败"
+      @retry="runVerify"
+    />
+    <template v-else-if="verifyResult">
+      <el-alert
+        v-if="verifyResult.ok"
+        type="success"
+        :closable="false"
+        show-icon
+        :title="`校验通过 · 哈希链连续（chainsChecked=${verifyResult.chainsChecked} · rowsChecked=${verifyResult.rowsChecked}）`"
+      />
+      <el-alert
+        v-else
+        type="error"
+        :closable="false"
+        show-icon
+        :title="`校验失败 · 发现首个断点（${verifyResult.reason || 'unknown'}）`"
+      >
+        <div class="mono verify-break">
+          chainId={{ verifyResult.chainId }} · seq={{ verifyResult.seq }}<br />
+          expectedHash={{ verifyResult.expectedHash }}<br />
+          actualHash={{ verifyResult.actualHash }}
+        </div>
+      </el-alert>
+      <p class="faint note verify-note">
+        能力边界：没有外部锚点 / WORM，仅能发现「库内被改」；拥有数据库超级用户可整条链重算，因此不能对外宣称防篡改。
+      </p>
+    </template>
+    <p v-else class="faint note verify-note">尚未校验。点「校验近 7 天」或指定 UTC 日窗口开始。</p>
   </el-card>
 
   <el-card>
@@ -572,5 +692,17 @@ onMounted(loadEvents)
   color: #c8d2e0;
   font: 11.5px/1.65 var(--mono);
   white-space: pre;
+}
+
+.verify-note {
+  margin: 8px 0 0;
+  line-height: 1.6;
+}
+
+.verify-break {
+  margin-top: 6px;
+  font-size: 11.5px;
+  word-break: break-all;
+  line-height: 1.6;
 }
 </style>

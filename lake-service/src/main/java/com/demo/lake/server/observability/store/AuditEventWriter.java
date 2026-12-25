@@ -28,7 +28,7 @@ import java.util.concurrent.atomic.AtomicReference;
  *
  * <p>单线程消费保证同实例内 {@code seq} 顺序稳定；{@code seq} 与 {@code hash} 仍按单条计算，
  * 批量只作用于 insert。高价值事件（{@code auth.denied} / {@code table.sample} / {@code dsar.*} /
- * {@code audit.read} / {@code actuator.write} / {@code semantic.export}）由调用线程等 {@code write-timeout-ms} 再返回，
+ * {@code audit.read} / {@code audit.report.export} / {@code actuator.write} / {@code semantic.export}）由调用线程等 {@code write-timeout-ms} 再返回，
  * 失败也不让请求失败——审计不成为业务单点，但也不能假装已入库：失败计数 + 降级标记 +
  * {@code /actuator/health} 的 {@code audit} 组件 DOWN。</p>
  *
@@ -45,8 +45,8 @@ public class AuditEventWriter {
     private static final List<String> HIGH_VALUE_PREFIXES = List.of("dsar.");
     private static final List<String> HIGH_VALUE_EVENTS = List.of(
             "auth.denied", "auth.failed", "table.sample", "audit.read",
-            "audit.text_access", "audit.text_hold", "actuator.write", "semantic.export",
-            "query.export", "dq.threshold.update");
+            "audit.text_access", "audit.text_hold", "audit.report.export",
+            "actuator.write", "semantic.export", "query.export", "dq.threshold.update");
 
     private final AuditEventStore store;
     private final LakeProperties properties;

@@ -26,6 +26,6 @@ public record DqResultView(
         Long checkedMs,
         @Schema(description = "检查覆盖的逻辑日；全表口径（相邻天比值）为 null")
         LocalDate logicalDate,
-        @Schema(description = "observed <= threshold")
+        @Schema(description = "通过：observed 与 threshold 均非空且 observed <= threshold；任一为空视为无法判定（未通过）")
         boolean passed) {
 }

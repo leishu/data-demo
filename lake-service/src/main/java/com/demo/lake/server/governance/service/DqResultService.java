@@ -144,6 +144,21 @@ public class DqResultService {
     }
 
     /**
+     * 严格版最新观测：读失败直接抛给调用方，由调用方决定如何降级。
+     *
+     * <p>治理总览看板需要区分「确实没有检查结果」与「Trino 读失败」，不能拿
+     * {@link #latest()} 的空列表冒充正常；旁路页面仍走 {@link #latest()}。</p>
+     */
+    public Mono<List<DqResultView>> latestStrict() {
+        return Mono.fromCallable(() -> latestByCheck(loadLatestRows())).subscribeOn(blocking);
+    }
+
+    /** 质量失败统一判定：observed 或 threshold 为空即「无法判定」，按失败处理（与 SQL FAILED_PREDICATE 一致） */
+    public static boolean isFailed(Double observed, Double threshold) {
+        return observed == null || threshold == null || observed > threshold;
+    }
+
+    /**
      * 每个检查项取最新一行（严格版本，读失败抛给调用方）；DAY/FULL_TABLE 两类各最多一条，
      * 调用方（指标采集）按注册表的 scope 选对应那条。
      *
@@ -295,7 +310,7 @@ public class DqResultService {
     private static DqResultView toView(List<String> row) {
         Double observed = toDouble(text(row, 4));
         Double threshold = toDouble(text(row, 5));
-        boolean passed = observed != null && threshold != null && observed <= threshold;
+        boolean passed = !isFailed(observed, threshold);
         String check = text(row, 2);
         QualityCheck definition = check == null ? null : QualityChecks.get(check);
         String scope = definition == null ? null : definition.scope().name();

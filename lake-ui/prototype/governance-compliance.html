@@ -1,0 +1,1317 @@
+<!doctype html>
+<!-- 原型说明：开发交接条目见 docs/治理、安全与合规开发交接说明.md（PRD §3.6 治理、安全与合规；数据为模拟） -->
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>原型 · 治理、安全与合规</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0a0d12;
+      --panel: #11161e;
+      --panel-2: #151c26;
+      --panel-3: #1a2230;
+      --border: #232c3a;
+      --border-soft: #1b2330;
+      --text: #e7ecf4;
+      --muted: #8b95a7;
+      --faint: #5a6474;
+      --accent: #5aa2f0;
+      --accent-weak: rgba(90, 162, 240, 0.13);
+      --ok: #3ddc97;
+      --ok-weak: rgba(61, 220, 151, 0.12);
+      --warn: #f0b74c;
+      --warn-weak: rgba(240, 183, 76, 0.12);
+      --err: #ff6f6f;
+      --err-weak: rgba(255, 111, 111, 0.12);
+      --violet: #b18cff;
+      --violet-weak: rgba(177, 140, 255, 0.12);
+      --radius: 10px;
+      --font: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
+        "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+      --mono: ui-monospace, SFMono-Regular, "JetBrains Mono", Menlo, Consolas,
+        "Liberation Mono", monospace;
+    }
+    * { box-sizing: border-box; }
+    html, body { height: 100%; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      font: 14px/1.6 var(--font);
+      -webkit-font-smoothing: antialiased;
+    }
+    button, input, select, textarea { font: inherit; color: inherit; }
+    button { cursor: pointer; }
+    a { color: var(--accent); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    ::-webkit-scrollbar { width: 8px; height: 8px; }
+    ::-webkit-scrollbar-thumb { background: #2a3444; border-radius: 99px; }
+    ::-webkit-scrollbar-track { background: transparent; }
+
+    /* ---------- 控制台外壳（与其余 4 份原型一致） ---------- */
+    .rp-app {
+      display: grid;
+      grid-template-columns: 220px minmax(0, 1fr);
+      height: 100vh;
+      height: 100dvh;
+      overflow: hidden;
+    }
+    .rp-sidebar {
+      display: flex; flex-direction: column; gap: 16px;
+      padding: 18px 12px;
+      border-right: 1px solid var(--border);
+      background: linear-gradient(180deg, #0e131b 0%, #0a0d12 100%);
+      min-height: 0; overflow: auto;
+    }
+    .rp-brand { display: flex; align-items: center; gap: 10px; padding: 4px 8px; }
+    .rp-brand-mark {
+      width: 30px; height: 30px; flex: none; border-radius: 8px;
+      background: var(--accent-weak); color: var(--accent);
+      display: grid; place-items: center;
+    }
+    .rp-brand-text { display: flex; flex-direction: column; line-height: 1.15; }
+    .rp-brand-text strong { font-size: 14px; }
+    .rp-brand-text span { font-size: 11px; color: var(--faint); letter-spacing: .14em; text-transform: uppercase; }
+    .rp-nav { display: flex; flex-direction: column; gap: 2px; }
+    .rp-nav-item {
+      display: flex; align-items: center; gap: 8px;
+      padding: 9px 10px; border-radius: 8px;
+      color: #a4aebd; font-size: 13px; text-decoration: none;
+      border: 1px solid transparent; background: none; text-align: left; width: 100%;
+    }
+    .rp-nav-item .idx { width: 14px; text-align: center; font-family: var(--mono); font-size: 11px; color: var(--faint); }
+    .rp-nav-item.active {
+      color: var(--accent); background: var(--accent-weak);
+      border-color: rgba(90, 162, 240, .25);
+    }
+    .rp-nav-item.active .idx { color: var(--accent); }
+    .rp-nav-item .new-tag {
+      margin-left: auto; font-family: var(--mono); font-size: 9px;
+      padding: 1px 5px; border-radius: 4px; color: var(--violet);
+      background: var(--violet-weak); border: 1px solid rgba(177,140,255,.3);
+    }
+    .rp-sidebar-foot {
+      margin-top: auto; padding: 10px; border-top: 1px solid var(--border-soft);
+      color: var(--faint); font-size: 11.5px; line-height: 1.8;
+    }
+    .rp-sidebar-foot code { color: var(--muted); font-family: var(--mono); font-size: 11px; }
+
+    .rp-main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+    .rp-topbar {
+      min-height: 66px; flex: none; display: flex; align-items: center;
+      justify-content: space-between; gap: 16px; padding: 10px 22px;
+      border-bottom: 1px solid var(--border);
+      background: rgba(10, 13, 18, .86);
+    }
+    .rp-topbar h1 { margin: 0; font-size: 15px; font-weight: 600; }
+    .rp-topbar p { margin: 2px 0 0; font-size: 11.5px; color: var(--muted); }
+    .rp-topbar-right { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .rp-chip {
+      display: inline-flex; align-items: center; gap: 5px;
+      padding: 3px 8px; border-radius: 99px; font-size: 11.5px;
+      border: 1px solid var(--border); color: var(--muted); background: var(--panel);
+    }
+    .rp-chip.primary { color: var(--accent); border-color: rgba(90, 162, 240, .35); background: var(--accent-weak); }
+    .rp-chip.ok { color: var(--ok); border-color: rgba(61, 220, 151, .3); }
+    .rp-chip.warn { color: var(--warn); border-color: rgba(240, 183, 76, .3); }
+    .rp-chip.err { color: var(--err); border-color: rgba(255, 111, 111, .3); }
+    .rp-chip .dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+    .rp-proto-flag {
+      font-family: var(--mono); font-size: 10.5px; letter-spacing: .04em;
+      padding: 3px 8px; border-radius: 6px;
+      background: #2a2112; color: var(--warn); border: 1px solid #4a3a1a;
+    }
+
+    /* 演示控制条 */
+    .demo-bar {
+      flex: none; display: flex; align-items: center; gap: 14px; flex-wrap: wrap;
+      padding: 9px 22px; border-bottom: 1px solid var(--border-soft);
+      background: var(--panel); font-size: 11.5px;
+    }
+    .demo-group { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+    .demo-group > span { color: var(--faint); margin-right: 2px; }
+    .demo-btn {
+      padding: 3px 9px; border-radius: 6px; font-size: 11.5px;
+      border: 1px solid var(--border); background: var(--panel-2); color: var(--muted);
+    }
+    .demo-btn:hover { color: var(--text); border-color: #33415a; }
+    .demo-btn.on { color: var(--accent); border-color: rgba(90, 162, 240, .4); background: var(--accent-weak); }
+    .demo-btn.warn.on { color: var(--warn); border-color: rgba(240, 183, 76, .4); background: var(--warn-weak); }
+    .demo-btn.err.on { color: var(--err); border-color: rgba(255, 111, 111, .4); background: var(--err-weak); }
+    .demo-sep { width: 1px; height: 18px; background: var(--border); }
+    .demo-note { color: var(--faint); margin-left: auto; font-family: var(--mono); font-size: 10.5px; }
+
+    .rp-view { flex: 1; min-height: 0; overflow: auto; padding: 16px 22px 132px; }
+    .stack { display: flex; flex-direction: column; gap: 14px; }
+
+    /* ---------- 通用卡片 ---------- */
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      overflow: hidden;
+    }
+    .card.planned { border-color: rgba(177, 140, 255, .35); }
+    .card-head {
+      display: flex; align-items: center; justify-content: space-between;
+      gap: 12px; flex-wrap: wrap;
+      padding: 12px 16px; border-bottom: 1px solid var(--border-soft);
+    }
+    .head-left { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; min-width: 0; }
+    .card-title { font-size: 13.5px; font-weight: 600; }
+    .card-sub { font-size: 11.5px; color: var(--faint); }
+    .faint { color: var(--faint); }
+    .muted { color: var(--muted); }
+    .mono { font-family: var(--mono); }
+    .note { font-size: 11.5px; }
+    .extra { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .card-body { padding: 14px 16px; }
+
+    .tag {
+      display: inline-flex; align-items: center; gap: 4px;
+      padding: 2px 7px; border-radius: 5px; font-size: 11.5px;
+      border: 1px solid transparent; line-height: 1.5; white-space: nowrap;
+    }
+    .tag.ok { color: var(--ok); background: var(--ok-weak); border-color: rgba(61, 220, 151, .25); }
+    .tag.err { color: var(--err); background: var(--err-weak); border-color: rgba(255, 111, 111, .25); }
+    .tag.warn { color: var(--warn); background: var(--warn-weak); border-color: rgba(240, 183, 76, .25); }
+    .tag.dim { color: var(--muted); background: var(--panel-3); border-color: var(--border); }
+    .tag.violet { color: var(--violet); background: var(--violet-weak); border-color: rgba(177, 140, 255, .3); }
+    .tag.blue { color: var(--accent); background: var(--accent-weak); border-color: rgba(90, 162, 240, .3); }
+    .fact {
+      font-family: var(--mono); font-size: 10px; padding: 1px 6px; border-radius: 4px;
+      color: var(--ok); background: var(--ok-weak); border: 1px solid rgba(61,220,151,.25);
+    }
+    .plan {
+      font-family: var(--mono); font-size: 10px; padding: 1px 6px; border-radius: 4px;
+      color: var(--violet); background: var(--violet-weak); border: 1px solid rgba(177,140,255,.3);
+    }
+
+    .btn {
+      padding: 4px 10px; border-radius: 7px; font-size: 12px;
+      border: 1px solid var(--border); background: var(--panel-2); color: var(--muted);
+    }
+    .btn:hover { color: var(--text); border-color: #33415a; }
+    .btn.on { color: var(--accent); border-color: rgba(90, 162, 240, .4); background: var(--accent-weak); }
+    .btn.text { border-color: transparent; background: none; color: var(--accent); padding: 2px 4px; }
+    .btn:disabled { opacity: .4; cursor: not-allowed; }
+    .inp, .sel {
+      padding: 4px 8px; border-radius: 6px; font-size: 12px; min-width: 90px;
+      border: 1px solid var(--border); background: var(--panel-2); color: var(--text);
+    }
+    .inp:focus, .sel:focus { outline: 1px solid rgba(90,162,240,.5); }
+    .seg { display: inline-flex; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+    .seg button { border: 0; border-radius: 0; background: var(--panel-2); padding: 4px 10px; font-size: 12px; color: var(--muted); }
+    .seg button.on { background: var(--accent-weak); color: var(--accent); }
+    .field { display: inline-flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--muted); }
+    .filters {
+      display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+      padding: 10px 16px; border-bottom: 1px solid var(--border-soft); background: #0e141c;
+    }
+
+    /* ---------- KPI ---------- */
+    .kpi-row {
+      display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px;
+      padding: 12px 16px; border-bottom: 1px solid var(--border-soft);
+    }
+    .kpi {
+      padding: 10px 12px; border-radius: 8px; background: var(--panel-2);
+      border: 1px solid var(--border-soft); min-width: 0;
+    }
+    .kpi .k-label { font-size: 11.5px; color: var(--faint); display: flex; align-items: center; gap: 5px; }
+    .kpi .k-value { font-size: 20px; font-weight: 600; line-height: 1.25; margin-top: 3px; }
+    .kpi .k-sub { font-size: 11px; color: var(--faint); margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .kpi.ok .k-value { color: var(--ok); }
+    .kpi.err .k-value { color: var(--err); }
+    .kpi.warn .k-value { color: var(--warn); }
+    .kpi.dim .k-value { color: var(--muted); }
+    .kpi.violet .k-value { color: var(--violet); }
+    .kpi.clickable { cursor: pointer; }
+    .kpi.clickable:hover { border-color: rgba(90,162,240,.4); }
+
+    /* ---------- 表格 ---------- */
+    .table-wrap { overflow-x: auto; }
+    table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+    thead th {
+      text-align: left; font-weight: 500; color: var(--faint); font-size: 11.5px;
+      padding: 9px 10px; border-bottom: 1px solid var(--border);
+      background: #0e141c; white-space: nowrap;
+    }
+    tbody td {
+      padding: 9px 10px; border-bottom: 1px solid var(--border-soft);
+      vertical-align: top;
+    }
+    tbody tr:last-child td { border-bottom: 0; }
+    tbody tr:hover td { background: rgba(90, 162, 240, .04); }
+    tbody tr.sel td { background: rgba(90, 162, 240, .09); }
+    tbody tr.unregistered td { background: rgba(240, 183, 76, .045); }
+    .ev {
+      display: block; max-width: 260px; overflow: hidden; text-overflow: ellipsis;
+      white-space: nowrap; color: var(--muted); font-family: var(--mono); font-size: 11.5px;
+    }
+    .fields {
+      font-family: var(--mono); font-size: 11px; color: var(--muted);
+      max-width: 440px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    }
+    .num-bad { color: var(--err); font-weight: 600; }
+    .num-ok { color: var(--muted); }
+    .pager {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      padding: 10px 16px; border-top: 1px solid var(--border-soft); font-size: 11.5px;
+      flex-wrap: wrap;
+    }
+    .pager .pages { display: inline-flex; gap: 4px; }
+    .pager .pages button { min-width: 26px; height: 26px; border-radius: 6px; border: 1px solid var(--border); background: var(--panel-2); color: var(--muted); font-size: 11.5px; }
+    .pager .pages button.on { color: var(--accent); border-color: rgba(90, 162, 240, .4); background: var(--accent-weak); }
+
+    /* ---------- 分栏 / 详情 ---------- */
+    .split { display: grid; grid-template-columns: minmax(0, 1.45fr) minmax(320px, 1fr); gap: 14px; align-items: start; }
+    .mini-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+    .mini {
+      padding: 12px; border-radius: 8px; background: var(--panel-2); border: 1px solid var(--border-soft);
+      font-size: 12px;
+    }
+    .mini h4 { margin: 0 0 6px; font-size: 12.5px; font-weight: 600; }
+    .mini .kv { display: flex; justify-content: space-between; gap: 8px; color: var(--muted); padding: 2px 0; }
+    .mini .kv span:last-child { color: var(--text); font-family: var(--mono); font-size: 11.5px; }
+    .kv-list { display: grid; grid-template-columns: 120px minmax(0, 1fr); gap: 6px 12px; font-size: 12px; }
+    .kv-list dt { color: var(--faint); }
+    .kv-list dd { margin: 0; color: var(--text); word-break: break-all; }
+    .code {
+      font-family: var(--mono); font-size: 11.5px; line-height: 1.7;
+      padding: 10px 12px; border-radius: 8px; background: #0b1017;
+      border: 1px solid var(--border-soft); color: #cdd8e8;
+      white-space: pre-wrap; word-break: break-all; max-height: 260px; overflow: auto;
+    }
+    .code::-webkit-scrollbar { height: 6px; }
+
+    /* ---------- 血缘 ---------- */
+    .lineage-flow {
+      display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+      padding: 10px 16px; border-bottom: 1px solid var(--border-soft);
+    }
+    .node {
+      padding: 7px 11px; border-radius: 8px; background: var(--panel-2);
+      border: 1px solid var(--border); font-family: var(--mono); font-size: 12px;
+      display: inline-flex; align-items: center; gap: 7px;
+    }
+    .node.self { border-color: rgba(90,162,240,.45); background: var(--accent-weak); color: var(--accent); }
+    .node .lv { font-family: var(--font); font-size: 10px; color: var(--faint); }
+    .arrow { color: var(--faint); font-family: var(--mono); }
+    .dir-label { font-size: 11px; color: var(--faint); }
+
+    /* ---------- 状态与提示 ---------- */
+    .state-box {
+      display: flex; flex-direction: column; align-items: center; justify-content: center;
+      gap: 8px; padding: 42px 16px; color: var(--faint); text-align: center; font-size: 12.5px;
+    }
+    .state-box .big { font-size: 24px; color: var(--muted); }
+    .notice {
+      display: flex; align-items: flex-start; gap: 10px;
+      margin: 12px 16px; padding: 10px 12px; border-radius: 8px;
+      border: 1px solid rgba(255, 111, 111, .3); background: var(--err-weak);
+      color: #ffd7d7; font-size: 12px;
+    }
+    .notice.warn { border-color: rgba(240, 183, 76, .3); background: var(--warn-weak); color: #ffe8bd; }
+    .notice.info { border-color: rgba(90, 162, 240, .3); background: var(--accent-weak); color: #cfe4ff; }
+    .notice.violet { border-color: rgba(177, 140, 255, .3); background: var(--violet-weak); color: #e6dbff; }
+    .notice .title { font-weight: 600; color: var(--text); }
+    .notice code { font-family: var(--mono); font-size: 11px; color: var(--muted); }
+    .notice .notebody { flex: 1; }
+    .forbidden { padding: 60px 20px; text-align: center; }
+    .forbidden .code { font-family: var(--mono); font-size: 42px; color: var(--err); }
+    .forbidden h2 { margin: 8px 0 6px; font-size: 16px; }
+    .forbidden p { margin: 0; color: var(--muted); font-size: 12.5px; }
+
+    /* ---------- 健康度条 / 风险清单 ---------- */
+    .bars { display: flex; flex-direction: column; gap: 10px; padding: 14px 16px; }
+    .bar-row { display: grid; grid-template-columns: 190px minmax(0, 1fr) 92px; gap: 10px; align-items: center; font-size: 12px; }
+    .bar-row > span:last-child { white-space: nowrap; }
+    .bar-track { height: 8px; border-radius: 99px; background: var(--panel-3); overflow: hidden; }
+    .bar-fill { height: 100%; border-radius: 99px; }
+    .bar-fill.ok { background: var(--ok); }
+    .bar-fill.warn { background: var(--warn); }
+    .bar-fill.err { background: var(--err); }
+
+    /* ---------- 报告预览 ---------- */
+    .report-layout { display: grid; grid-template-columns: 320px minmax(0, 1fr); gap: 14px; align-items: start; }
+    .form-stack { display: flex; flex-direction: column; gap: 12px; padding: 14px 16px; }
+    .form-item { display: flex; flex-direction: column; gap: 5px; font-size: 12px; }
+    .form-item label { color: var(--muted); }
+    .form-item .hint { font-size: 11px; color: var(--faint); }
+    .check-row { display: flex; align-items: center; gap: 7px; font-size: 12px; color: var(--muted); }
+
+    /* 底部原型切换条 */
+    .proto-bar {
+      position: fixed; left: 50%; transform: translateX(-50%); bottom: 14px;
+      display: flex; align-items: center; gap: 10px; padding: 7px 12px;
+      border-radius: 99px; border: 1px solid var(--border);
+      background: rgba(13, 18, 26, .92); backdrop-filter: blur(8px);
+      font-size: 11.5px; color: var(--muted); z-index: 20;
+    }
+    .proto-bar a { color: var(--muted); }
+    .proto-bar a.on { color: var(--accent); }
+
+    @media (max-width: 1200px) {
+      .split, .report-layout { grid-template-columns: 1fr; }
+      .kpi-row { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    }
+    @media (max-width: 1080px) {
+      .rp-app { grid-template-columns: 1fr; }
+      .rp-sidebar { display: none; }
+      .mini-grid { grid-template-columns: 1fr; }
+      .kpi-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+  </style>
+</head>
+<body>
+<div class="rp-app">
+  <aside class="rp-sidebar">
+    <div class="rp-brand">
+      <div class="rp-brand-mark" aria-hidden="true">
+        <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
+          <path d="M8 1.5 14 5v6l-6 3.5L2 11V5l6-3.5Z" stroke="currentColor" stroke-width="1.3"/>
+          <path d="M2 5l6 3.5L14 5M8 8.5V14.5" stroke="currentColor" stroke-width="1.3"/>
+        </svg>
+      </div>
+      <div class="rp-brand-text"><strong>湖仓控制台</strong><span>Lakehouse</span></div>
+    </div>
+    <nav class="rp-nav">
+      <a class="rp-nav-item" href="#"><span class="idx">1</span><span>查询台</span></a>
+      <a class="rp-nav-item" href="#"><span class="idx">2</span><span>表浏览</span></a>
+      <a class="rp-nav-item" href="#"><span class="idx">3</span><span>经营报表</span></a>
+      <a class="rp-nav-item" href="#"><span class="idx">4</span><span>指标</span></a>
+      <a class="rp-nav-item" href="#"><span class="idx">5</span><span>批作业</span></a>
+      <a class="rp-nav-item" href="#"><span class="idx">6</span><span>到达与处理</span></a>
+      <a class="rp-nav-item" href="#"><span class="idx">7</span><span>审计</span></a>
+      <a class="rp-nav-item active" href="#" aria-current="page"><span class="idx">8</span><span>治理</span><span class="new-tag">§3.6</span></a>
+      <a class="rp-nav-item" href="#"><span class="idx">9</span><span>配置</span></a>
+    </nav>
+    <div class="rp-sidebar-foot">
+      原型 · 模拟数据<br />
+      交接说明见 <code>docs/治理、安全与合规开发交接说明.md</code>
+    </div>
+  </aside>
+
+  <div class="rp-main">
+    <header class="rp-topbar">
+      <div>
+        <h1 id="topbar-title">治理、安全与合规</h1>
+        <p id="topbar-sub">资产目录 / 血缘与保留审计 / 脱敏与访问控制 / 审计与合规 / 治理总览 / 合规报告导出</p>
+      </div>
+      <div class="rp-topbar-right">
+        <span class="rp-chip primary"><span class="dot"></span>§3.6 · 治理 / 审计 / 配置</span>
+        <span class="rp-chip" id="roleChip">viewer · QUERY</span>
+        <span class="rp-proto-flag">PROTOTYPE</span>
+      </div>
+    </header>
+
+    <div class="demo-bar">
+      <div class="demo-group">
+        <span>视图</span>
+        <button class="demo-btn" data-view="overview">治理总览</button>
+        <button class="demo-btn" data-view="assets">资产目录</button>
+        <button class="demo-btn" data-view="lineage">血缘与保留</button>
+        <button class="demo-btn" data-view="audit">审计与合规</button>
+        <button class="demo-btn" data-view="report">合规报告</button>
+        <button class="demo-btn" data-view="config">配置回显</button>
+      </div>
+      <div class="demo-sep"></div>
+      <div class="demo-group">
+        <span>角色（默认账号）</span>
+        <button class="demo-btn" data-role="viewer">viewer</button>
+        <button class="demo-btn" data-role="analyst">analyst</button>
+        <button class="demo-btn" data-role="operator">operator</button>
+        <button class="demo-btn" data-role="auditor">auditor</button>
+        <button class="demo-btn" data-role="admin">admin</button>
+      </div>
+      <div class="demo-sep"></div>
+      <div class="demo-group">
+        <span>状态</span>
+        <button class="demo-btn warn" data-flag="degraded">审计库降级</button>
+        <button class="demo-btn err" data-flag="broken">链断裂</button>
+        <button class="demo-btn warn" data-flag="unregistered">未登记表</button>
+        <button class="demo-btn err" data-flag="vaultOff">保险箱关闭</button>
+      </div>
+      <span class="demo-note" id="state-note"></span>
+    </div>
+
+    <main class="rp-view" id="viewRoot"></main>
+  </div>
+</div>
+
+<div class="proto-bar">
+  <span>原型对照</span>
+  <a href="report-dashboard.html">经营报表</a>
+  <a href="self-service-query.html">自助查询</a>
+  <a href="pipeline-monitor.html">运维监控</a>
+  <a href="quality-center.html">数据质量中心</a>
+  <a class="on" href="governance-compliance.html">治理、安全与合规</a>
+</div>
+
+<script>
+  /* ===================== 模拟数据（口径见 docs/治理、安全与合规开发交接说明.md） ===================== */
+  const NOW = Date.parse('2026-12-25T10:00:00+08:00');
+  const HOUR = 3600000;
+  const DAY = 24 * HOUR;
+  const fmtTs = (ms) => {
+    if (!ms) return '—';
+    const d = new Date(ms);
+    const p = (n) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${p(d.getMonth()+1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+  };
+  const fmtUtcDay = (ms) => new Date(ms).toISOString().slice(0, 10);
+  const fmtBytes = (b) => b >= 1073741824 ? (b/1073741824).toFixed(2)+' GiB' : (b/1048576).toFixed(1)+' MiB';
+  const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const hash = (seed) => {
+    let h = 2166136261;
+    for (const ch of seed) { h ^= ch.charCodeAt(0); h = Math.imul(h, 16777619); }
+    return (h >>> 0).toString(16).padStart(8, '0').repeat(8).slice(0, 64);
+  };
+
+  // 与 LakeProperties.Security.accounts 默认账号一致（auditor 仅 AUDITOR、无 QUERY；无本地 ops 静态账号）
+  const ROLES = {
+    viewer:   { account: 'viewer',   roles: ['QUERY'],              label: 'viewer · QUERY' },
+    analyst:  { account: 'analyst',  roles: ['QUERY', 'ANALYST'],   label: 'analyst · QUERY+ANALYST' },
+    operator: { account: 'operator', roles: ['QUERY', 'BATCH'],     label: 'operator · QUERY+BATCH' },
+    auditor:  { account: 'auditor',  roles: ['AUDITOR'],            label: 'auditor · AUDITOR（无 QUERY）' },
+    admin:    { account: 'admin',    roles: ['BATCH', 'OPS'],       label: 'admin · BATCH+OPS（无 QUERY）' }
+  };
+  const has = (r) => ROLES[state.role].roles.includes(r);
+  const canQuery = () => has('QUERY');
+  const canBatch = () => has('BATCH');
+  const canAudit = () => has('AUDITOR');
+
+  const ASSETS = [
+    {
+      table: 'bronze_orders', schema: 'iceberg.lake', owner: '数据平台组', domain: '交易', layer: 'ODS',
+      sensitivity: 'INTERNAL', level: 2, retentionDays: 90, freshnessSlaHours: 26,
+      desc: '订单原始落地，只追加，含约 3% 重复与 10% 迟到数据', exists: true, registered: true,
+      fileCount: 128, avgFileSizeBytes: 2621440, totalSizeBytes: 335544320, snapshotCount: 47,
+      lastCommittedMs: NOW - 6.2 * HOUR, hoursSinceUpdate: 6.2, freshness: 'OK'
+    },
+    {
+      table: 'silver_orders', schema: 'iceberg.lake', owner: '数据平台组', domain: '交易', layer: 'DWD',
+      sensitivity: 'SENSITIVE', level: 3, retentionDays: 365, freshnessSlaHours: 26,
+      desc: '按 order_id 去重后的事实表，一行一单', exists: true, registered: true,
+      fileCount: 86, avgFileSizeBytes: 4194304, totalSizeBytes: 360740864, snapshotCount: 39,
+      lastCommittedMs: NOW - 38.5 * HOUR, hoursSinceUpdate: 38.5, freshness: 'WARN'
+    },
+    {
+      table: 'gold_daily_revenue', schema: 'iceberg.lake', owner: '经营分析组', domain: '经营分析', layer: 'ADS',
+      sensitivity: 'INTERNAL', level: 2, retentionDays: 730, freshnessSlaHours: 26,
+      desc: '按天 × 商户 × 品类汇总的 GMV / 退款 / 净收入', exists: true, registered: true,
+      fileCount: 24, avgFileSizeBytes: 1048576, totalSizeBytes: 25165824, snapshotCount: 31,
+      lastCommittedMs: NOW - 82.0 * HOUR, hoursSinceUpdate: 82.0, freshness: 'BREACH'
+    },
+    {
+      table: 'stg_legacy_orders', schema: 'iceberg.lake', owner: '未登记', domain: '未登记', layer: '—',
+      sensitivity: '未登记', level: 0, retentionDays: 0, freshnessSlaHours: 0,
+      desc: 'information_schema 中存在但 GovernanceCatalog 未登记', exists: true, registered: false,
+      fileCount: 12, avgFileSizeBytes: 786432, totalSizeBytes: 9437184, snapshotCount: 5,
+      lastCommittedMs: NOW - 141 * HOUR, hoursSinceUpdate: null, freshness: 'UNKNOWN'
+    }
+  ];
+
+  const LINEAGE = {
+    bronze_orders: {
+      upstream: [], downstream: ['silver_orders'],
+      columns: [],
+      runs: [
+        { runId: 'run-20261225-0300', job: 'ingest_orders', snapshotId: '9214...a1c3', recordedMs: NOW - 6.2*HOUR },
+        { runId: 'run-20261224-0300', job: 'ingest_orders', snapshotId: '9188...b7e2', recordedMs: NOW - 1.06*DAY },
+        { runId: 'run-20261223-0300', job: 'ingest_orders', snapshotId: '9142...c0d9', recordedMs: NOW - 2.06*DAY }
+      ]
+    },
+    silver_orders: {
+      upstream: ['bronze_orders'], downstream: ['gold_daily_revenue'],
+      columns: [
+        { sourceTable: 'bronze_orders', sourceColumn: 'order_id', targetTable: 'silver_orders', targetColumn: 'order_id' },
+        { sourceTable: 'bronze_orders', sourceColumn: 'user_id', targetTable: 'silver_orders', targetColumn: 'user_id' },
+        { sourceTable: 'bronze_orders', sourceColumn: 'amount', targetTable: 'silver_orders', targetColumn: 'amount' }
+      ],
+      runs: [
+        { runId: 'run-20261223-0410', job: 'dwd_orders_dedup', snapshotId: '7011...e4f0', recordedMs: NOW - 38.5*HOUR },
+        { runId: 'run-20261222-0410', job: 'dwd_orders_dedup', snapshotId: '6983...a22b', recordedMs: NOW - 1.61*DAY }
+      ]
+    },
+    gold_daily_revenue: {
+      upstream: ['silver_orders'], downstream: [],
+      columns: [
+        { sourceTable: 'silver_orders', sourceColumn: 'order_id', targetTable: 'gold_daily_revenue', targetColumn: 'order_cnt' },
+        { sourceTable: 'silver_orders', sourceColumn: 'amount', targetTable: 'gold_daily_revenue', targetColumn: 'gmv' },
+        { sourceTable: 'silver_orders', sourceColumn: 'amount', targetTable: 'gold_daily_revenue', targetColumn: 'net_revenue' },
+        { sourceTable: 'silver_orders', sourceColumn: 'merchant_id', targetTable: 'gold_daily_revenue', targetColumn: 'merchant_id' }
+      ],
+      runs: [
+        { runId: 'run-20261221-0600', job: 'ads_daily_revenue', snapshotId: '4402...99fa', recordedMs: NOW - 82*HOUR },
+        { runId: 'run-20261220-0600', job: 'ads_daily_revenue', snapshotId: '4319...10ab', recordedMs: NOW - 4.34*DAY }
+      ]
+    }
+  };
+
+  const RETENTION = [
+    { runId: 'ret-20261224-0200', event: 'after', table: 'bronze_orders', dryRun: false, partitions: 2, rowCount: 18420, auditedMs: NOW - 1.33*DAY, detail: 'removed partitions dt=2026-09-15,2026-09-16' },
+    { runId: 'ret-20261224-0200', event: 'before', table: 'bronze_orders', dryRun: false, partitions: 2, rowCount: 18420, auditedMs: NOW - 1.33*DAY, detail: 'candidate partitions dt<=2026-09-16' },
+    { runId: 'ret-20261223-0900', event: 'after', table: 'silver_orders', dryRun: true, partitions: 1, rowCount: 9310, auditedMs: NOW - 2.04*DAY, detail: 'dry-run only, nothing deleted' },
+    { runId: 'ret-20261223-0900', event: 'before', table: 'silver_orders', dryRun: true, partitions: 1, rowCount: 9310, auditedMs: NOW - 2.04*DAY, detail: 'candidate partitions dt<=2025-12-18' },
+    { runId: 'ret-20261222-0200', event: 'after', table: 'bronze_orders', dryRun: true, partitions: 3, rowCount: 27110, auditedMs: NOW - 3.33*DAY, detail: 'dry-run only, nothing deleted' }
+  ];
+
+  const AUDIT_EVENTS = [
+    { id: 'ev-9f2a41c8', at: NOW - 3*60000, event: 'audit.text_access', actor: 'auditor', outcome: 'success',
+      chainId: 'lake-svc-01-7d3a', seq: 1482,
+      fields: 'roles=AUDITOR client_ip=10.24.8.14 request_id=req-9f2a41 outcome=success sql_fp=0e4c91ab77d20031 chain_id=lake-svc-01-7d3a seq=1482 event_id=ev-9f2a41c8 reason=compliance-review access_type=redacted' },
+    { id: 'ev-9f2a3b70', at: NOW - 8*60000, event: 'audit.read', actor: 'auditor', outcome: 'success',
+      chainId: 'lake-svc-01-7d3a', seq: 1481,
+      fields: 'roles=AUDITOR client_ip=10.24.8.14 request_id=req-9f2a3b outcome=success filter_fp=3c81e0bb limit=100 rows=24 source=db chain_id=lake-svc-01-7d3a seq=1481 event_id=ev-9f2a3b70' },
+    { id: 'ev-9f293e11', at: NOW - 19*60000, event: 'query.submit', actor: 'analyst', outcome: 'success',
+      chainId: 'lake-svc-01-7d3a', seq: 1480, sqlTextKey: true,
+      fields: 'roles=QUERY,ANALYST client_ip=10.24.6.31 request_id=req-9f293e outcome=success sql_fp=a1b2c3d4e5f60718 chain_id=lake-svc-01-7d3a seq=1480 event_id=ev-9f293e11 rows=128 elapsed_ms=412' },
+    { id: 'ev-9f28d902', at: NOW - 31*60000, event: 'table.sample', actor: 'viewer', outcome: 'success',
+      chainId: 'lake-svc-01-7d3a', seq: 1479,
+      fields: 'roles=QUERY client_ip=10.24.8.41 request_id=req-9f28d9 outcome=success table=iceberg.lake.silver_orders access=restricted chain_id=lake-svc-01-7d3a seq=1479 event_id=ev-9f28d902' },
+    { id: 'ev-9f27b144', at: NOW - 46*60000, event: 'auth.denied', actor: 'admin', outcome: 'denied',
+      chainId: 'lake-svc-01-7d3a', seq: 1478,
+      fields: 'roles=BATCH,OPS client_ip=10.24.9.7 request_id=req-9f27b1 outcome=denied path=/api/config required=QUERY reason=role-mismatch chain_id=lake-svc-01-7d3a seq=1478 event_id=ev-9f27b144' },
+    { id: 'ev-9f26c8a3', at: NOW - 62*60000, event: 'query.submit', actor: 'operator', outcome: 'success',
+      chainId: 'lake-svc-01-7d3a', seq: 1477, sqlTextKey: true,
+      fields: 'roles=QUERY,BATCH client_ip=10.24.9.12 request_id=req-9f26c8 outcome=success sql_fp=77cf21a9ee0412b3 chain_id=lake-svc-01-7d3a seq=1477 event_id=ev-9f26c8a3 rows=17 elapsed_ms=185' },
+    { id: 'ev-9f250c77', at: NOW - 95*60000, event: 'auth.failed', actor: 'unknown', outcome: 'error',
+      chainId: 'lake-svc-01-7d3a', seq: 1476,
+      fields: 'roles=none client_ip=203.0.113.42 request_id=req-9f250c outcome=error reason=bad-credentials attempt=4 chain_id=lake-svc-01-7d3a seq=1476 event_id=ev-9f250c77' },
+    { id: 'ev-9f2381de', at: NOW - 2.4*HOUR, event: 'audit.text_hold', actor: 'auditor', outcome: 'success',
+      chainId: 'lake-svc-01-7d3a', seq: 1475,
+      fields: 'roles=AUDITOR client_ip=10.24.8.14 request_id=req-9f2381 outcome=success event_id=ev-9f26c8a3 hold=true chain_id=lake-svc-01-7d3a seq=1475 event_id=ev-9f2381de' },
+    { id: 'ev-9f21e5b0', at: NOW - 3.1*HOUR, event: 'governance.dq.check', actor: 'operator', outcome: 'error',
+      chainId: 'lake-svc-01-7d3a', seq: 1474,
+      fields: 'roles=QUERY,BATCH client_ip=10.24.9.12 request_id=req-9f21e5 outcome=error check=silver_unique failed_rows=137 chain_id=lake-svc-01-7d3a seq=1474 event_id=ev-9f21e5b0' },
+    { id: 'ev-9f1f70c9', at: NOW - 5.2*HOUR, event: 'retention.execute', actor: 'operator', outcome: 'success',
+      chainId: 'lake-svc-01-7d3a', seq: 1473,
+      fields: 'roles=QUERY,BATCH client_ip=10.24.9.12 request_id=req-9f1f70 outcome=success run_id=ret-20261224-0200 approval=CHG-20261224-01 chain_id=lake-svc-01-7d3a seq=1473 event_id=ev-9f1f70c9' },
+    { id: 'ev-9f1d4492', at: NOW - 26*HOUR, event: 'audit.purged', actor: 'audit-retention', outcome: 'success',
+      chainId: 'retention-ret-20261220', seq: 1,
+      fields: 'roles=MAINTENANCE client_ip=10.24.9.2 outcome=success chain_id=retention-ret-20261220 last_seq=1402 last_hash=9d3f...c01a rows=310 approval=CHG-20261220-03 event_id=ev-9f1d4492' }
+  ];
+
+  const VAULT = {
+    'ev-9f293e11': {
+      event_id: 'ev-9f293e11', actor: 'analyst', client_ip: '10.24.6.31', at_ms: NOW - 19*60000,
+      expires_at: NOW + 29*DAY, legal_hold: false, key_id: 'v1', redacted: true,
+      sql: "SELECT merchant_id, category, sum(amount) AS gmv\nFROM iceberg.lake.silver_orders\nWHERE order_date >= '****-**-**'\n  AND merchant_id <> '******'\nGROUP BY merchant_id, category"
+    },
+    'ev-9f26c8a3': {
+      event_id: 'ev-9f26c8a3', actor: 'operator', client_ip: '10.24.9.12', at_ms: NOW - 62*60000,
+      expires_at: NOW + 30*DAY, legal_hold: true, key_id: 'v1', redacted: true,
+      sql: "SELECT count(*) AS order_cnt, sum(amount) AS total_amount\nFROM iceberg.lake.silver_orders\nWHERE user_id = '****************'"
+    }
+  };
+
+  const VIEW_TITLES = {
+    overview: ['治理总览', '资产健康度 + 质量失败 + 保留超期 + 审计异常汇总（GET /api/governance/overview）'],
+    assets: ['资产目录', 'GovernanceCatalog ∪ information_schema + Iceberg 快照指标 · 只读，需要 QUERY 角色'],
+    lineage: ['血缘与保留审计', 'LineageCatalog 声明 + ops.lineage_runs + ops.retention_audit · 需要 QUERY 角色'],
+    audit: ['审计与合规', '事件分页 / 哈希链校验 / 原文保险箱 · 列表需 QUERY 或 AUDITOR，链校验与原文需 AUDITOR'],
+    report: ['合规报告导出', '按时间窗导出审计事件 / 链校验结果 / 原文访问记录（POST /api/audit/report/export）'],
+    config: ['配置回显分级', 'GET /api/config 需 QUERY；内部拓扑仅角色含 BATCH 时回显']
+  };
+
+  const params = new URLSearchParams(location.search);
+  const state = {
+    view: params.get('view') || 'overview',
+    role: params.get('role') || 'viewer',
+    degraded: params.get('degraded') === '1',
+    broken: params.get('broken') === '1',
+    unregistered: params.get('unregistered') === '1',
+    vaultOff: params.get('vaultOff') === '1',
+    lineageTable: 'gold_daily_revenue',
+    lineageOffset: 0,
+    retentionOffset: 0,
+    pageSize: 20,
+    auditFilter: { actor: '', event: '', outcome: '', from: '', to: '' },
+    auditLimit: 100,
+    auditCursor: 0,
+    auditLoaded: 8,
+    selectedEvent: 'ev-9f293e11',
+    vaultReason: 'compliance-review',
+    vaultOpened: false,
+    vaultReads: 0,
+    verifyFrom: fmtUtcDay(NOW - 6*DAY),
+    verifyTo: fmtUtcDay(NOW),
+    verifyResult: null,
+    reportType: 'audit',
+    reportFormat: 'json',
+    reportFrom: fmtUtcDay(NOW - 6*DAY),
+    reportTo: fmtUtcDay(NOW),
+    reportParts: { events: true, verify: true, text: true },
+    reportGenerated: null,
+    cfgRawOpen: false
+  };
+  if (!VIEW_TITLES[state.view]) state.view = 'overview';
+  if (!ROLES[state.role]) state.role = 'viewer';
+
+  const FRESHNESS_TAG = {
+    OK: ['tag ok', '新鲜'], WARN: ['tag warn', '偏旧'],
+    BREACH: ['tag err', '超期'], UNKNOWN: ['tag dim', '无快照']
+  };
+  const SENS_TAG = { PUBLIC: 'dim', INTERNAL: 'blue', SENSITIVE: 'warn', RESTRICTED: 'err' };
+  const OUTCOME_TAG = { success: 'ok', error: 'err', denied: 'warn', cancelled: 'dim' };
+  const tag = (cls, txt) => `<span class="${cls}">${esc(txt)}</span>`;
+
+  /* ===================== 各视图渲染 ===================== */
+  function renderForbidden(route, why) {
+    return `<div class="card"><div class="forbidden">
+      <div class="code">403</div>
+      <h2>AUTH_INSUFFICIENT_ROLE</h2>
+      <p>${esc(why)}。当前角色 <code class="mono">${esc(ROLES[state.role].roles.join(',') || 'none')}</code>；
+      请在上方切换为 <code class="mono">viewer / analyst / operator</code>（持 QUERY）演示已授权视图。</p>
+      <p class="faint mono" style="margin-top:14px">GET ${esc(route)} → 403 · 响应不暴露内部细节</p>
+    </div></div>`;
+  }
+
+  function viewOverview() {
+    const assets = state.unregistered ? ASSETS : ASSETS.filter(a => a.registered);
+    const breach = assets.filter(a => a.freshness === 'BREACH').length;
+    const warn = assets.filter(a => a.freshness === 'WARN').length;
+    const unreg = state.unregistered ? 1 : 0;
+    const chainBanner = state.degraded
+      ? tag('tag warn', '降级：内存缓冲')
+      : state.broken ? tag('tag err', '链断裂') : tag('tag ok', '哈希链连续');
+    const risks = [
+      { lvl: 'err', src: '资产新鲜度', title: 'gold_daily_revenue 超 SLA 82.0h / 26h', detail: 'Iceberg 最近快照 2026-12-21 06:00，ads_daily_revenue 未产出', route: '#/governance' },
+      { lvl: 'warn', src: '资产新鲜度', title: 'silver_orders 偏旧 38.5h / 26h', detail: '落在 1~2×SLA 区间（WARN），dwd_orders_dedup 最近一次成功在 38.5h 前', route: '#/governance' },
+      { lvl: 'err', src: '数据质量', title: 'silver_unique 检查失败 137 行', detail: '最新 run-20261223-0410，证据见数据质量中心', route: '#/governance' },
+      { lvl: 'warn', src: '保留审计', title: 'bronze_orders 2 个分区已进入清理候选窗', detail: 'ret-20261224-0200 已执行；--execute 必须带审批号且过新鲜备份门', route: '#/governance' },
+      { lvl: state.degraded ? 'err' : state.broken ? 'err' : 'ok',
+        src: '审计与链',
+        title: state.degraded ? '共享审计库不可用，当前读内存缓冲（最近 200 条）' : state.broken ? 'lake-svc-01-7d3a 第 1480 条 hash-mismatch' : '近 7 天哈希链校验通过（2 条链 / 1482 行）',
+        detail: state.degraded ? 'degraded=true · source=buffer，恢复后刷新即回到共享库' : state.broken ? '发现断点立即返回，不自动修复；无外部锚点，不宣称防篡改' : '仅检测库内改动；无外部锚点 / WORM，不宣称防篡改',
+        route: '#/audit' }
+    ];
+    if (unreg) risks.unshift({ lvl: 'warn', src: '资产登记', title: 'stg_legacy_orders 未登记', detail: '存在于 information_schema 但 GovernanceCatalog 缺失，责任人与敏感级别未知', route: '#/governance' });
+
+    const assetRows = assets.map(a => `<tr>
+      <td class="mono">${esc(a.table)}</td>
+      <td>${esc(a.owner)}</td>
+      <td>${tag('tag '+(SENS_TAG[a.sensitivity]||'dim'), a.sensitivity)}</td>
+      <td class="mono">${a.freshnessSlaHours || '—'}h</td>
+      <td class="mono">${a.hoursSinceUpdate == null ? '—' : a.hoursSinceUpdate.toFixed(1)+'h'}</td>
+      <td>${tag(FRESHNESS_TAG[a.freshness][0], FRESHNESS_TAG[a.freshness][1])}</td>
+      <td class="mono">${a.fileCount} / ${a.snapshotCount}</td>
+    </tr>`).join('');
+
+    return `<div class="stack">
+      ${!canQuery() ? `<div class="notice warn"><span class="tag warn">403</span><div class="notebody">
+        <span class="title">当前角色无 QUERY</span> — 总览依赖的 <code>/api/governance/**</code> 与 <code>/api/audit</code> 将返回
+        <code>AUTH_INSUFFICIENT_ROLE</code>；下方为演示数据示意，请切换为 viewer / analyst / operator（持 QUERY）查看授权视图。</div></div>` : ''}
+      <div class="notice violet"><span class="plan">FACT · 已实现</span>
+        <div class="notebody"><span class="title">治理总览看板（PRD §3.6 功能 5）</span> — 已落地：
+        <code>GET /api/governance/overview</code> 只读聚合资产健康度 / 质量最新状态 / 保留审计 / 近期审计异常，各子项独立降级并返回 <code>degraded</code> 标记；页面 <code>#/overview</code>。</div>
+      </div>
+      <div class="card">
+        <div class="card-head">
+          <div class="head-left"><span class="card-title">治理健康度总览</span><span class="faint note">口径：SLA 按 Iceberg 快照判；质量/保留/审计取最近状态</span></div>
+          <div class="extra">${chainBanner}<button class="btn" data-act="goto" data-view="assets">查看资产目录 →</button></div>
+        </div>
+        <div class="kpi-row">
+          <div class="kpi dim"><div class="k-label">纳管资产</div><div class="k-value">${assets.length}</div><div class="k-sub">${unreg ? '含 '+unreg+' 张未登记表' : 'GovernanceCatalog 3 张 + 反查'}</div></div>
+          <div class="kpi err"><div class="k-label">新鲜度超期 / 偏旧</div><div class="k-value">${breach} / ${warn}</div><div class="k-sub">BREACH / WARN（SLA 26h）</div></div>
+          <div class="kpi err"><div class="k-label">质量检查失败</div><div class="k-value">1</div><div class="k-sub">silver_unique · 137 行</div></div>
+          <div class="kpi warn"><div class="k-label">保留清理候选</div><div class="k-value">2</div><div class="k-sub">分区 · 18420 行 · 需审批</div></div>
+          <div class="kpi ${state.degraded || state.broken ? 'err' : 'ok'}"><div class="k-label">审计异常</div><div class="k-value">${state.degraded ? '降级' : state.broken ? '断链' : '0'}</div><div class="k-sub">${state.degraded ? 'source=buffer' : state.broken ? 'hash-mismatch' : '近 7 天链连续'}</div></div>
+        </div>
+        <div class="bars">
+          ${[
+            ['bronze_orders', 6.2/26, 'ok', '6.2h / 26h'],
+            ['silver_orders', 38.5/52, 'warn', '38.5h / 26h'],
+            ['gold_daily_revenue', Math.min(1, 82/78), 'err', '82.0h / 26h']
+          ].map(([n, r, cls, txt]) => `<div class="bar-row">
+            <span class="mono">${n}</span>
+            <div class="bar-track"><div class="bar-fill ${cls}" style="width:${Math.round(Math.min(1,r)*100)}%"></div></div>
+            <span class="mono ${cls==='err'?'num-bad':'faint'}" style="text-align:right">${txt}</span>
+          </div>`).join('')}
+          <div class="note faint">进度条 = 距最近快照小时数 / (2×SLA)；超过 SLA 为偏旧（WARN），超过 2×SLA 为超期（BREACH）</div>
+        </div>
+      </div>
+      <div class="split">
+        <div class="card">
+          <div class="card-head"><div class="head-left"><span class="card-title">异常聚合清单</span><span class="tag err">${risks.filter(r=>r.lvl==='err').length} 严重</span><span class="tag warn">${risks.filter(r=>r.lvl==='warn').length} 提醒</span></div></div>
+          <div class="table-wrap"><table>
+            <thead><tr><th>来源</th><th>摘要</th><th>说明</th></tr></thead>
+            <tbody>${risks.map(r => `<tr>
+              <td>${tag('tag '+(r.lvl==='err'?'err':'warn'), r.src)}</td>
+              <td><strong>${esc(r.title)}</strong></td>
+              <td class="muted note">${esc(r.detail)}</td>
+            </tr>`).join('')}</tbody>
+          </table></div>
+        </div>
+        <div class="card">
+          <div class="card-head"><div class="head-left"><span class="card-title">资产新鲜度速览</span><span class="faint note">完整字段见「资产目录」</span></div></div>
+          <div class="table-wrap"><table>
+            <thead><tr><th>表</th><th>负责人</th><th>敏感级别</th><th>SLA</th><th>已更新</th><th>状态</th><th>文件/快照</th></tr></thead>
+            <tbody>${assetRows}</tbody>
+          </table></div>
+          <div class="pager"><span class="faint">资产指标来自 Iceberg 元数据；读失败兜底为空，不阻断总览</span></div>
+        </div>
+      </div>
+    </div>`;
+  }
+
+  function viewAssets() {
+    if (!canQuery()) return renderForbidden('/api/governance/assets', '资产目录需要 QUERY 角色');
+    const list = state.unregistered ? ASSETS : ASSETS.filter(a => a.registered);
+    return `<div class="stack">
+      <div class="card">
+        <div class="card-head">
+          <div class="head-left"><span class="card-title">资产档案</span><span class="fact">FACT</span>
+            <span class="faint note">GovernanceCatalog（档案）∪ information_schema（存在性）∪ Iceberg（快照指标），三者不互相覆盖</span></div>
+          <div class="extra"><span class="tag dim">${list.length} 张</span><button class="btn" data-act="toggle" data-flag="unregistered">${state.unregistered ? '隐藏未登记表' : '模拟未登记表'}</button></div>
+        </div>
+        <div class="table-wrap"><table>
+          <thead><tr>
+            <th>表</th><th>负责人</th><th>业务域</th><th>分层</th><th>敏感级别</th>
+            <th>新鲜度</th><th>保留天数</th><th>SLA</th>
+            <th>文件数</th><th>平均文件大小</th><th>总大小</th><th>快照数</th><th>最近提交</th>
+          </tr></thead>
+          <tbody>${list.map(a => `<tr class="${a.registered ? '' : 'unregistered'}">
+            <td class="mono">${esc(a.table)}<div class="faint note">${esc(a.desc)}</div></td>
+            <td>${a.registered ? esc(a.owner) : tag('tag warn', '未登记')}</td>
+            <td>${esc(a.domain)}</td>
+            <td>${esc(a.layer)}</td>
+            <td>${tag('tag '+(SENS_TAG[a.sensitivity]||'dim'), a.sensitivity)}</td>
+            <td>${tag(FRESHNESS_TAG[a.freshness][0], FRESHNESS_TAG[a.freshness][1])}
+              <div class="faint note mono">${a.hoursSinceUpdate == null ? '无快照' : a.hoursSinceUpdate.toFixed(1)+'h'}</div></td>
+            <td class="mono">${a.retentionDays || '—'}</td>
+            <td class="mono">${a.freshnessSlaHours ? a.freshnessSlaHours+'h' : '—'}</td>
+            <td class="mono">${a.fileCount}</td>
+            <td class="mono">${fmtBytes(a.avgFileSizeBytes)}</td>
+            <td class="mono">${fmtBytes(a.totalSizeBytes)}</td>
+            <td class="mono">${a.snapshotCount}</td>
+            <td class="mono note">${a.lastCommittedMs ? fmtTs(a.lastCommittedMs) : '—'}</td>
+          </tr>`).join('')}</tbody>
+        </table></div>
+        <div class="pager">
+          <span class="faint">接口已返回全部 13 项字段；现有 <code class="mono">GovernanceView.vue</code> 仅展示 6 列，本原型演示补齐后的完整字段（交接说明 §1.2 页面缺口）</span>
+          <span class="tag ok">GET /api/governance/assets · 200</span>
+        </div>
+      </div>
+      <div class="mini-grid">
+        <div class="mini"><h4>三种事实源不互相覆盖</h4>
+          <div class="kv"><span>表是否存在</span><span>information_schema</span></div>
+          <div class="kv"><span>责任人 / 敏感级 / 保留期 / SLA</span><span>GovernanceCatalog</span></div>
+          <div class="kv"><span>多久没更新 / 文件 / 快照</span><span>Iceberg metadata</span></div>
+        </div>
+        <div class="mini"><h4>新鲜度判定（GovernanceAsset.Freshness）</h4>
+          <div class="kv"><span>hours ≤ sla</span><span>OK · 新鲜</span></div>
+          <div class="kv"><span>hours ≤ 2×sla</span><span>WARN · 偏旧</span></div>
+          <div class="kv"><span>hours &gt; 2×sla</span><span>BREACH · 超期</span></div>
+          <div class="kv"><span>无快照 / 未登记</span><span>UNKNOWN · 无快照</span></div>
+        </div>
+        <div class="mini"><h4>敏感级别与脱敏（MaskingCatalog）</h4>
+          <div class="kv"><span>PUBLIC / INTERNAL</span><span>level 1 / 2</span></div>
+          <div class="kv"><span>SENSITIVE / RESTRICTED</span><span>level 3 / 4</span></div>
+          <div class="kv"><span>固定脱敏列</span><span>user_id / order_id / amount</span></div>
+          <div class="kv"><span>按角色放行</span><span>merchant_id（ANALYST 明文）</span></div>
+        </div>
+      </div>
+    </div>`;
+  }
+
+  function viewLineage() {
+    if (!canQuery()) return renderForbidden('/api/governance/lineage', '血缘与保留审计需要 QUERY 角色');
+    const t = state.lineageTable;
+    const d = LINEAGE[t];
+    const runs = d.runs.slice(state.lineageOffset, state.lineageOffset + state.pageSize);
+    const ret = RETENTION.slice(state.retentionOffset, state.retentionOffset + state.pageSize);
+    const node = (n, cls='') => `<span class="node ${cls}">${esc(n)}</span>`;
+    return `<div class="stack">
+      <div class="card">
+        <div class="card-head">
+          <div class="head-left"><span class="card-title">血缘关系</span><span class="fact">FACT</span>
+            <span class="faint note">声明来自转换 SQL 的 @lineage 注释；表名走 LineageCatalog 白名单</span></div>
+          <div class="extra"><span class="field">表</span>
+            <select class="sel" data-act="lineage-table">
+              ${Object.keys(LINEAGE).map(k => `<option value="${k}" ${k===t?'selected':''}>${k}</option>`).join('')}
+            </select>
+          </div>
+        </div>
+        <div class="lineage-flow">
+          <span class="dir-label">上游</span>
+          ${d.upstream.length ? d.upstream.map(n => node(n)).join(' <span class="arrow">→</span> ') : tag('tag dim', '无（源头表）')}
+          <span class="arrow">→</span> ${node(t, 'self')} <span class="arrow">→</span>
+          ${d.downstream.length ? d.downstream.map(n => node(n)).join(' <span class="arrow">→</span> ') : tag('tag dim', '无（终端表）')}
+        </div>
+        <div class="card-body" style="padding-top:0">
+          <div class="note muted" style="margin-bottom:8px">列级声明（一次给全，分页只作用于「最近写入」）</div>
+          ${d.columns.length ? `<div class="table-wrap"><table>
+            <thead><tr><th>来源表</th><th>来源列</th><th>目标表</th><th>目标列</th></tr></thead>
+            <tbody>${d.columns.map(c => `<tr>
+              <td class="mono">${esc(c.sourceTable)}</td><td class="mono">${esc(c.sourceColumn)}</td>
+              <td class="mono">${esc(c.targetTable)}</td><td class="mono">${esc(c.targetColumn)}</td>
+            </tr>`).join('')}</tbody>
+          </table></div>` : `<div class="state-box" style="padding:20px">该表无列级血缘声明</div>`}
+          <div class="note muted" style="margin:14px 0 8px">最近写入（ops.lineage_runs）</div>
+          <div class="table-wrap"><table>
+            <thead><tr><th>run_id</th><th>作业</th><th>快照 ID</th><th>记录时间</th></tr></thead>
+            <tbody>${runs.map(r => `<tr>
+              <td><a class="run-link" href="#">${esc(r.runId)}</a></td>
+              <td class="mono">${esc(r.job)}</td><td class="mono">${esc(r.snapshotId)}</td>
+              <td class="mono">${fmtTs(r.recordedMs)}</td>
+            </tr>`).join('')}</tbody>
+          </table></div>
+          <div class="pager"><span class="faint">共 ${d.runs.length} 条 · limit ${state.pageSize}（服务端夹到 1..100）</span>
+            <div class="pages"><button data-act="lineage-prev" ${state.lineageOffset===0?'disabled':''}>上一页</button><button data-act="lineage-next" ${state.lineageOffset+state.pageSize>=d.runs.length?'disabled':''}>下一页</button></div>
+          </div>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-head">
+          <div class="head-left"><span class="card-title">保留审计</span><span class="fact">FACT</span>
+            <span class="faint note">ops.retention_audit · 执行前后各写一行，dry-run 也留痕</span></div>
+          <div class="extra"><span class="tag dim">${RETENTION.length} 条</span></div>
+        </div>
+        <div class="table-wrap"><table>
+          <thead><tr><th>事件</th><th>表</th><th>模式</th><th>分区</th><th>行数</th><th>run_id</th><th>时间</th><th>详情</th></tr></thead>
+          <tbody>${ret.map(r => `<tr>
+            <td>${tag('tag '+(r.event==='after'?'ok':'dim'), r.event)}</td>
+            <td class="mono">${esc(r.table)}</td>
+            <td>${tag('tag '+(r.dryRun?'warn':'blue'), r.dryRun?'dry-run':'execute')}</td>
+            <td class="mono">${r.partitions}</td><td class="mono">${r.rowCount.toLocaleString()}</td>
+            <td><a class="run-link" href="#">${esc(r.runId)}</a></td>
+            <td class="mono note">${fmtTs(r.auditedMs)}</td>
+            <td class="muted note mono">${esc(r.detail)}</td>
+          </tr>`).join('')}</tbody>
+        </table></div>
+        <div class="pager"><span class="faint">仅 CLI 触发：retention --execute 需 --approval 且过新鲜备份门；audit-retention 仅要求 --approval，不碰业务表</span>
+          <div class="pages"><button data-act="ret-prev" ${state.retentionOffset===0?'disabled':''}>上一页</button><button data-act="ret-next" ${state.retentionOffset+state.pageSize>=RETENTION.length?'disabled':''}>下一页</button></div>
+        </div>
+      </div>
+    </div>`;
+  }
+
+  function auditFiltered() {
+    const f = state.auditFilter;
+    let list = AUDIT_EVENTS.filter(e =>
+      (!f.actor || e.actor.toLowerCase().includes(f.actor.toLowerCase())) &&
+      (!f.event || e.event.toLowerCase().includes(f.event.toLowerCase())) &&
+      (!f.outcome || e.outcome === f.outcome) &&
+      (!f.from || fmtUtcDay(e.at) >= f.from) &&
+      (!f.to || fmtUtcDay(e.at) <= f.to)
+    );
+    return list.slice(0, state.auditLoaded);
+  }
+
+  function viewAudit() {
+    if (!canQuery() && !canAudit()) return renderForbidden('/api/audit', '审计列表需要 QUERY 或 AUDITOR 角色');
+    const f = state.auditFilter;
+    const list = auditFiltered();
+    const sel = AUDIT_EVENTS.find(e => e.id === state.selectedEvent);
+    const degradedBanner = state.degraded ? `<div class="notice warn">
+      <span class="tag warn">降级：内存缓冲</span>
+      <div class="notebody"><span class="title">共享审计库不可用，当前仅显示本实例内存缓冲里的最近事件（最多 200 条，最旧的可能不完整）</span><br/>
+      <code>source=buffer · degraded=true</code>；恢复后刷新即可回到共享库 <code>lake_audit.events</code>。</div>
+    </div>` : '';
+    const roleBanner = `<div class="notice info">
+      <span class="tag blue">权限</span>
+      <div class="notebody">列表 <code>/api/audit</code> 只需 QUERY 或 AUDITOR（只有身份/动作/结果 + SQL 指纹，不含原文）；
+      链校验 <code>/api/audit/verify</code> 与原文调阅 <code>/api/audit/sql/**</code> 必须 <code class="mono">AUDITOR</code>。
+      每次列表查询记 <code>audit.read</code>。</div>
+    </div>`;
+
+    return `<div class="stack">
+      ${roleBanner}${degradedBanner}
+      <div class="split">
+        <div class="card">
+          <div class="card-head">
+            <div class="head-left"><span class="card-title">审计事件</span><span class="fact">FACT</span>
+              ${state.degraded ? tag('tag warn', '降级：内存缓冲') : tag('tag ok', '共享审计库 · db')}</div>
+            <div class="extra">
+              <span class="field">每页</span>
+              <select class="sel" data-act="audit-limit">${[50,100,200,500].map(n=>`<option value="${n}" ${state.auditLimit===n?'selected':''}>${n}</option>`).join('')}</select>
+              <button class="btn" data-act="audit-reset">刷新</button>
+            </div>
+          </div>
+          <div class="filters">
+            <input class="inp" data-act="f-actor" placeholder="actor" value="${esc(f.actor)}" style="width:92px" />
+            <input class="inp" data-act="f-event" placeholder="event" value="${esc(f.event)}" style="width:130px" />
+            <select class="sel" data-act="f-outcome">
+              <option value="">outcome(全部)</option>
+              ${['success','error','denied','cancelled'].map(o=>`<option value="${o}" ${f.outcome===o?'selected':''}>${o}</option>`).join('')}
+            </select>
+            <span class="field">from(UTC)</span><input class="inp" type="date" data-act="f-from" value="${esc(f.from)}" />
+            <span class="field">to(UTC)</span><input class="inp" type="date" data-act="f-to" value="${esc(f.to)}" />
+            <button class="btn on" data-act="audit-query">查询</button>
+            <button class="btn" data-act="audit-reset">重置</button>
+          </div>
+          <div class="table-wrap"><table>
+            <thead><tr><th>时间</th><th>动作</th><th>身份</th><th>结果</th><th>字段（key=value）</th></tr></thead>
+            <tbody>${list.length ? list.map(e => `<tr class="${e.id===state.selectedEvent?'sel':''}" data-act="sel-event" data-id="${e.id}">
+              <td class="mono note" style="white-space:nowrap">${fmtTs(e.at)}</td>
+              <td class="mono" style="white-space:nowrap">${esc(e.event)}</td>
+              <td style="white-space:nowrap">${esc(e.actor)}</td>
+              <td>${tag('tag '+(OUTCOME_TAG[e.outcome]||'dim'), e.outcome)}</td>
+              <td><span class="fields" title="${esc(e.fields)}">${esc(e.fields)}</span></td>
+            </tr>`).join('') : `<tr><td colspan="5"><div class="state-box">没有匹配的审计事件</div></td></tr>`}</tbody>
+          </table></div>
+          <div class="pager">
+            <span class="faint">已加载 ${list.length} 条 · keyset 游标 <code>(at_ms, event_id)</code> · 单页跨度上限 90 天</span>
+            <button class="btn" data-act="audit-more" ${list.length>=AUDIT_EVENTS.length?'disabled':''}>加载下一页</button>
+          </div>
+        </div>
+        <div class="stack">
+          <div class="card">
+            <div class="card-head"><div class="head-left"><span class="card-title">事件详情</span>${sel?tag('tag dim', sel.id):''}</div></div>
+            ${sel ? `<div class="card-body"><dl class="kv-list">
+              <dt>时间</dt><dd class="mono">${fmtTs(sel.at)}</dd>
+              <dt>身份 / 角色</dt><dd>${esc(sel.actor)} <span class="faint mono">(${sel.fields.match(/roles=[^ ]+/)?.[0] || '—'})</span></dd>
+              <dt>事件 ID</dt><dd class="mono">${esc(sel.id)} <button class="btn text" data-act="copy" data-text="${sel.id}">复制</button></dd>
+              <dt>事件 / 结果</dt><dd><span class="mono">${esc(sel.event)}</span> ${tag('tag '+(OUTCOME_TAG[sel.outcome]||'dim'), sel.outcome)}</dd>
+              <dt>链 / 序号</dt><dd class="mono">${esc(sel.chainId)} #${sel.seq}</dd>
+              <dt>SQL 指纹</dt><dd class="mono">${esc(sel.fields.match(/sql_fp=[^ ]+/)?.[0]?.slice(7) || '—')}</dd>
+            </dl>
+            <div class="note muted" style="margin:12px 0 6px">全部 fields（写入时经 sanitize 防伪造 key=value）</div>
+            <div class="code">${esc(sel.fields)}</div></div>` : `<div class="state-box">点击左侧事件查看详情</div>`}
+          </div>
+          <div class="card">
+            <div class="card-head">
+              <div class="head-left"><span class="card-title">查询原文保险箱</span><span class="tag warn">需 AUDITOR · 每次读取留痕</span></div>
+            </div>
+            <div class="card-body">
+              <div class="field" style="margin-bottom:10px">调阅理由
+                <input class="inp" data-act="vault-reason" value="${esc(state.vaultReason)}" style="width:170px" />
+                <span class="faint note">原样记入 audit.text_access.reason</span>
+              </div>
+              <div class="extra">
+                <button class="btn on" data-act="vault-fetch" ${!sel?'disabled':''}>调阅原文</button>
+                <span class="faint note mono">Cache-Control: no-store</span>
+              </div>
+              ${state.vaultOpened && sel ? vaultHtml(sel) : `<div class="notice ${state.vaultOff?'warn':'info'}" style="margin:12px 0 0">
+                <div class="notebody">${state.vaultOff
+                  ? '<span class="title">保险箱未开启</span> — <code>lake.audit.sql-capture-enabled=false</code>（默认），调阅将返回 404 <code>AUDIT_SQL_TEXT_NOT_FOUND</code>。'
+                  : '仅 <code>query.submit</code> 等写入原文的事件可调阅（本原型内置 2 条）；其它事件返回 404。开启保险箱需 <code>LAKE_AUDIT_KEY</code>（AES-256），缺失则启动失败（fail closed）。'}</div>
+              </div>`}
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-head">
+          <div class="head-left"><span class="card-title">哈希链校验</span><span class="fact">FACT</span>
+            <span class="faint note">补齐：api.js 已封装 auditVerify()，AuditView.vue 尚未接入入口（交接说明 §1.2）</span></div>
+          <div class="extra">
+            <span class="field">from(UTC)</span><input class="inp" type="date" data-act="v-from" value="${esc(state.verifyFrom)}" />
+            <span class="field">to(UTC)</span><input class="inp" type="date" data-act="v-to" value="${esc(state.verifyTo)}" />
+            <button class="btn on" data-act="verify-run">执行校验</button>
+          </div>
+        </div>
+        <div class="card-body">${renderVerify()}</div>
+      </div>
+    </div>`;
+  }
+
+  function renderVerify() {
+    const from = Date.parse(state.verifyFrom + 'T00:00:00Z');
+    const to = Date.parse(state.verifyTo + 'T00:00:00Z');
+    if (from > to) return `<div class="notice err" style="margin:0"><div class="notebody"><span class="title">400 AUDIT_RANGE_TOO_WIDE</span> — from 不得晚于 to。</div></div>`;
+    if ((to - from) / DAY > 366) return `<div class="notice err" style="margin:0"><div class="notebody"><span class="title">400 AUDIT_RANGE_TOO_WIDE</span> — 链校验窗口上限 366 天，请分段校验。</div></div>`;
+    if (!canAudit()) return `<div class="notice warn" style="margin:0"><div class="notebody"><span class="title">403 AUTH_INSUFFICIENT_ROLE</span> — <code>GET /api/audit/verify</code> 需 <code>AUDITOR</code>；请在上方切换为 <code>auditor</code>。对应 CLI：<code>bin/audit-verify.sh</code>（0 连续 / 4 断链）。</div></div>`;
+    if (!state.verifyResult) return `<div class="note muted">默认近 7 天（UTC），上限 366 天。按 <code>chain_id</code> 逐链、<code>seq</code> 逐条重算，依次检查 <code>seq-gap</code> / <code>prev-hash-mismatch</code> / <code>hash-mismatch</code> / <code>fields-mismatch</code>；发现断点立即返回，不自动修复。</div>`;
+    if (state.broken) return `<div class="notice err" style="margin:0"><div class="notebody">
+      <span class="title">校验失败 · 发现首个断点（ok=false）</span><br/>
+      <code>chainId=lake-svc-01-7d3a · seq=1480 · reason=hash-mismatch</code><br/>
+      <code>expectedHash=${hash('expected-1480')}</code><br/>
+      <code>actualHash=${hash('actual-1480')}</code><br/>
+      <span class="muted">CLI <code>bin/audit-verify.sh</code> 以退出码 4 结束。窗口首条会先用 <code>seq-1</code> 或 <code>audit.purged</code> 的 (last_seq, last_hash) 对齐清理边界，都没有则判链头被删。</span>
+    </div></div>`;
+    return `<div class="notice info" style="margin:0"><div class="notebody">
+      <span class="title">校验通过 · 哈希链连续（ok=true）</span> — chainsChecked=2 · rowsChecked=1482 · 窗口 ${esc(state.verifyFrom)} ~ ${esc(state.verifyTo)}（UTC）<br/>
+      <span class="warn">能力边界：没有外部锚点 / WORM，仅能发现「库内被改」；拥有数据库超级用户可整条链重算，因此不能对外宣称防篡改。</span>
+    </div></div>`;
+  }
+
+  function vaultHtml(e) {
+    if (!canAudit()) return `<div class="notice warn" style="margin:12px 0 0"><div class="notebody">
+      <span class="title">403 AUTH_INSUFFICIENT_ROLE</span> — 原文调阅需 <code>AUDITOR</code>。请以 <code>auditor/auditor</code> 重新登录并清除浏览器旧凭据。</div></div>`;
+    if (state.vaultOff || !VAULT[e.id]) return `<div class="notice warn" style="margin:12px 0 0"><div class="notebody">
+      <span class="title">404 AUDIT_SQL_TEXT_NOT_FOUND</span> — ${state.vaultOff ? '原文保险箱未开启（<code>lake.audit.sql-capture-enabled=false</code>）' : '这条事件没有原文记录，或已过期'}。每次调阅尝试同样会留痕。</div></div>`;
+    const v = VAULT[e.id];
+    return `<div style="margin-top:12px">
+      <div class="extra" style="margin-bottom:8px">
+        ${tag('tag '+(v.redacted?'warn':'err'), v.redacted?'已脱敏':'未脱敏')}
+        ${tag('tag dim', 'key_id='+v.key_id)}
+        <span class="faint note mono">client_ip=${v.client_ip}</span>
+        <span class="faint note mono">留存至 ${fmtTs(v.expires_at)}</span>
+        ${tag('tag '+(v.legal_hold?'ok':'dim'), v.legal_hold?'法律保全中':'未保全')}
+        ${tag('tag blue', 'audit.text_access ×'+state.vaultReads+' · reason='+state.vaultReason)}
+      </div>
+      <div class="code">${esc(v.sql)}</div>
+      <div class="extra" style="margin-top:8px">
+        <button class="btn" data-act="hold-toggle" data-id="${e.id}">${v.legal_hold?'解除法律保全':'置位法律保全'}</button>
+        <button class="btn" data-act="vault-fetch">重新调阅（再记 audit.text_access）</button>
+        <button class="btn text" data-act="copy" data-text="${esc(v.sql)}">复制 SQL</button>
+      </div>
+      <div class="note faint" style="margin-top:6px">保全写 <code>audit.text_hold</code>；<code>legal_hold=true</code> 不被 TTL 清理；响应头 <code>Cache-Control: no-store</code>。</div>
+    </div>`;
+  }
+
+  function viewReport() {
+    const days = Math.round((Date.parse(state.reportTo+'T00:00:00Z') - Date.parse(state.reportFrom+'T00:00:00Z'))/DAY) + 1;
+    const types = { events: '审计事件明细', verify: '哈希链校验结果', text: '原文访问记录' };
+    const chosen = Object.entries(state.reportParts).filter(([,on])=>on).map(([k])=>types[k]);
+    const rows = chosen.length ? [
+      ['审计事件明细', '事件时间 / 身份 / 动作 / 结果 / sql_fp / event_id / client_ip', 'AuditEventStore 按 90 天分段读取'],
+      ['哈希链校验结果', '窗口 / ok / chainsChecked / rowsChecked / 首个断点', 'AuditChainService.verify（≤ 366 天，不受行数上限影响）'],
+      ['原文访问记录', 'event_id / actor / reason / client_ip / redacted / key_id', 'audit.text_access 事件（仅元信息，不含 SQL 原文）']
+    ].filter(r => chosen.includes(r[0])) : [];
+    return `<div class="stack">
+      ${!canAudit() ? `<div class="notice warn"><span class="tag warn">403</span><div class="notebody">
+        <span class="title">当前角色无 AUDITOR</span> — <code>POST /api/audit/report/export</code> 与 <code>GET /api/audit/verify</code> 将返回 <code>AUTH_INSUFFICIENT_ROLE</code>；请切换为 auditor 查看授权视图。</div></div>` : ''}
+      <div class="notice violet"><span class="plan">FACT · 已实现</span>
+        <div class="notebody"><span class="title">合规报告导出（PRD §3.6 功能 6）</span> — 已落地：<code>POST /api/audit/report/export</code>（需 AUDITOR，窗口 ≤ 366 天，<code>json / html / xlsx</code>，不含 SQL 原文）；每次导出记 <code>audit.report.export</code>（高价值事件同步写，不写 <code>audit.read</code>）。</div>
+      </div>
+      <div class="report-layout">
+        <div class="card">
+          <div class="card-head"><div class="head-left"><span class="card-title">导出参数</span></div></div>
+          <div class="form-stack">
+            <div class="form-item"><label>时间窗（UTC 日标签）</label>
+              <div class="extra"><input class="inp" type="date" data-act="r-from" value="${esc(state.reportFrom)}" /><span>~</span><input class="inp" type="date" data-act="r-to" value="${esc(state.reportTo)}" /></div>
+              <span class="hint">共 ${days>0?days:0} 天 · 审计明细单次查询跨度上限 90 天，链校验上限 366 天</span>
+            </div>
+            <div class="form-item"><label>报告内容</label>
+              <label class="check-row"><input type="checkbox" data-act="rp-events" ${state.reportParts.events?'checked':''}/> 审计事件明细</label>
+              <label class="check-row"><input type="checkbox" data-act="rp-verify" ${state.reportParts.verify?'checked':''}/> 哈希链校验结果</label>
+              <label class="check-row"><input type="checkbox" data-act="rp-text" ${state.reportParts.text?'checked':''}/> 原文访问记录（audit.text_access）</label>
+              <span class="hint">原文 SQL 不进入报告，避免二次扩散；仅包含调阅理由与元信息</span>
+            </div>
+            <div class="form-item"><label>导出格式</label>
+              <div class="seg">${['json','html','xlsx'].map(x=>`<button data-act="r-format" data-val="${x}" class="${state.reportFormat===x?'on':''}">${x}</button>`).join('')}</div>
+              <span class="hint">不含 CSV 一次性导出产物</span>
+            </div>
+            <button class="btn on" data-act="r-generate" ${days<=0||!chosen.length?'disabled':''}>预览 / 生成报告</button>
+          </div>
+        </div>
+        <div class="stack">
+          <div class="card">
+            <div class="card-head"><div class="head-left"><span class="card-title">内容清单与口径</span>${days>366?tag('tag err','窗口超 366 天'):days>90?tag('tag warn','明细需分段'):tag('tag ok','窗口合法')}</div></div>
+            <div class="table-wrap"><table>
+              <thead><tr><th>章节</th><th>字段</th><th>数据来源</th></tr></thead>
+              <tbody>${rows.length?rows.map(r=>`<tr><td>${esc(r[0])}</td><td class="muted">${esc(r[1])}</td><td class="mono note">${esc(r[2])}</td></tr>`).join(''):`<tr><td colspan="3"><div class="state-box">请至少选择一个章节</div></td></tr>`}</tbody>
+            </table></div>
+            <div class="pager"><span class="faint">事件明细 / 原文访问记录单章节各上限 5000 行，任一超出即截断并标 <code>X-Truncated: true</code>；每次导出记 <code>audit.report.export</code>（不写 <code>audit.read</code>）</span></div>
+          </div>
+          <div class="card">
+            <div class="card-head"><div class="head-left"><span class="card-title">生成结果</span></div></div>
+            <div class="card-body">${state.reportGenerated ? `
+              <div class="notice info" style="margin:0 0 10px"><div class="notebody"><span class="title">已生成合规报告（模拟）</span> — 窗口 ${esc(state.reportFrom)} ~ ${esc(state.reportTo)} · 格式 <code class="mono">${esc(state.reportFormat)}</code> · 章节：${esc(chosen.join(' / '))}</div></div>
+              <div class="code">${esc(state.reportGenerated)}</div>` : `<div class="state-box">配置好参数后点「预览 / 生成报告」</div>`}</div>
+          </div>
+        </div>
+      </div>
+    </div>`;
+  }
+
+  function buildConfig() {
+    const base = {
+      catalog: 'iceberg', database: 'lake',
+      display: { zone: 'Asia/Shanghai', offsetMinutes: 480 },
+      query: { maxRows: 1000, timeoutSeconds: 60, allowWrites: false },
+      batch: {
+        enabled: true, allowedJobs: 6,
+        jobs: ['ingest_orders', 'dwd_orders_dedup', 'ads_daily_revenue', 'retention', 'audit-retention', 'quality_check'],
+        dependencies: { ads_daily_revenue: ['dwd_orders_dedup'] }
+      }
+    };
+    const topo = {
+      'query.poolSize': 8,
+      'batch.commandTemplate': 'spark-submit --class {mainClass} ...',
+      'batch.ingestSource': '/data/incoming/orders',
+      platform: 'lakehouse-local (Spark 3.5 · Iceberg 1.6 · Trino 460)',
+      warehouse: '/home/leishu/IdeaProjects/data-demo/warehouse',
+      writeMode: 'overwrite',
+      trinoUrl: 'jdbc:trino://127.0.0.1:8080/iceberg/lake'
+    };
+    return canBatch() ? Object.assign({}, base, topo) : base;
+  }
+
+  function viewConfig() {
+    if (!canQuery()) return renderForbidden('/api/config', 'GET /api/config 需要 QUERY 角色（纯 OPS 与默认 admin 返回 403）');
+    const cfg = buildConfig();
+    const hasTopo = Boolean(cfg.trinoUrl || cfg.platform);
+    const raw = JSON.stringify(cfg, null, 2);
+    return `<div class="stack">
+      <div class="card">
+        <div class="card-head">
+          <div class="head-left"><span class="card-title">生效配置</span><span class="fact">FACT</span>
+            ${hasTopo ? tag('tag ok', '含内部拓扑（BATCH）') : tag('tag warn', '已隐藏内部拓扑（仅 QUERY）')}</div>
+          <div class="extra"><span class="tag dim">${esc(ROLES[state.role].label)}</span></div>
+        </div>
+        <div class="card-body">
+          ${!hasTopo ? `<div class="notice info" style="margin:0 0 14px"><div class="notebody">
+            <span class="title">连接地址与连接池只有 BATCH 角色可见</span><br/>
+            产品确认（2026-12-23）：<code>/api/config</code> 要求 QUERY；仅角色含 <code>BATCH</code> 时回显 <code>trinoUrl</code> / <code>warehouse</code> /
+            <code>platform</code> / <code>query.poolSize</code> / <code>batch.commandTemplate</code> / <code>batch.ingestSource</code>；纯 OPS 与默认 admin 因无 QUERY 返回 403。保持现实现。</div></div>` : ''}
+          <div class="mini-grid">
+            <div class="mini"><h4>存储与 catalog</h4>
+              <div class="kv"><span>catalog</span><span>${esc(cfg.catalog)}</span></div>
+              <div class="kv"><span>database</span><span>${esc(cfg.database)}</span></div>
+              <div class="kv"><span>display.zone</span><span>${esc(cfg.display.zone)}</span></div>
+              ${hasTopo ? `<div class="kv"><span>warehouse</span><span>${esc(cfg.warehouse)}</span></div>
+              <div class="kv"><span>writeMode</span><span>${esc(cfg.writeMode)}</span></div>` : ''}
+            </div>
+            <div class="mini"><h4>Trino 连接</h4>
+              ${hasTopo ? `<div class="kv"><span>trinoUrl</span><span>${esc(cfg.trinoUrl)}</span></div>
+              <div class="kv"><span>query.poolSize</span><span>${cfg['query.poolSize']}</span></div>` : `<div class="faint note">连接地址与连接池已按角色隐藏</div>`}
+              <div class="kv"><span>query.maxRows</span><span>${cfg.query.maxRows}</span></div>
+              <div class="kv"><span>query.timeoutSeconds</span><span>${cfg.query.timeoutSeconds}</span></div>
+              <div class="kv"><span>query.allowWrites</span><span>${cfg.query.allowWrites}</span></div>
+            </div>
+            <div class="mini"><h4>作业编排</h4>
+              <div class="kv"><span>batch.enabled</span><span>${cfg.batch.enabled}</span></div>
+              <div class="kv"><span>allowedJobs</span><span>${cfg.batch.allowedJobs}</span></div>
+              ${hasTopo ? `<div class="kv"><span>commandTemplate</span><span>${esc(cfg['batch.commandTemplate'])}</span></div>` : ''}
+              <div class="kv"><span>作业卡片</span><span>${cfg.batch.jobs.length} 项</span></div>
+            </div>
+          </div>
+          ${hasTopo ? `<div class="mini" style="margin-top:12px"><h4>平台配置卡片（仅 BATCH 可见）</h4><div class="kv"><span>platform</span><span>${esc(cfg.platform)}</span></div></div>` : ''}
+          <div style="margin-top:14px">
+            <button class="btn" data-act="cfg-raw">${state.cfgRawOpen ? '收起' : '展开'} GET /api/config 原始响应</button>
+            ${state.cfgRawOpen ? `<div class="code" style="margin-top:8px">${esc(raw)}</div>` : ''}
+          </div>
+        </div>
+      </div>
+      <div class="mini-grid">
+        <div class="mini"><h4>角色 → 拓扑回显</h4>
+          <div class="kv"><span>viewer (QUERY)</span><span>无拓扑</span></div>
+          <div class="kv"><span>analyst (QUERY,ANALYST)</span><span>无拓扑</span></div>
+          <div class="kv"><span>operator (QUERY,BATCH)</span><span>含拓扑</span></div>
+          <div class="kv"><span>auditor (AUDITOR)</span><span>403 无 QUERY</span></div>
+          <div class="kv"><span>admin (BATCH,OPS)</span><span>403 无 QUERY</span></div>
+        </div>
+        <div class="mini"><h4>安全基座（支撑能力）</h4>
+          <div class="kv"><span>鉴权</span><span>local Basic / external 头</span></div>
+          <div class="kv"><span>限速</span><span>账号+IP / IP 60s 5 次 429</span></div>
+          <div class="kv"><span>安全头</span><span>CSP / nosniff / DENY</span></div>
+          <div class="kv"><span>可信代理</span><span>默认不信任任何代理</span></div>
+        </div>
+        <div class="mini"><h4>CLI 门禁</h4>
+          <div class="kv"><span>bin/audit-verify.sh</span><span>0 连续 / 4 断链</span></div>
+          <div class="kv"><span>bin/audit-append-only-check.sh</span><span>需 audit-roles</span></div>
+          <div class="kv"><span>bin/security-smoke.sh</span><span>401/403/429/安全头</span></div>
+        </div>
+      </div>
+    </div>`;
+  }
+
+  function render() {
+    document.querySelectorAll('.demo-btn[data-view]').forEach(b => b.classList.toggle('on', b.dataset.view === state.view));
+    document.querySelectorAll('.demo-btn[data-role]').forEach(b => b.classList.toggle('on', b.dataset.role === state.role));
+    document.querySelectorAll('.demo-btn[data-flag]').forEach(b => b.classList.toggle('on', Boolean(state[b.dataset.flag])));
+    document.getElementById('roleChip').textContent = ROLES[state.role].label;
+    document.getElementById('topbar-title').textContent = VIEW_TITLES[state.view][0];
+    document.getElementById('topbar-sub').textContent = VIEW_TITLES[state.view][1];
+    const flags = [];
+    if (state.degraded) flags.push('degraded=1');
+    if (state.broken) flags.push('broken=1');
+    if (state.unregistered) flags.push('unregistered=1');
+    if (state.vaultOff) flags.push('vaultOff=1');
+    document.getElementById('state-note').textContent = `?view=${state.view}&role=${state.role}` + (flags.length ? '&' + flags.join('&') : '');
+    const root = document.getElementById('viewRoot');
+    root.innerHTML = ({
+      overview: viewOverview, assets: viewAssets, lineage: viewLineage,
+      audit: viewAudit, report: viewReport, config: viewConfig
+    })[state.view]();
+    if (render.lastView !== state.view) { root.scrollTop = 0; render.lastView = state.view; }
+  }
+
+  /* ===================== 事件绑定 ===================== */
+  document.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-act]');
+    if (!btn) return;
+    const act = btn.dataset.act;
+    switch (act) {
+      case 'goto': state.view = btn.dataset.view; render(); break;
+      case 'toggle': state[btn.dataset.flag] = !state[btn.dataset.flag]; render(); break;
+      case 'lineage-prev': state.lineageOffset = Math.max(0, state.lineageOffset - state.pageSize); render(); break;
+      case 'lineage-next': state.lineageOffset += state.pageSize; render(); break;
+      case 'ret-prev': state.retentionOffset = Math.max(0, state.retentionOffset - state.pageSize); render(); break;
+      case 'ret-next': state.retentionOffset += state.pageSize; render(); break;
+      case 'sel-event': state.selectedEvent = btn.dataset.id; state.vaultOpened = false; render(); break;
+      case 'audit-query':
+        state.auditLoaded = Math.min(8, AUDIT_EVENTS.length);
+        render(); break;
+      case 'audit-reset':
+        state.auditFilter = { actor:'', event:'', outcome:'', from:'', to:'' };
+        state.auditLoaded = 8; state.auditCursor = 0; render(); break;
+      case 'audit-more': state.auditLoaded += 4; render(); break;
+      case 'vault-fetch': state.vaultOpened = true; state.vaultReads += 1; render(); break;
+      case 'hold-toggle': {
+        const v = VAULT[btn.dataset.id];
+        if (v) v.legal_hold = !v.legal_hold;
+        render(); break;
+      }
+      case 'verify-run': state.verifyResult = true; render(); break;
+      case 'r-format': state.reportFormat = btn.dataset.val; render(); break;
+      case 'r-generate': {
+        const rows = [];
+        if (state.reportParts.events) rows.push(`events: ${AUDIT_EVENTS.length} rows (keyset paginated, <=90d/query)`);
+        if (state.reportParts.verify) rows.push(`verify: ok=${!state.broken} chainsChecked=2 rowsChecked=1482`);
+        if (state.reportParts.text) rows.push(`text_access: ${AUDIT_EVENTS.filter(e=>e.event==='audit.text_access').length} rows`);
+        state.reportGenerated = `report_${state.reportFrom}_${state.reportTo}.${state.reportFormat}\n` + rows.join('\n');
+        render(); break;
+      }
+      case 'cfg-raw': state.cfgRawOpen = !state.cfgRawOpen; render(); break;
+      case 'copy':
+        if (navigator.clipboard) navigator.clipboard.writeText(btn.dataset.text || '').catch(()=>{});
+        btn.textContent = '已复制';
+        setTimeout(() => { btn.textContent = '复制'; }, 1200);
+        break;
+    }
+  });
+
+  document.querySelectorAll('.demo-btn[data-view]').forEach(btn =>
+    btn.addEventListener('click', () => { state.view = btn.dataset.view; render(); }));
+  document.querySelectorAll('.demo-btn[data-role]').forEach(btn =>
+    btn.addEventListener('click', () => { state.role = btn.dataset.role; render(); }));
+  document.querySelectorAll('.demo-btn[data-flag]').forEach(btn =>
+    btn.addEventListener('click', () => { state[btn.dataset.flag] = !state[btn.dataset.flag]; render(); }));
+  document.querySelectorAll('.rp-nav-item').forEach(a =>
+    a.addEventListener('click', (e) => e.preventDefault()));
+
+  document.addEventListener('input', (e) => {
+    const el = e.target.closest('[data-act]');
+    if (!el) return;
+    const act = el.dataset.act;
+    if (act === 'f-actor') { state.auditFilter.actor = el.value; state.auditLoaded = 8; renderKeepFocus(el); }
+    else if (act === 'f-event') { state.auditFilter.event = el.value; state.auditLoaded = 8; renderKeepFocus(el); }
+    else if (act === 'f-from') { state.auditFilter.from = el.value; render(); }
+    else if (act === 'f-to') { state.auditFilter.to = el.value; render(); }
+    else if (act === 'v-from') { state.verifyFrom = el.value; render(); }
+    else if (act === 'v-to') { state.verifyTo = el.value; render(); }
+    else if (act === 'vault-reason') { state.vaultReason = el.value; }
+    else if (act === 'r-from') { state.reportFrom = el.value; render(); }
+    else if (act === 'r-to') { state.reportTo = el.value; render(); }
+  });
+  document.addEventListener('change', (e) => {
+    const el = e.target.closest('[data-act]');
+    if (!el) return;
+    const act = el.dataset.act;
+    if (act === 'lineage-table') { state.lineageTable = el.value; state.lineageOffset = 0; render(); }
+    else if (act === 'f-outcome') { state.auditFilter.outcome = el.value; render(); }
+    else if (act === 'audit-limit') { state.auditLimit = Number(el.value); render(); }
+    else if (act === 'rp-events') { state.reportParts.events = el.checked; render(); }
+    else if (act === 'rp-verify') { state.reportParts.verify = el.checked; render(); }
+    else if (act === 'rp-text') { state.reportParts.text = el.checked; render(); }
+  });
+  function renderKeepFocus(el) {
+    const start = el.selectionStart;
+    render();
+    const again = document.querySelector(`[data-act="${el.dataset.act}"]`);
+    if (again) { again.focus(); try { again.setSelectionRange(start, start); } catch (_) {} }
+  }
+
+  render();
+</script>
+</body>
+</html>

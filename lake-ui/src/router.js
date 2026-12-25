@@ -8,6 +8,8 @@ import ReportView from './views/ReportView.vue'
 import AuditView from './views/AuditView.vue'
 import PipelineView from './views/PipelineView.vue'
 import GovernanceView from './views/GovernanceView.vue'
+import OverviewView from './views/OverviewView.vue'
+import ComplianceReportView from './views/ComplianceReportView.vue'
 import ConfigView from './views/ConfigView.vue'
 
 // hash 模式：被 Spring Boot 当静态资源托管时不需要服务端做 history fallback
@@ -56,6 +58,18 @@ const router = createRouter({
       name: 'pipeline',
       component: PipelineView,
       meta: { title: '数据到达与处理监控', subtitle: '按业务日看上游到达、四层处理与对账缺口' }
+    },
+    {
+      path: '/compliance-report',
+      name: 'compliance-report',
+      component: ComplianceReportView,
+      meta: { title: '合规报告', subtitle: '按 UTC 时间窗导出审计事件、链校验结果与原文访问记录（需 AUDITOR）' }
+    },
+    {
+      path: '/overview',
+      name: 'overview',
+      component: OverviewView,
+      meta: { title: '治理总览', subtitle: '资产健康度、质量失败、保留超期与审计异常的单一汇总视图' }
     },
     {
       path: '/governance',

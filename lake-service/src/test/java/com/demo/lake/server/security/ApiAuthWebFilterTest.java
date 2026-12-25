@@ -55,6 +55,7 @@ class ApiAuthWebFilterTest {
         assertEquals(List.of("QUERY"), ApiAuthWebFilter.requiredRoles("/api/semantics/export", HttpMethod.POST));
         assertEquals(List.of("QUERY"), ApiAuthWebFilter.requiredRoles("/api/config", HttpMethod.GET));
         assertEquals(List.of("QUERY"), ApiAuthWebFilter.requiredRoles("/api/governance/assets", HttpMethod.GET));
+        assertEquals(List.of("QUERY"), ApiAuthWebFilter.requiredRoles("/api/governance/overview", HttpMethod.GET));
         // 质量阈值：读配置 QUERY，改阈值/恢复默认 BATCH
         assertEquals(List.of("QUERY"), ApiAuthWebFilter.requiredRoles("/api/governance/dq/thresholds", HttpMethod.GET));
         assertEquals(List.of("BATCH"),
@@ -86,6 +87,8 @@ class ApiAuthWebFilterTest {
         assertEquals(List.of("OPS"), ApiAuthWebFilter.requiredRoles("/actuator/loggers", HttpMethod.POST));
         assertEquals(List.of("OPS"), ApiAuthWebFilter.requiredRoles("/actuator/loggers/com.demo.lake", HttpMethod.POST));
         assertEquals(List.of("AUDITOR"), ApiAuthWebFilter.requiredRoles("/api/audit/sql/abc", HttpMethod.GET));
+        assertEquals(List.of("AUDITOR"),
+                ApiAuthWebFilter.requiredRoles("/api/audit/report/export", HttpMethod.POST));
         // 事件列表同时放 QUERY / AUDITOR：auditor 只有 AUDITOR 角色，也要能看列表
         assertEquals(List.of("QUERY", "AUDITOR"), ApiAuthWebFilter.requiredRoles("/api/audit", HttpMethod.GET));
         assertTrue(ApiAuthWebFilter.requiredRoles("/api/unknown", HttpMethod.GET).isEmpty());

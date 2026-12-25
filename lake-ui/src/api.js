@@ -226,6 +226,8 @@ export const api = {
     request('/api/query/templates/render', { method: 'POST', body: payload }),
   tables: () => request('/api/tables'),
   governanceAssets: () => request('/api/governance/assets'),
+  /** 治理总览聚合：资产健康度 + 质量失败 + 保留超期 + 审计异常，各子项独立降级 */
+  governanceOverview: () => request('/api/governance/overview'),
   // 治理页三张表走服务端分页（offset/limit + total），信封字段见 GovernanceController
   dqResults: ({ limit = 50, offset = 0, failedOnly = false } = {}) =>
     request(`/api/governance/dq?limit=${limit}&offset=${offset}&failedOnly=${failedOnly}`),
@@ -345,7 +347,10 @@ export const api = {
   auditText: (eventId, reason = 'compliance-review') =>
     request(`/api/audit/sql/${encodeURIComponent(eventId)}?reason=${encodeURIComponent(reason)}`),
   auditHold: (eventId, hold) =>
-    request(`/api/audit/sql/${encodeURIComponent(eventId)}/hold?hold=${hold}`, { method: 'POST' })
+    request(`/api/audit/sql/${encodeURIComponent(eventId)}/hold?hold=${hold}`, { method: 'POST' }),
+  /** 合规报告导出（需 AUDITOR）：返回 { blob, filename, truncated } */
+  auditReportExport: (payload) =>
+    requestDownload('/api/audit/report/export', payload, 'compliance-report.json')
 }
 
 /**

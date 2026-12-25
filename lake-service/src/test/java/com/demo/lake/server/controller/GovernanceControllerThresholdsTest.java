@@ -56,7 +56,7 @@ class GovernanceControllerThresholdsTest {
     void 列表修改与恢复默认接口转交服务层() {
         List<String> calls = new ArrayList<>();
         GovernanceController controller = new GovernanceController(
-                null, null, null, null, null, stub(calls));
+                null, null, null, null, null, stub(calls), null);
 
         assertEquals(2, controller.dqThresholds().block().size());
         controller.updateDqThreshold("silver_unique",
@@ -73,7 +73,7 @@ class GovernanceControllerThresholdsTest {
     void 恢复默认理由允许为空并原样透传() {
         List<String> calls = new ArrayList<>();
         GovernanceController controller = new GovernanceController(
-                null, null, null, null, null, stub(calls));
+                null, null, null, null, null, stub(calls), null);
 
         controller.resetDqThreshold("silver_unique", "", null, null).block();
 

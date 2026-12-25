@@ -269,6 +269,9 @@ class ApiAuthWebFilterContractTest {
         assertEquals(List.of("AUDITOR"), ApiAuthWebFilter.requiredRoles("/api/audit/verify", null));
         assertEquals(List.of("QUERY", "AUDITOR"), ApiAuthWebFilter.requiredRoles("/api/audit", null));
         assertEquals(List.of("AUDITOR"), ApiAuthWebFilter.requiredRoles("/api/audit/sql/abc", null));
+        assertEquals(List.of("AUDITOR"),
+                ApiAuthWebFilter.requiredRoles("/api/audit/report/export",
+                        org.springframework.http.HttpMethod.POST));
     }
 
     @Test

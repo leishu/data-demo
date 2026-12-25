@@ -112,6 +112,22 @@ class GovernanceMetricsTest {
                 .tag("owner", "数据平台组").gauge().value());
     }
 
+
+    @Test
+    void 质量空值按无法判定计为失败gauge() {
+        SimpleMeterRegistry registry = new SimpleMeterRegistry();
+        DqResultView undecidable = new DqResultView("run-1", "1", "silver_unique", "DAY", "ERROR",
+                null, 0.0, "实测缺失", 1L, DAY, false);
+        GovernanceMetrics metrics = metrics(registry, icebergWith(Map.of()), dqWith(List.of(undecidable)));
+
+        metrics.collect();
+
+        assertEquals(1.0, registry.get(GovernanceMetrics.DQ_FAILED)
+                .tag("check", "silver_unique").tag("severity", "ERROR")
+                .tag("owner", "数据平台组").gauge().value(),
+                "observed/threshold 为空按失败处理，与列表与总览口径一致");
+    }
+
     /**
      * 按 scope 选区：DAY 项只认带逻辑日的行，FULL_TABLE 项只认 logical_date IS NULL 的行。
      * 回填模式给 FULL_TABLE 项写的跳过证据行（observed=0, logical_date=D）不能冒充 PASS。

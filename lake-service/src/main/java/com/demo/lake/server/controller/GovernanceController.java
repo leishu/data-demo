@@ -9,12 +9,14 @@ import com.demo.lake.server.governance.model.DqResultPageView;
 import com.demo.lake.server.governance.model.DqResultView;
 import com.demo.lake.server.governance.model.DqTrendView;
 import com.demo.lake.server.governance.model.GovernanceAsset;
+import com.demo.lake.server.governance.model.GovernanceOverviewView;
 import com.demo.lake.server.governance.model.LineageQueryRequest;
 import com.demo.lake.server.governance.model.QualityCheckView;
 import com.demo.lake.server.governance.model.LineageView;
 import com.demo.lake.server.governance.model.RetentionAuditPageView;
 import com.demo.lake.server.governance.service.DqResultService;
 import com.demo.lake.server.governance.service.DqThresholdService;
+import com.demo.lake.server.governance.service.GovernanceOverviewService;
 import com.demo.lake.server.governance.service.GovernanceService;
 import com.demo.lake.server.governance.service.LineageService;
 import com.demo.lake.server.governance.service.QualityOwnerService;
@@ -54,6 +56,15 @@ public class GovernanceController {
     private final RetentionAuditService retention;
     private final QualityOwnerService qualityOwner;
     private final DqThresholdService thresholds;
+    private final GovernanceOverviewService overviewService;
+
+    @Operation(summary = "治理总览看板",
+            description = "汇总资产健康度（SLA/文件数/快照数异常）、质量失败、保留超期与审计异常；"
+                    + "各子项读失败各自降级不互相挡；只读聚合，不写审计事件")
+    @GetMapping("/overview")
+    public Mono<GovernanceOverviewView> overview() {
+        return overviewService.overview(System.currentTimeMillis());
+    }
 
     @Operation(summary = "治理资产清单",
             description = "GovernanceCatalog ∪ information_schema，并合并 Iceberg 文件数/快照数/最近更新时间")

@@ -45,29 +45,44 @@ public class RetentionAuditService {
             int offset) {
         int cappedLimit = Math.clamp(limit, 1, MAX_LIMIT);
         int cappedOffset = Math.max(offset, 0);
-        return Mono.fromCallable(() -> loadPage(cappedLimit, cappedOffset)).subscribeOn(blocking);
+        return Mono.fromCallable(() -> {
+            try {
+                return loadPageStrict(cappedLimit, cappedOffset);
+            } catch (RuntimeException e) {
+                log.warn("读保留审计事件失败: {}", e.getMessage());
+                return new RetentionAuditPageView(List.of(), 0, cappedOffset, cappedLimit);
+            }
+        }).subscribeOn(blocking);
     }
 
-    private RetentionAuditPageView loadPage(
+    /**
+     * 严格版分页：读失败抛给调用方（治理总览看板用于标 degraded=true）。
+     *
+     * <p>旁路治理页仍走 {@link #page(int, int)} 的空页兜底；总览不能把读失败当成「没有保留事件」。</p>
+     */
+    public Mono<RetentionAuditPageView> pageStrict(
+            int limit,
+            int offset) {
+        int cappedLimit = Math.clamp(limit, 1, MAX_LIMIT);
+        int cappedOffset = Math.max(offset, 0);
+        return Mono.fromCallable(() -> loadPageStrict(cappedLimit, cappedOffset)).subscribeOn(blocking);
+    }
+
+    private RetentionAuditPageView loadPageStrict(
             int cappedLimit,
             int cappedOffset) {
-        try {
-            String tableName = table();
-            QueryResult result = queryService.executeQuiet(
-                    String.format(SELECT_PAGE, tableName, cappedOffset, cappedLimit), null);
-            List<RetentionAuditView> out = new java.util.ArrayList<>();
-            for (List<String> row : result.rows()) {
-                out.add(new RetentionAuditView(
-                        text(row, 0), text(row, 1), text(row, 2), Boolean.parseBoolean(text(row, 3)),
-                        toInt(text(row, 4)), toLong(text(row, 5)), toLong(text(row, 6)), text(row, 7)));
-            }
-            long total = toLong(queryService.executeQuiet(
-                    String.format(COUNT_ALL, tableName), null).rows().getFirst().getFirst());
-            return new RetentionAuditPageView(List.copyOf(out), total, cappedOffset, cappedLimit);
-        } catch (RuntimeException e) {
-            log.warn("读保留审计事件失败: {}", e.getMessage());
-            return new RetentionAuditPageView(List.of(), 0, cappedOffset, cappedLimit);
+        String tableName = table();
+        QueryResult result = queryService.executeQuiet(
+                String.format(SELECT_PAGE, tableName, cappedOffset, cappedLimit), null);
+        List<RetentionAuditView> out = new java.util.ArrayList<>();
+        for (List<String> row : result.rows()) {
+            out.add(new RetentionAuditView(
+                    text(row, 0), text(row, 1), text(row, 2), Boolean.parseBoolean(text(row, 3)),
+                    toInt(text(row, 4)), toLong(text(row, 5)), toLong(text(row, 6)), text(row, 7)));
         }
+        long total = toLong(queryService.executeQuiet(
+                String.format(COUNT_ALL, tableName), null).rows().getFirst().getFirst());
+        return new RetentionAuditPageView(List.copyOf(out), total, cappedOffset, cappedLimit);
     }
 
     private String table() {

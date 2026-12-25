@@ -61,7 +61,7 @@ class AuditControllerTest {
 
     private WebTestClient client(AuditQueryService service) {
         AuditController controller = new AuditController(service, chainService, null,
-                new AuditService(buffer), Schedulers.immediate());
+                new AuditService(buffer), null, Schedulers.immediate());
         return WebTestClient.bindToController(controller)
                 .controllerAdvice(new ApiExceptionHandler())
                 .configureClient()

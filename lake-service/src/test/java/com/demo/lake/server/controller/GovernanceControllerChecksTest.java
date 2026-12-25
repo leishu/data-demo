@@ -14,7 +14,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class GovernanceControllerChecksTest {
 
     private final GovernanceController controller = new GovernanceController(
-            null, null, null, null, new QualityOwnerService(), null);
+            null, null, null, null, new QualityOwnerService(), null, null);
 
     @Test
     void 返回注册表全部检查项并带责任人() {

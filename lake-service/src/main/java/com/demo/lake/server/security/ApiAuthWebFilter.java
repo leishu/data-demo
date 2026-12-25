@@ -345,8 +345,9 @@ public class ApiAuthWebFilter implements WebFilter {
             }
             return List.of(HttpMethod.GET.equals(method) ? "QUERY" : "BATCH");
         }
-        // 原文保险箱与链校验是特权数据 / 特权操作：普通 BATCH / QUERY 角色也不够，必须 AUDITOR
-        if (path.startsWith("/api/audit/sql") || path.startsWith("/api/audit/verify")) {
+        // 原文保险箱、链校验与合规报告导出是特权数据 / 特权操作：普通 BATCH / QUERY 角色也不够，必须 AUDITOR
+        if (path.equals("/api/audit/report/export")
+                || path.startsWith("/api/audit/sql") || path.startsWith("/api/audit/verify")) {
             return List.of("AUDITOR");
         }
         if (path.startsWith("/api/audit")) {

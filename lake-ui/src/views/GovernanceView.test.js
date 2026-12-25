@@ -201,4 +201,28 @@ describe('GovernanceView 质量看板', () => {
     expect(wrapper.vm.dqSpanMethod({ rowIndex: 1, column: { property: 'runId' } }))
       .toEqual({ rowspan: 1, colspan: 1 })
   })
+
+  it('资产档案表展示保留天数、SLA、文件数/快照数、大小与最近提交时间', async () => {
+    mocks.governanceAssets.mockResolvedValue([{
+      table: 'bronze_orders', owner: '数据平台组', domain: '交易', layer: 'ODS',
+      sensitivity: 'SENSITIVE', sensitivityLabel: '敏感', retentionDays: 90,
+      freshnessSlaHours: 26, description: '订单原始明细', exists: true, registered: true,
+      metrics: {
+        fileCount: 12, avgFileSizeBytes: 1024 * 1024,
+        totalSizeBytes: 12 * 1024 * 1024, snapshotCount: 8, lastCommittedMs: 1766462700000
+      },
+      freshness: { status: 'OK', lastUpdatedMs: 1766462700000, hoursSinceUpdate: 6.2 }
+    }])
+    wrapper = mount(GovernanceView, {
+      attachTo: document.body,
+      global: { directives: { loading: {} } }
+    })
+    await flushPromises()
+
+    const text = wrapper.text()
+    for (const kw of ['保留天数', '90d', 'SLA', '26h', '文件数', '12', '快照数', '8',
+      '平均文件大小', '1.0 MB', '总大小', '12.0 MB', '最近提交', '订单原始明细']) {
+      expect(text).toContain(kw)
+    }
+  })
 })

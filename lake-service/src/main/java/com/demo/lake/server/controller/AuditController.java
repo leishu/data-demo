@@ -6,8 +6,10 @@ import com.demo.lake.server.observability.model.AuditChainVerifyView;
 import com.demo.lake.server.observability.model.AuditContext;
 import com.demo.lake.server.observability.model.AuditPageView;
 import com.demo.lake.server.observability.model.AuditQueryRequest;
+import com.demo.lake.server.observability.model.AuditReportRequest;
 import com.demo.lake.server.observability.service.AuditChainService;
 import com.demo.lake.server.observability.service.AuditQueryService;
+import com.demo.lake.server.observability.service.AuditReportService;
 import com.demo.lake.server.observability.service.AuditService;
 import com.demo.lake.server.observability.store.AuditTextStore;
 import com.demo.lake.server.support.ClientIdentity;
@@ -19,11 +21,14 @@ import io.swagger.v3.oas.annotations.tags.Tag;
 import lombok.RequiredArgsConstructor;
 import org.springdoc.core.annotations.ParameterObject;
 import org.springframework.http.CacheControl;
+import org.springframework.http.ContentDisposition;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.ModelAttribute;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
@@ -55,6 +60,7 @@ public class AuditController {
     private final AuditChainService auditChainService;
     private final AuditTextStore auditTextStore;
     private final AuditService auditService;
+    private final AuditReportService auditReportService;
     private final Scheduler blocking;
 
     @Operation(summary = "审计事件分页列表",
@@ -110,6 +116,32 @@ public class AuditController {
                     Map.of("limitDays", MAX_VERIFY_DAYS));
         }
         return Mono.fromCallable(() -> auditChainService.verify(start, end)).subscribeOn(blocking);
+    }
+
+    @Operation(summary = "导出合规报告",
+            description = "按 UTC 日窗口导出审计事件明细 / 哈希链校验结果 / 原文访问记录为 json / html / xlsx；"
+                    + "不含 SQL 原文，需 AUDITOR 角色，每次导出记 audit.report.export")
+    @ApiResponses({
+            @ApiResponse(responseCode = "200", description = "报告文件（X-Truncated 标记任一明细章节是否超过 5000 行被截断）"),
+            @ApiResponse(responseCode = "400", description = "AUDIT_RANGE_TOO_WIDE / CLIENT_BAD_REQUEST")
+    })
+    @PostMapping("/report/export")
+    public Mono<ResponseEntity<byte[]>> exportReport(
+            @RequestBody
+            AuditReportRequest request,
+            @Parameter(hidden = true)
+            Principal principal,
+            @Parameter(hidden = true)
+            ServerWebExchange exchange) {
+        return auditReportService.export(
+                        request, ClientIdentity.actor(principal), AuditContext.of(exchange))
+                .map(report -> ResponseEntity.ok()
+                        .header(HttpHeaders.CONTENT_TYPE, report.contentType())
+                        .header(HttpHeaders.CONTENT_DISPOSITION,
+                                ContentDisposition.attachment().filename(report.filename()).build().toString())
+                        .header(HttpHeaders.CACHE_CONTROL, "no-store")
+                        .header("X-Truncated", String.valueOf(report.truncated()))
+                        .body(report.body()));
     }
 
     @Operation(summary = "按事件取回查询原文", description = "合规调查用；redacted 字段标明是否已脱敏。需要 AUDITOR 角色，每次读取都会再记一条审计")

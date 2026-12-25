@@ -138,6 +138,24 @@ function freshnessTag(row) {
   return ({ OK: 'success', WARN: 'warning', BREACH: 'danger', UNKNOWN: 'info' })[status] || 'info'
 }
 
+/** 资产档案里的字节数：接口可能没采集到指标（null），统一显示 — */
+function fmtBytes(bytes) {
+  if (typeof bytes !== 'number' || !Number.isFinite(bytes) || bytes < 0) return '—'
+  if (bytes < 1024) return `${bytes} B`
+  const units = ['KB', 'MB', 'GB', 'TB']
+  let value = bytes / 1024
+  let unit = 0
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024
+    unit += 1
+  }
+  return `${value.toFixed(value >= 100 ? 0 : 1)} ${units[unit]}`
+}
+
+function fmtNumber(value) {
+  return typeof value === 'number' && Number.isFinite(value) ? value.toLocaleString() : '—'
+}
+
 const tableOptions = computed(() =>
   assets.value.length ? assets.value.map((a) => a.table) : ['bronze_orders', 'silver_orders', 'gold_daily_revenue'])
 
@@ -660,11 +678,16 @@ v-for="p in trend.data.points" :key="p.logicalDate" class="trend-point mono"
         <template #header>
           <div class="card-head">
             <span class="card-title">资产档案</span>
-            <span class="faint note">责任人 / 分层 / 敏感级别 / 新鲜度（来自 GovernanceCatalog）</span>
+            <span class="faint note">GovernanceCatalog 档案 ∪ information_schema 存在性 ∪ Iceberg 快照指标，三者不互相覆盖</span>
           </div>
         </template>
         <el-table :data="assets" size="small" stripe style="width: 100%">
-          <el-table-column prop="table" label="表" min-width="160" />
+          <el-table-column prop="table" label="表" min-width="180">
+            <template #default="{ row }">
+              <div class="mono">{{ row.table }}</div>
+              <div v-if="row.description" class="faint note asset-desc">{{ row.description }}</div>
+            </template>
+          </el-table-column>
           <el-table-column prop="owner" label="负责人" min-width="110">
             <template #default="{ row }">{{ row.owner || '未登记' }}</template>
           </el-table-column>
@@ -682,6 +705,29 @@ v-for="p in trend.data.points" :key="p.logicalDate" class="trend-point mono"
               <el-tag size="small" :type="freshnessTag(row)" effect="light">
                 {{ ({ OK: '新鲜', WARN: '偏旧', BREACH: '超期', UNKNOWN: '无快照' })[row.freshness?.status] || '无快照' }}
               </el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column label="保留天数" width="92" align="right">
+            <template #default="{ row }">{{ row.retentionDays ? `${row.retentionDays}d` : '—' }}</template>
+          </el-table-column>
+          <el-table-column label="SLA" width="80" align="right">
+            <template #default="{ row }">{{ row.freshnessSlaHours ? `${row.freshnessSlaHours}h` : '—' }}</template>
+          </el-table-column>
+          <el-table-column label="文件数" width="86" align="right">
+            <template #default="{ row }">{{ fmtNumber(row.metrics?.fileCount) }}</template>
+          </el-table-column>
+          <el-table-column label="快照数" width="86" align="right">
+            <template #default="{ row }">{{ fmtNumber(row.metrics?.snapshotCount) }}</template>
+          </el-table-column>
+          <el-table-column label="平均文件大小" width="120" align="right">
+            <template #default="{ row }">{{ fmtBytes(row.metrics?.avgFileSizeBytes) }}</template>
+          </el-table-column>
+          <el-table-column label="总大小" width="100" align="right">
+            <template #default="{ row }">{{ fmtBytes(row.metrics?.totalSizeBytes) }}</template>
+          </el-table-column>
+          <el-table-column label="最近提交" width="165">
+            <template #default="{ row }">
+              <span class="faint mono">{{ row.freshness?.lastUpdatedMs ? fmtTime(row.freshness.lastUpdatedMs) : '—' }}</span>
             </template>
           </el-table-column>
         </el-table>
@@ -971,5 +1017,12 @@ v-for="p in trend.data.points" :key="p.logicalDate" class="trend-point mono"
 
 .run-link:hover {
   text-decoration: underline;
+}
+
+.asset-desc {
+  margin-top: 2px;
+  font-size: 11px;
+  line-height: 1.4;
+  white-space: normal;
 }
 </style>

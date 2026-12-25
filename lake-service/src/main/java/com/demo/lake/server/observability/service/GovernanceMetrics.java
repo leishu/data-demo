@@ -151,14 +151,11 @@ public class GovernanceMetrics {
             }
         }
         for (DqResultView row : latest.values()) {
-            Double observed = row.observed();
-            Double threshold = row.threshold();
-            if (observed == null || threshold == null) {
-                continue;
-            }
             Tags tags = Tags.of("check", safe(row.check()), "severity", safe(row.severity()),
                     "owner", safe(ownerService.ownerOf(row.check())));
-            gauge(DQ_FAILED, tags, dqFailed).set(observed > threshold ? 1 : 0);
+            // 统一失败口径：observed / threshold 为空视为无法判定，按失败计 1（与列表/总览一致）
+            gauge(DQ_FAILED, tags, dqFailed)
+                    .set(DqResultService.isFailed(row.observed(), row.threshold()) ? 1 : 0);
         }
     }
 

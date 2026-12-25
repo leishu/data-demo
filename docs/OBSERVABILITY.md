@@ -152,8 +152,9 @@ bin/infra.sh up monitoring                              # Prometheus :9090 + Gra
 | `query.execute` | sql_fp, sql_len, outcome, rows | 查询完成/失败 |
 | `table.sample` | table, access, limit, outcome, rows | 表采样完成/失败（AUDITOR 档读基础表明文也留痕） |
 | `actuator.write` | path, method | actuator 写操作成功（改日志级别等；权限不足的尝试记 `auth.denied`） |
-| `audit.read` | filter_fp, limit, rows, source | 每次 `GET /api/audit`（查审计也被审计） |
+| `audit.read` | filter_fp, limit, rows, source | 每次通过参数校验的 `GET /api/audit`（查审计也被审计；400 范围校验失败不记） |
 | `audit.text_access` / `audit.text_hold` | event_id, reason / hold | 调阅查询原文 / 置位法律保全 |
+| `audit.report.export` | from, to, parts, format, events, text_access, truncated / events_truncated / text_access_truncated | `POST /api/audit/report/export` 导出合规报告（高价值事件同步写；不写 `audit.read`） |
 | `audit.dropped` | event, event_id, reason | 只进本机日志：写队列满、同步写超时或写库失败（`write-failed` 逐条记），该条未入库 |
 
 认证失败按「账号 + IP」与「IP」两个维度做滑动窗口（`lake.security.max-auth-failures-per-window` /
