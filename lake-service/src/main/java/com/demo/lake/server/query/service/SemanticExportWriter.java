@@ -18,4 +18,9 @@ public final class SemanticExportWriter {
     public static byte[] toXlsx(QueryResult result) {
         return ResultExportWriter.toXlsx(result, SHEET_NAME);
     }
+
+    /** 带合规水印（PRD Q7）的语义结果导出。 */
+    public static byte[] toXlsx(QueryResult result, ResultExportWriter.Watermark watermark) {
+        return ResultExportWriter.toXlsx(result, SHEET_NAME, watermark);
+    }
 }

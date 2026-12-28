@@ -119,8 +119,13 @@ Iceberg 是存储/表格式层（format-version=2）；catalog：本地为 hadoo
     参数化模板目录在 `platform-common` 的 `QueryTemplateCatalog`（SQL 资源外置在 `sql/templates/`），
     渲染器只接受目录声明的 `${var}` 与内置 `catalog/database`：日期渲染成 `DATE 'yyyy-MM-dd'`、字符串按单引号转义、
     数值只接受整数字面量；渲染结果仍过 `SqlGuard` 并走 `POST /api/query` 同一配额/审计链路。
-    查询结果导出 `POST /api/query/export` 复用 `ResultExportWriter` 生成 `.xlsx`，写高价值事件 `query.export`
-    （同步等写入，事件入队后才保存原文）；前端图表复用已有 ECharts 依赖按数值列自动生成柱状/折线。
+    查询结果导出 `POST /api/query/export` 与语义导出 `POST /api/semantics/export` 复用 `ResultExportWriter`
+    生成带溯源水印的 `.xlsx`（页眉/页脚、文档属性与隐藏 `__watermark` 表记导出人/审批人/审批单号/UTC 时间/请求指纹），
+    写高价值事件 `query.export` / `semantic.export`（同步等写入，事件入队后才保存原文）。
+    PRD Q7：默认须先经 `/api/exports/approvals` 申请并由独立角色 `EXPORT_APPROVER` 批准（禁止自审），
+    导出带 `X-Export-Approval` 且按请求指纹绑定、1800s 有效、下载成功后一次性消费；
+    审批状态落 `lake_batch.export_approvals`，另记 `export.approval.*` 审计。
+    前端图表复用已有 ECharts 依赖按数值列自动生成柱状/折线。
 
 ## 4. 模块依赖关系
 
@@ -149,7 +154,7 @@ lake-ui：独立 Vue 前端，构建产物进 lake-service 静态资源，不参
 | 全局湖表归档 | `ops.batch_runs` | `BatchApp` 写终态；`--no-record` 可关 |
 | 作业日志 | 本地 `logs/batch/{id}.log` / K8s Pod stdout | 每 run 尾部 2000 行 |
 | 查询租约/配额 | Postgres `lake_batch.query_counters` / `query_leases` / `query_windows` | 分片原子计数占位；租约只记归属与过期时间，崩溃后按数据库时钟回收；限流按秒分桶 |
-| 审计事件 | `logs/audit.log` + 内存环形缓冲 | 只记身份/动作/结果 + SQL 指纹，不记 SQL 原文 |
+| 审计事件 | Postgres `lake_audit.events`（事实源，哈希链 + 分页）；`logs/audit.log` + 内存环形缓冲（兜底 / 降级读） | 只记身份/动作/结果 + SQL 指纹，不记 SQL 原文；外部锚点 / WORM 未做 |
 | 查询原文保险箱（可选） | Postgres `lake_audit.query_text` | AES-256 加密；写入前经 `SqlRedactor` 对字面量脱敏 |
 
 ## 6. 外部系统的切换点（升级接入集群只需改 1-3 个配置项）

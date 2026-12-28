@@ -317,7 +317,7 @@
     .log-box .err { color: var(--err); }
     .log-box .warn { color: var(--warn); }
 
-    /* ---------- 依赖图（P1 草案） ---------- */
+    /* ---------- 依赖图（P1 已实现，含示意） ---------- */
     .graph-wrap { padding: 16px; overflow-x: auto; }
     .graph-row { display: flex; align-items: flex-start; gap: 0; min-width: 900px; }
     .graph-node {
@@ -860,7 +860,7 @@
     `;
   }
 
-  /* ---------------- 4) 依赖图（P1 设计草案） ---------------- */
+  /* ---------------- 4) 依赖图（P1 已实现，含示意） ---------------- */
   function renderGraph() {
     const node = (job, pos) => {
       const title = JOBS.find((j) => j.name === job)?.title || '';
@@ -905,8 +905,8 @@
           <div class="card-head">
             <div class="head-left">
               <span class="card-title">调度依赖与闸门</span>
-              <span class="tag violet">P1 设计草案</span>
-              <span class="faint note">依赖事实源 lake.batch.dependencies；起点是 /api/config 的 batch.jobs + dependencies</span>
+              <span class="tag ok">已实现（含示意）</span>
+              <span class="faint note">控制台 #/jobs 已接 GET /api/batch/dependency-graph（依赖事实源 lake.batch.dependencies）；节点点击选中与最近一次依赖检查为原型示意</span>
             </div>
             <div class="extra"><span class="field sel">逻辑日 2026-12-24 ▾</span></div>
           </div>
@@ -948,7 +948,7 @@
     `;
   }
 
-  /* ---------------- 5) 耗时/成功率看板（P1 设计草案） ---------------- */
+  /* ---------------- 5) 耗时/成功率看板（P1 已实现，含示意） ---------------- */
   function renderInsights() {
     const jobStats = [
       { job: 'ingest', runs: 32, ok: 32, p95: '2m 58s', avg: '2m 22s' },
@@ -1012,8 +1012,8 @@
           <div class="card-head">
             <div class="head-left">
               <span class="card-title">作业耗时与成功率</span>
-              <span class="tag violet">P1 设计草案</span>
-              <span class="faint note">口径：运行记录终态聚合；指标来自 lake.batch.completed / duration / queue.wait</span>
+              <span class="tag ok">已实现（含示意）</span>
+              <span class="faint note">控制台 #/jobs 已接 GET /api/batch/insights；口径：运行记录终态聚合；排队等待 P95 / SLO 对比为原型示意（真实看板不含）</span>
             </div>
             <div class="extra"><span class="field">近 7 天 ▾</span></div>
           </div>
@@ -1045,7 +1045,7 @@
           <div class="card-head">
             <div class="head-left">
               <span class="card-title">失败自动告警（复用到达监控告警出口）</span>
-              <span class="tag dim">P1 设计草案</span>
+              <span class="tag ok">已实现</span>
             </div>
             <span class="faint note">JOB_FAILED 事件 + owner 路由（lake.pipeline.alert-owners）</span>
           </div>

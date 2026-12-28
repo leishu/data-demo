@@ -2,7 +2,12 @@ package com.demo.lake.server.controller;
 
 import com.demo.lake.common.config.PlatformConfig;
 import com.demo.lake.server.config.LakeProperties;
+import com.demo.lake.server.exception.ApiException;
 import com.demo.lake.server.exception.ErrorCode;
+import com.demo.lake.server.export.model.ExportApprovalRequest;
+import com.demo.lake.server.export.model.ExportApprovalView;
+import com.demo.lake.server.export.model.ExportDecisionRequest;
+import com.demo.lake.server.export.service.ExportApprovalService;
 import com.demo.lake.server.observability.model.AuditContext;
 import com.demo.lake.server.observability.model.AuditEvent;
 import com.demo.lake.server.observability.service.AuditService;
@@ -17,19 +22,26 @@ import com.demo.lake.server.query.service.QueryService;
 import com.demo.lake.server.query.service.SemanticExportWriter;
 import com.demo.lake.server.query.service.TrinoUnavailableException;
 import com.demo.lake.server.security.ApiPrincipal;
+import com.demo.lake.server.support.StateDbDdl;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.apache.poi.ss.usermodel.Sheet;
 import org.apache.poi.xssf.usermodel.XSSFWorkbook;
+import org.h2.jdbcx.JdbcDataSource;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.ResponseEntity;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.mock.http.server.reactive.MockServerHttpRequest;
+import org.springframework.mock.web.server.MockServerWebExchange;
 import reactor.core.publisher.Mono;
+import reactor.core.scheduler.Schedulers;
 
 import java.io.ByteArrayInputStream;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -39,7 +51,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class SemanticControllerTest {
 
     private SemanticController controller() {
-        return new SemanticController(PlatformConfig.load(), new LakeProperties(), null, null, null, null);
+        return new SemanticController(PlatformConfig.load(), new LakeProperties(), null, null, null, null,
+                ExportTestSupport.noApproval(), Schedulers.immediate());
     }
 
     private SemanticController controller(
@@ -55,7 +68,8 @@ class SemanticControllerTest {
             AuditService auditService,
             AuditTextStore textStore) {
         return new SemanticController(PlatformConfig.load(), properties, queryService, auditService, textStore,
-                new LakeMetrics(new SimpleMeterRegistry()));
+                new LakeMetrics(new SimpleMeterRegistry()), ExportTestSupport.noApproval(),
+                Schedulers.immediate());
     }
 
     /** 测试替身：记录传下发的 SQL 与 limit，按预设返回结果/异常，不连 Trino、不占配额 */
@@ -140,7 +154,8 @@ class SemanticControllerTest {
     void 非法维度查询失败仍写审计且不存原文() {
         AuditBuffer buffer = new AuditBuffer();
         SemanticController controller = new SemanticController(
-                PlatformConfig.load(), new LakeProperties(), null, new AuditService(buffer), null, null);
+                PlatformConfig.load(), new LakeProperties(), null, new AuditService(buffer), null, null,
+                ExportTestSupport.noApproval(), Schedulers.immediate());
         SemanticController.SemanticRequest request = new SemanticController.SemanticRequest(
                 "gmv", List.of("secret_col"), List.of(), 10, "trino");
         ApiPrincipal principal = new ApiPrincipal("viewer", List.of("QUERY"));
@@ -164,7 +179,8 @@ class SemanticControllerTest {
     void 失败审计请求指纹按固定规范化规则拼接() {
         AuditBuffer buffer = new AuditBuffer();
         SemanticController controller = new SemanticController(
-                PlatformConfig.load(), new LakeProperties(), null, new AuditService(buffer), null, null);
+                PlatformConfig.load(), new LakeProperties(), null, new AuditService(buffer), null, null,
+                ExportTestSupport.noApproval(), Schedulers.immediate());
         SemanticController.SemanticRequest request = new SemanticController.SemanticRequest(
                 "gmv",
                 List.of("secret_col", "dt", "secret_col"),
@@ -196,7 +212,8 @@ class SemanticControllerTest {
     void 过滤条件含null元素返回400并写校验失败审计() {
         AuditBuffer buffer = new AuditBuffer();
         SemanticController controller = new SemanticController(
-                PlatformConfig.load(), new LakeProperties(), null, new AuditService(buffer), null, null);
+                PlatformConfig.load(), new LakeProperties(), null, new AuditService(buffer), null, null,
+                ExportTestSupport.noApproval(), Schedulers.immediate());
         SemanticController.SemanticRequest request = new SemanticController.SemanticRequest(
                 "gmv", List.of(), Arrays.asList((SemanticController.FilterItem) null), 10, "trino");
         ApiPrincipal principal = new ApiPrincipal("viewer", List.of("QUERY"));
@@ -221,7 +238,8 @@ class SemanticControllerTest {
     void 校验失败审计的metric空值归一为空串() {
         AuditBuffer buffer = new AuditBuffer();
         SemanticController controller = new SemanticController(
-                PlatformConfig.load(), new LakeProperties(), null, new AuditService(buffer), null, null);
+                PlatformConfig.load(), new LakeProperties(), null, new AuditService(buffer), null, null,
+                ExportTestSupport.noApproval(), Schedulers.immediate());
         ApiPrincipal principal = new ApiPrincipal("viewer", List.of("QUERY"));
 
         SemanticController.SemanticRequest metricNull = new SemanticController.SemanticRequest(
@@ -245,7 +263,8 @@ class SemanticControllerTest {
     void 批量查询空指标列表写入校验失败审计() {
         AuditBuffer buffer = new AuditBuffer();
         SemanticController controller = new SemanticController(
-                PlatformConfig.load(), new LakeProperties(), null, new AuditService(buffer), null, null);
+                PlatformConfig.load(), new LakeProperties(), null, new AuditService(buffer), null, null,
+                ExportTestSupport.noApproval(), Schedulers.immediate());
         ApiPrincipal principal = new ApiPrincipal("viewer", List.of("QUERY"));
         SemanticController.BatchQueryRequest request = new SemanticController.BatchQueryRequest(
                 List.of(), List.of(), List.of(), 10);
@@ -265,7 +284,8 @@ class SemanticControllerTest {
     void 批量查询拒绝未知重复超限指标与null过滤并留痕() {
         AuditBuffer buffer = new AuditBuffer();
         SemanticController controller = new SemanticController(
-                PlatformConfig.load(), new LakeProperties(), null, new AuditService(buffer), null, null);
+                PlatformConfig.load(), new LakeProperties(), null, new AuditService(buffer), null, null,
+                ExportTestSupport.noApproval(), Schedulers.immediate());
         ApiPrincipal principal = new ApiPrincipal("viewer", List.of("QUERY"));
 
         SemanticController.BatchQueryRequest unknown = new SemanticController.BatchQueryRequest(
@@ -302,7 +322,8 @@ class SemanticControllerTest {
     void 导出校验失败写semantic_export审计() {
         AuditBuffer buffer = new AuditBuffer();
         SemanticController controller = new SemanticController(
-                PlatformConfig.load(), new LakeProperties(), null, new AuditService(buffer), null, null);
+                PlatformConfig.load(), new LakeProperties(), null, new AuditService(buffer), null, null,
+                ExportTestSupport.noApproval(), Schedulers.immediate());
         ApiPrincipal principal = new ApiPrincipal("viewer", List.of("QUERY"));
         SemanticController.SemanticRequest request = new SemanticController.SemanticRequest(
                 "gmv", List.of("secret_col"), List.of(), 10, "trino");
@@ -553,6 +574,90 @@ class SemanticControllerTest {
     }
 
     @Test
+    void 缺少审批单时语义导出在参数校验前被拒绝且不执行查询() {
+        H2ApprovalFixture fixture = new H2ApprovalFixture();
+        StubQueryService queryService = new StubQueryService();
+        SemanticController controller = fixture.controller(queryService);
+        SemanticController.SemanticRequest request = new SemanticController.SemanticRequest(
+                "nope", List.of("secret_col"), List.of(), 10, "trino");
+
+        ApiException rejected = assertThrows(ApiException.class,
+                () -> controller.export(request, new ApiPrincipal("viewer", List.of("QUERY")), null,
+                        fixture.exchange(null)).block());
+
+        assertEquals(ErrorCode.EXPORT_APPROVAL_REQUIRED, rejected.code());
+        assertTrue(queryService.executedSql.isEmpty(), "缺少审批单不能先做参数校验，更不能执行 SQL");
+        AuditEvent event = fixture.buffer.recent(1).getFirst();
+        assertEquals("export.approval.denied", event.event());
+        assertEquals("missing-approval", event.fields().get("reason"));
+    }
+
+    @Test
+    void 带已批准审批单语义导出带水印xlsx并一次性消费() throws Exception {
+        H2ApprovalFixture fixture = new H2ApprovalFixture();
+        StubQueryService queryService = new StubQueryService().respondQueryResult(new QueryResult(
+                List.of(new Column("dt", "date"), new Column("gmv", "decimal(38,2)")),
+                List.of(List.of("2026-12-22", "123.45")), 1, true, 6, null));
+        SemanticController controller = fixture.controller(queryService);
+        SemanticController.SemanticRequest request = new SemanticController.SemanticRequest(
+                "gmv", List.of("dt"), List.of(), 10, "trino");
+        ExportApprovalView approval = fixture.approve(request);
+
+        ResponseEntity<byte[]> response = controller.export(request,
+                new ApiPrincipal("viewer", List.of("QUERY")), null,
+                fixture.exchange(approval.approvalId())).block();
+
+        assertEquals(200, response.getStatusCode().value());
+        try (XSSFWorkbook workbook = new XSSFWorkbook(new ByteArrayInputStream(response.getBody()))) {
+            assertTrue(workbook.getSheetAt(0).getHeader().getCenter().contains(approval.approvalId()));
+            assertEquals("__watermark", workbook.getSheetName(1));
+            assertTrue(workbook.isSheetHidden(1));
+            assertEquals(approval.requestFp(),
+                    workbook.getSheetAt(1).getRow(6).getCell(1).getStringCellValue());
+        }
+        assertEquals("CONSUMED", fixture.service().list("viewer", false, 10).getFirst().status());
+        AuditEvent event = fixture.buffer.recent(1).getFirst();
+        assertEquals("semantic.export", event.event());
+        assertEquals(approval.approvalId(), event.fields().get("approval_id"));
+        assertEquals("approver", event.fields().get("approver"));
+        assertEquals("true", event.fields().get("watermark"));
+        assertEquals(approval.requestFp(), event.fields().get("request_fp"));
+    }
+
+    @Test
+    void 语义审批单绑定导出类型与请求指纹且过期被拒() {
+        H2ApprovalFixture fixture = new H2ApprovalFixture();
+        StubQueryService queryService = new StubQueryService().respondQueryResult(new QueryResult(
+                List.of(new Column("gmv", "decimal(38,2)")),
+                List.of(List.of("1.23")), 1, false, 5, null));
+        SemanticController controller = fixture.controller(queryService);
+        SemanticController.SemanticRequest request = new SemanticController.SemanticRequest(
+                "gmv", List.of("dt"), List.of(), 10, "trino");
+        ExportApprovalView approved = fixture.approve(request);
+
+        SemanticController.SemanticRequest other = new SemanticController.SemanticRequest(
+                "gmv", List.of("dt"), List.of(), 5, "trino");
+        ApiException fingerprintMismatch = assertThrows(ApiException.class,
+                () -> controller.export(other, new ApiPrincipal("viewer", List.of("QUERY")), null,
+                        fixture.exchange(approved.approvalId())).block());
+        assertEquals(ErrorCode.EXPORT_APPROVAL_INVALID, fingerprintMismatch.code());
+
+        ExportApprovalView queryType = fixture.approveQuery("select 1");
+        ApiException typeMismatch = assertThrows(ApiException.class,
+                () -> controller.export(request, new ApiPrincipal("viewer", List.of("QUERY")), null,
+                        fixture.exchange(queryType.approvalId())).block());
+        assertEquals(ErrorCode.EXPORT_APPROVAL_INVALID, typeMismatch.code());
+
+        fixture.expire(approved.approvalId());
+        ApiException expired = assertThrows(ApiException.class,
+                () -> controller.export(request, new ApiPrincipal("viewer", List.of("QUERY")), null,
+                        fixture.exchange(approved.approvalId())).block());
+        assertEquals(ErrorCode.EXPORT_APPROVAL_INVALID, expired.code());
+
+        assertTrue(queryService.executedSql.isEmpty(), "审批被拒时不能占配额、不能执行 SQL");
+    }
+
+    @Test
     void 导出文件名只保留安全字符且带UTC时间戳() {
         String filename = SemanticController.exportFilename("refund_rate");
         assertTrue(filename.matches("semantic-refund_rate-\\d{8}T\\d{6}Z\\.xlsx"), filename);
@@ -560,5 +665,69 @@ class SemanticControllerTest {
                 .matches("semantic-___x__y-\\d{8}T\\d{6}Z\\.xlsx"));
         assertTrue(SemanticController.exportFilename(null)
                 .matches("semantic-metric-\\d{8}T\\d{6}Z\\.xlsx"));
+    }
+
+    /** 真实 H2 状态库 + 真实审批服务，用来验证语义导出门控与审批消费不是空壳。 */
+    private static final class H2ApprovalFixture {
+        private final AuditBuffer buffer = new AuditBuffer();
+        private final LakeProperties properties = new LakeProperties();
+        private final JdbcTemplate jdbc;
+
+        private H2ApprovalFixture() {
+            JdbcDataSource dataSource = new JdbcDataSource();
+            dataSource.setURL("jdbc:h2:mem:semantic-export-approval-" + UUID.randomUUID()
+                    + ";DB_CLOSE_DELAY=-1");
+            jdbc = new JdbcTemplate(dataSource);
+            jdbc.execute(StateDbDdl.schemaBatch());
+        }
+
+        private ExportApprovalService service() {
+            ExportApprovalService service = new ExportApprovalService(
+                    jdbc, null, properties, new AuditService(buffer));
+            service.init();
+            return service;
+        }
+
+        private SemanticController controller(QueryService queryService) {
+            return new SemanticController(
+                    PlatformConfig.load(),
+                    properties,
+                    queryService,
+                    new AuditService(buffer),
+                    new AuditTextStore(properties, null, new SimpleMeterRegistry()),
+                    new LakeMetrics(new SimpleMeterRegistry()),
+                    service(),
+                    Schedulers.immediate());
+        }
+
+        private ExportApprovalView approve(SemanticController.SemanticRequest request) {
+            ExportApprovalView created = service().create("viewer",
+                    new ExportApprovalRequest("SEMANTIC", null, null, request.metric(),
+                            request.dimensions(), request.filters(), request.limit(), request.engine(), "测试"),
+                    AuditContext.system());
+            return service().decide("approver", created.approvalId(),
+                    new ExportDecisionRequest(true, "同意"), AuditContext.system());
+        }
+
+        private ExportApprovalView approveQuery(String sql) {
+            ExportApprovalView created = service().create("viewer",
+                    new ExportApprovalRequest("QUERY", sql, 100, null, null, null, null, null, "测试"),
+                    AuditContext.system());
+            return service().decide("approver", created.approvalId(),
+                    new ExportDecisionRequest(true, "同意"), AuditContext.system());
+        }
+
+        private void expire(String approvalId) {
+            jdbc.update("UPDATE lake_batch.export_approvals SET expires_ms = ? WHERE approval_id = ?",
+                    System.currentTimeMillis() - 1000L, approvalId);
+        }
+
+        private MockServerWebExchange exchange(String approvalId) {
+            MockServerHttpRequest.BaseBuilder<?> builder = MockServerHttpRequest.post("/api/semantics/export");
+            if (approvalId != null) {
+                builder.header(ExportApprovalService.HEADER_APPROVAL, approvalId);
+            }
+            return MockServerWebExchange.from(builder.build());
+        }
     }
 }

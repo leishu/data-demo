@@ -93,6 +93,13 @@ class ApiAuthWebFilterTest {
                 ApiAuthWebFilter.requiredRoles("/api/audit/report/export", HttpMethod.POST));
         // 事件列表同时放 QUERY / AUDITOR：auditor 只有 AUDITOR 角色，也要能看列表
         assertEquals(List.of("QUERY", "AUDITOR"), ApiAuthWebFilter.requiredRoles("/api/audit", HttpMethod.GET));
+        // PRD Q7 导出审批：决策是独立审批人特权；申请与列表申请人/审批人都能进
+        assertEquals(List.of("QUERY", "EXPORT_APPROVER"),
+                ApiAuthWebFilter.requiredRoles("/api/exports/approvals", HttpMethod.POST));
+        assertEquals(List.of("QUERY", "EXPORT_APPROVER"),
+                ApiAuthWebFilter.requiredRoles("/api/exports/approvals", HttpMethod.GET));
+        assertEquals(List.of("EXPORT_APPROVER"),
+                ApiAuthWebFilter.requiredRoles("/api/exports/approvals/a1/decision", HttpMethod.POST));
         assertTrue(ApiAuthWebFilter.requiredRoles("/api/unknown", HttpMethod.GET).isEmpty());
     }
 

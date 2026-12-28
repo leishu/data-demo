@@ -286,7 +286,7 @@
     }
     .gov-strip b { color: var(--muted); font-weight: 500; margin-right: 5px; }
 
-    /* ---------- 历史 / 模板（P1 草案） ---------- */
+    /* ---------- 历史 / 模板（P1 已实现） ---------- */
     .split { display: grid; grid-template-columns: 280px minmax(0, 1fr); gap: 14px; align-items: start; }
     .split .rp-card + .rp-card { margin-top: 0; }
     .list-item {
@@ -421,7 +421,7 @@
     /* ============================================================
        原型说明：PRD §3.3 自助查询门户四个视图，?view=query|tables|history|templates 切换。
        A 查询台（既有基线） / B 表浏览与采样（既有基线）
-       C 查询历史与收藏（P1 草案） / D 参数化查询模板（P1 草案）
+       C 查询历史与收藏（P1 已实现） / D 参数化查询模板（P1 已实现）
        ?role=viewer|analyst|auditor、?state=ok|invalid|quota|engine 可切换演示态。
        开发交接见 docs/自助查询门户开发交接说明.md。
        ============================================================ */
@@ -723,7 +723,7 @@
         </div>`;
     }
 
-    /* ---------- C 查询历史 / 收藏（P1 草案） ---------- */
+    /* ---------- C 查询历史 / 收藏（P1 已实现） ---------- */
     const HISTORY = [
       { id: 1, time: '2026-12-23 09:12:44', sql: EXAMPLES[0].sql, rows: 6, ms: 67, outcome: 'success', actor: 'viewer' },
       { id: 2, time: '2026-12-23 08:55:10', sql: 'select merchant_id, sum(gmv) as gmv\nfrom iceberg.lake.gold_daily_revenue\ngroup by merchant_id order by gmv desc limit 10', rows: 10, ms: 93, outcome: 'success', actor: 'viewer' },
@@ -732,7 +732,7 @@
     ];
     function renderHistory() {
       return `
-        <div class="p1-banner"><span><strong>P1 设计草案 · 尚未实现</strong>　按当前用户聚合 <code>query.execute</code> 审计 + 独立收藏；不展示他人 SQL 原文</span><span class="rp-tag violet">PRD §3.3 功能 4</span></div>
+        <div class="p1-banner"><span><strong>P1 已实现</strong>　按当前用户聚合 <code>query.execute</code> 审计（<code>GET /api/query/history</code>）+ 独立收藏（<code>GET/POST /api/query/favorites</code>、<code>DELETE /api/query/favorites/{id}</code>）；不展示他人 SQL 原文；控制台入口为查询台工具栏「历史 / 收藏」抽屉（<code>QueryHistoryDrawer.vue</code>）</span><span class="rp-tag violet">PRD §3.3 功能 4</span></div>
         <div class="rp-card">
           <div class="rp-card-head">
             <div class="head-left"><h3>最近查询</h3><span class="rp-tag">当前用户 viewer</span><span class="rp-faint">按 sql_fp 去重 · 仅本人</span></div>
@@ -760,12 +760,12 @@
         <div class="rp-note warn">隔离约束：历史与收藏按 actor 严格隔离；默认只引用 sql_fp 与本人原文；原文保险箱开启且本人有权时才可读回，AUDITOR 调阅需再记 <code>audit.text_access</code>。</div>`;
     }
 
-    /* ---------- D 参数化查询模板（P1 草案） ---------- */
+    /* ---------- D 参数化查询模板（P1 已实现） ---------- */
     function renderTemplates() {
       const tpl = TEMPLATES.find((t) => t.file === state.selectedTemplate) || TEMPLATES[0];
       const preview = tpl.sql(state.tplParams);
       return `
-        <div class="p1-banner"><span><strong>P1 设计草案 · 尚未实现</strong>　登记 <code>sql/adhoc/</code> 脚本为模板，界面输入参数并安全替换；禁止拼接任意 SQL 片段</span><span class="rp-tag violet">PRD §3.3 功能 5</span></div>
+        <div class="p1-banner"><span><strong>P1 已实现</strong>　登记 <code>sql/adhoc/</code> 脚本为模板，界面输入参数并安全替换（<code>GET /api/query/templates</code>、<code>POST /api/query/templates/render</code>）；禁止拼接任意 SQL 片段；控制台入口为查询台「参数模板」抽屉（<code>QueryTemplateDrawer.vue</code>）</span><span class="rp-tag violet">PRD §3.3 功能 5</span></div>
         <div class="split">
           <div class="rp-card">
             <div class="rp-card-head"><h3>模板目录</h3><span class="rp-tag">${TEMPLATES.length} 个</span></div>

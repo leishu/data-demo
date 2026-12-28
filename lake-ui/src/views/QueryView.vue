@@ -2,8 +2,11 @@
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { ElMessage } from 'element-plus/es/components/message/index.mjs'
+import { ElMessageBox } from 'element-plus/es/components/message-box/index.mjs'
 import { CaretRight, Loading } from '@element-plus/icons-vue'
 import { api, streamQuery } from '@/api'
+import { auth } from '@/auth'
+import { recallApprovalRequest, rememberApprovalRequest } from '@/exportApprovals'
 import { loadConfig, store, tableFqn } from '@/store'
 import ResultTable from '@/components/ResultTable.vue'
 import CopyButton from '@/components/CopyButton.vue'
@@ -203,26 +206,68 @@ async function toggleFavorite() {
   }
 }
 
+/** PRD Q7：导出先走二次审批；本会话内已有同 SQL 的有效批准单时可直接下载带水印文件 */
 async function exportResult() {
   const executed = lastExecuted.value
   if (!executed || exporting.value) return
   exporting.value = true
   try {
-    const { blob, filename, truncated } = await api.queryExport(executed.sql, executed.maxRows)
-    const url = typeof URL.createObjectURL === 'function' ? URL.createObjectURL(blob) : ''
-    const link = document.createElement('a')
-    link.href = url
-    link.download = filename || 'query.xlsx'
-    document.body.appendChild(link)
-    link.click()
-    link.remove()
-    if (url && typeof URL.revokeObjectURL === 'function') URL.revokeObjectURL(url)
-    ElMessage.success(truncated ? '已导出 Excel（结果已截断）' : '已导出 Excel')
+    const approvals = await api.exportApprovals(100)
+    const reusable = (approvals || []).find((item) => {
+      if (item.status !== 'APPROVED' || item.exportType !== 'QUERY') return false
+      if (item.requester !== auth.user || !(item.expiresMs > Date.now())) return false
+      const cached = recallApprovalRequest(item.approvalId)
+      return cached && cached.sql && cached.sql.trim() === executed.sql.trim()
+    })
+    if (reusable) {
+      const cached = recallApprovalRequest(reusable.approvalId)
+      await downloadApproved(cached.sql, cached.maxRows, reusable.approvalId)
+      return
+    }
+    let answer
+    try {
+      answer = await ElMessageBox.prompt('请填写导出用途，审批人将看到指纹与脱敏摘要', '申请导出审批', {
+        confirmButtonText: '提交审批',
+        cancelButtonText: '取消',
+        inputPlaceholder: '例如：月度经营复盘'
+      })
+    } catch {
+      return
+    }
+    const reason = (answer.value || '').trim()
+    if (!reason) {
+      ElMessage.warning('请填写导出用途')
+      return
+    }
+    const created = await api.createExportApproval({
+      exportType: 'QUERY',
+      sql: executed.sql,
+      maxRows: executed.maxRows,
+      reason
+    })
+    rememberApprovalRequest(created.approvalId, {
+      sql: executed.sql,
+      maxRows: executed.maxRows
+    })
+    ElMessage.success(`审批单 ${String(created.approvalId).slice(0, 8)} 已提交；批准后可在「导出审批」页下载带水印 Excel`)
   } catch (e) {
-    ElMessage.error(e.message || '导出失败')
+    ElMessage.error(e.message || '导出审批失败')
   } finally {
     exporting.value = false
   }
+}
+
+async function downloadApproved(sql, maxRows, approvalId) {
+  const { blob, filename, truncated } = await api.queryExport(sql, maxRows, approvalId)
+  const url = typeof URL.createObjectURL === 'function' ? URL.createObjectURL(blob) : ''
+  const link = document.createElement('a')
+  link.href = url
+  link.download = filename || 'query.xlsx'
+  document.body.appendChild(link)
+  link.click()
+  link.remove()
+  if (url && typeof URL.revokeObjectURL === 'function') URL.revokeObjectURL(url)
+  ElMessage.success(truncated ? '已导出带水印 Excel（结果已截断）' : '已导出带水印 Excel')
 }
 
 function onUseSql({ sql: text, run: shouldRun }) {

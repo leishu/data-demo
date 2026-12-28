@@ -36,6 +36,7 @@ public class LakeProperties {
     private final Metrics metrics = new Metrics();
     private final Views views = new Views();
     private final Pipeline pipeline = new Pipeline();
+    private final Export export = new Export();
 
     /** 启动自检：报表总预算与配额租约依赖 timeout-seconds >= 5，非法配置直接拒绝启动 */
     @PostConstruct
@@ -328,6 +329,28 @@ public class LakeProperties {
     }
 
     /**
+     * 数据导出合规边界（PRD Q7）：二次审批 + 导出文件水印。
+     *
+     * <p>审批单绑定申请人、导出类型和请求指纹，只有独立角色 {@code EXPORT_APPROVER} 能批准；
+     * 下载时按审批单一次性消费并在 Excel 中写入操作者溯源水印。默认全部开启，
+     * 只有本地演示/兼容旧调用方时才把 {@code approval-required} 设成 false。</p>
+     */
+    @Getter
+    @Setter
+    public static class Export {
+        /** 导出是否必须携带已批准的审批单；false 仅用于本地兼容，合规默认必须开 */
+        private boolean approvalRequired = true;
+        /** 审批单批准后的有效期（秒），超时未用自动失效 */
+        private int approvalTtlSeconds = 1800;
+        /** 是否允许审批人批准自己提交的申请（默认禁止，职责分离） */
+        private boolean selfApprovalAllowed = false;
+        /** 是否在导出的 Excel 中写入页眉/溯源水印 */
+        private boolean watermarkEnabled = true;
+        /** 水印上的机密提示文案 */
+        private String watermarkNotice = "内部数据 · 仅限授权用途，禁止外传";
+    }
+
+    /**
      * demo 级鉴权：静态账号 + HTTP Basic，无会话、无外部依赖。
      *
      * <p>生产环境请关掉这里的 enabled，改由前面的网关/IdP 做认证和授权；
@@ -338,7 +361,8 @@ public class LakeProperties {
     public static class Security {
 
         /** 默认接口角色允许列表（G04_DESIGN §3.1.2）：网关下发其它值一律丢弃并记审计 */
-        public static final List<String> DEFAULT_ROLES = List.of("QUERY", "ANALYST", "AUDITOR", "BATCH", "OPS");
+        public static final List<String> DEFAULT_ROLES = List.of(
+                "QUERY", "ANALYST", "AUDITOR", "BATCH", "OPS", "EXPORT_APPROVER");
 
         private boolean enabled = true;
         private String realm = "lakehouse";

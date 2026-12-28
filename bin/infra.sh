@@ -141,6 +141,15 @@ EOF
   fi
 }
 
+# Prometheus 抓取 lake-service 的 Basic 认证口令文件：不进 Git，每次起 monitoring 时按环境变量刷新。
+# 容器默认以非 root 用户运行，文件需对容器可读（0644），只用于本地 demo。
+ensure_prometheus_password() {
+  local password_file="prometheus/operator_password"
+  local password="${LAKE_PROMETHEUS_PASSWORD:-operator}"
+  printf '%s\n' "${password}" > "${password_file}"
+  chmod 644 "${password_file}"
+}
+
 # 默认只起 Postgres + MinIO + HMS：日常跑批够用。Trino 只在做 SQL 查询时需要，
 # 常驻要 0.8G，所以改成按需拉起。
 #   bin/infra.sh up              三件套
@@ -167,6 +176,7 @@ cmd_up() {
     label+=" + Trino"
   fi
   if [[ "${with_monitoring}" == "1" ]]; then
+    ensure_prometheus_password
     svcs+=(prometheus grafana)
     label+=" + Prometheus/Grafana"
   fi

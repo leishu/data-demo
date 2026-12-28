@@ -172,12 +172,12 @@ function filenameFromDisposition(disposition, fallback) {
 }
 
 /** POST 返回二进制文件（Excel 导出）：失败时仍按统一 JSON 错误体转 ApiError */
-async function requestDownload(path, body, fallbackFilename) {
+async function requestDownload(path, body, fallbackFilename, extraHeaders = {}) {
   let res
   try {
     res = await fetch(BASE + path, {
       method: 'POST',
-      headers: authHeaders({ 'Content-Type': 'application/json' }),
+      headers: authHeaders({ 'Content-Type': 'application/json', ...extraHeaders }),
       body: JSON.stringify(body)
     })
   } catch (e) {
@@ -208,8 +208,14 @@ async function requestDownload(path, body, fallbackFilename) {
 export const api = {
   submitJob,
   query: (sql, maxRows) => request('/api/query', { method: 'POST', body: { sql, maxRows } }),
-  /** 导出查询结果 Excel：返回 { blob, filename, truncated } */
-  queryExport: (sql, maxRows) => requestDownload('/api/query/export', { sql, maxRows }, 'query.xlsx'),
+  /** 导出查询结果 Excel：PRD Q7 需带已批准的 X-Export-Approval 审批单号 */
+  queryExport: (sql, maxRows, approvalId) => requestDownload('/api/query/export', { sql, maxRows },
+    'query.xlsx', approvalId ? { 'X-Export-Approval': approvalId } : {}),
+  /** 导出审批单（PRD Q7）：申请 / 列表 / 决策 */
+  exportApprovals: (limit = 50) => request(`/api/exports/approvals?limit=${limit}`),
+  createExportApproval: (payload) => request('/api/exports/approvals', { method: 'POST', body: payload }),
+  decideExportApproval: (id, payload) =>
+    request(`/api/exports/approvals/${encodeURIComponent(id)}/decision`, { method: 'POST', body: payload }),
   /** 当前用户最近查询（query.execute 审计聚合）；data 为 {items,nextCursor,source,degraded} */
   queryHistory: ({ limit = 20, cursor = '' } = {}) => {
     const query = new URLSearchParams()

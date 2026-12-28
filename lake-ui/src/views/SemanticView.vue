@@ -11,6 +11,8 @@ const dimensions = ref([])
 const filters = ref([])
 const result = ref(null)
 const error = ref(null)
+/** 最近一次失败的操作：catalog / query / preview，决定 ErrorNotice 文案与重试动作 */
+const failureKind = ref('catalog')
 const running = ref(false)
 const sqlText = ref('')
 /** 预览成功时的方言快照：切换方言下拉但未重新预览时，卡片标题仍与卡片内 SQL 一致 */
@@ -42,16 +44,27 @@ async function loadMetrics() {
     metrics.value = await api.semantics()
     if (metrics.value.length && !metricName.value) metricName.value = metrics.value[0].name
   } catch (e) {
+    failureKind.value = 'catalog'
     error.value = e
   }
 }
 
 onMounted(loadMetrics)
 
-/** 目录加载失败时重试要重新拉目录，有指标时重试重跑当前查询 */
+const errorTitle = computed(() => {
+  if (failureKind.value === 'catalog') return '指标目录加载失败'
+  if (failureKind.value === 'preview') return 'SQL 预览失败'
+  return '指标查询失败'
+})
+
+/** 重试最近的失败操作：目录失败重拉目录，查询失败重跑查询，预览失败重新预览 */
 function retry() {
-  if (!metrics.value.length) {
+  if (failureKind.value === 'catalog') {
     loadMetrics()
+    return
+  }
+  if (failureKind.value === 'preview') {
+    preview()
     return
   }
   run()
@@ -76,6 +89,7 @@ async function run() {
   try {
     result.value = await api.semanticQuery(payload.value)
   } catch (e) {
+    failureKind.value = 'query'
     result.value = null
     error.value = e
     const engineDown = e.code ? e.code === 'QUERY_ENGINE_UNAVAILABLE' : e.status === 503
@@ -87,11 +101,13 @@ async function run() {
 
 async function preview() {
   if (!metricName.value) return
+  error.value = null
   try {
     const res = await api.semanticRender({ ...payload.value, engine: engine.value })
     sqlText.value = res.sql
     sqlEngine.value = res.engine || engine.value
   } catch (e) {
+    failureKind.value = 'preview'
     error.value = e
   }
 }
@@ -150,7 +166,7 @@ async function preview() {
   <ErrorNotice
     v-if="error"
     :error="error"
-    :title="metrics.length ? '指标查询失败' : '指标目录加载失败'"
+    :title="errorTitle"
     @retry="retry"
   />
 

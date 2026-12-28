@@ -45,7 +45,7 @@ class QueryControllerStreamErrorTest {
         return new QueryController(queryService, new AuditService(new AuditBuffer()),
                 new AuditTextStore(properties, null, new SimpleMeterRegistry()),
                 new LakeMetrics(new SimpleMeterRegistry()), PlatformConfig.load(), properties,
-                Schedulers.immediate());
+                Schedulers.immediate(), ExportTestSupport.noApproval());
     }
 
     private static MockServerWebExchange exchange() {

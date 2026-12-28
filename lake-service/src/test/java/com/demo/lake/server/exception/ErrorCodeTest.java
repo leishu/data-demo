@@ -120,6 +120,9 @@ class ErrorCodeTest {
         if (name.startsWith("QUERY_")) {
             return Set.of(400, 503);
         }
+        if (name.startsWith("EXPORT_")) {
+            return Set.of(400, 403, 409);
+        }
         if (name.startsWith("CLIENT_")) {
             return Set.of(400, 404, 405, 415, 429);
         }

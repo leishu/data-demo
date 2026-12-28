@@ -20,7 +20,7 @@
 | 批处理 | init / ingest / transform / evolve / quality / maintain / show / verify-sql / retention，作业注册表单一事实源，幂等键 |
 | 查询 | Trino JDBC（即席 + 服务）、SQL 只读守卫、语义层双方言渲染、配额（租约 + 滑动窗口 + LISTEN 唤醒） |
 | 服务 | WebFlux、SSE 流式查询与作业跟踪、无状态 + Postgres 运行态、子进程 / K8s 两种执行器、429 / 503 语义 |
-| 治理 | 资产目录、7 项质量检查、声明式 + 运行级血缘、保留 dry-run 与审计、敏感列分级 |
+| 治理 | 资产目录、12 项质量检查、声明式 + 运行级血缘、保留 dry-run 与审计、敏感列分级 |
 | 安全 | Basic Auth 五个账号 / 五种角色、脱敏视图 + 列掩码兜底、`external` 网关注入身份模式、LDAP / Ranger 模板、审计事件 + 可选加密原文保险箱 |
 | 观测 | **表级**：Micrometer / Prometheus、SLO 告警规则、Grafana 面板、Iceberg 表指标采集。**日级**（哪天到没到、处理到哪层）由 G01.7 的 `readiness-scan` + `/api/pipeline` 提供 |
 | 工程 | CI（单测 + 集成 + E2E）、CodeQL、Dependabot / dependency-review、冒烟脚本、调度器接入示例、并发写测试 |
@@ -128,7 +128,7 @@
 > 行级过滤、明文后门拆分、密钥轮转、PII 发现、DSAR、集中审计 `lake_audit.events` 与防篡改。
 > 本文只保留「缺什么、验收信号是什么」，怎么落以设计稿为准。
 
-**现状（代码锚点）**：[SECURITY.md](../SECURITY.md) 写得最清楚——`local` 模式 Basic 静态账号（另有 `admin` 的 `OPS` 角色管 actuator 写操作）；`external` 模式信任网关注入的 `X-Auth-Shared-Secret` / `X-Forwarded-User` / `X-Forwarded-Roles`，fail closed；Trino LDAP + `rules.json` 表级授权 + 列掩码（`MaskingCatalog` 单一事实源）；脱敏视图 `*_masked` / `*_restricted`；审计事件 + 可选 AES-256 原文保险箱。审计本身仍是 demo 级：`AuditService.record` 只写本机 `../../logs/audit.log` + 每实例 200 条内存环形缓冲（`AuditBuffer`），`GET /api/audit` 读的是这份内存态——重启即丢、多实例各看各的，AUDITOR 实际只能查最近 200 条（[OBSERVABILITY.md](OBSERVABILITY.md) 有写明）。文档明确提示：**演示 AUDITOR 明文采样需给 `lake_service` 基础表 SELECT，这会让 `/api/query` 也能读到明文，生产默认不开**。
+**现状（代码锚点）**：[SECURITY.md](../SECURITY.md) 写得最清楚——`local` 模式 Basic 静态账号（另有 `admin` 的 `OPS` 角色管 actuator 写操作）；`external` 模式信任网关注入的 `X-Auth-Shared-Secret` / `X-Forwarded-User` / `X-Forwarded-Roles`，fail closed；Trino LDAP + `rules.json` 表级授权 + 列掩码（`MaskingCatalog` 单一事实源）；脱敏视图 `*_masked` / `*_restricted`；审计事件 + 可选 AES-256 原文保险箱。审计最小闭环已落地：事件写共享 Postgres `lake_audit.events`（事实源，`AuditEventWriter` 异步批量 / 高价值事件同步等待上限 200ms）、`GET /api/audit` 按 keyset 分页查库（`limit<=500`、UTC 日范围上限 90 天、审计库不可用时降级本实例最近 200 条并返回 `source=buffer`/`degraded=true`）；应用账号 `lake_audit_app` 只有 `INSERT` / `SELECT`，全字段 SHA-256 哈希链 + `bin/audit-verify.sh` 可校验，`audit-retention` 按保留期清理并对齐 `audit.purged` 证据；本机 `../../logs/audit.log` 与内存缓冲只作兜底。**仍缺**：外部锚点 / WORM / KMS 签名与 `AuditAnchorJob`（超级用户仍可重算整条链，不能对外宣称防篡改），以及密钥托管与轮转（G04.4）。文档明确提示：**演示 AUDITOR 明文采样需给 `lake_service` 基础表 SELECT，这会让 `/api/query` 也能读到明文，生产默认不开**。
 
 **不做会怎样**：静态口令 / 视图掩码是兜底，拦不住有权限的人直连基础表；缺行级权限和合规闭环，审计签字过不了。
 
@@ -140,8 +140,8 @@
 | G04.4 | 密钥管理 | shared-secret / S3 密钥进 Vault 或 KMS，定期轮转，不进配置文件与镜像 | 配置里无明文密钥；轮转一次不需要改代码或重启集群 | G04.1 | 3–5 |
 | G04.5 | PII 自动发现与分级 | 当前 `MaskingCatalog` 是人工登记；补自动扫描打标，新表含疑似 PII 列默认掩码 | 新建一张含疑似 PII 列的表，自动打标并默认走掩码视图，无需手改 Java | G06 | 5–8 |
 | G04.6 | 数据主体权利流程 | 访问权 / 删除权的自动化路径：Iceberg 行级 delete + 审计留痕 + 结果可导出 | 一次删除权请求从受理到执行到留证走完全流程 | G04.2 | 5–8 |
-| G04.7 | 审计防篡改 | `../../logs/audit.log` + 内存环形缓冲是 demo 级；生产写不可篡改/只追加存储，保留期符合合规 | 审计记录无法被应用账号修改；抽查能还原「谁在何时做了什么」 | G04.4, G04.8 | 3–5 |
-| G04.8 | 集中审计库与长期可查 | **缺口清单遗漏项**：审计事件只进本机文件 + 每实例 200 条内存缓冲，重启丢失、多实例割裂，`GET /api/audit` 只能看最近 200 条。改为写共享 Postgres `lake_audit.events`（复用现有 `event_id` / `actor` / 字段模型 / `sql_fp`，与 `lake_audit.query_text` 同库），`GET /api/audit` 分页查库；本机文件降级为兜底，不再作为唯一留存 | 重启或扩容实例后旧事件仍可按 `event_id` / 时间范围查到；单次查询不再受 200 条上限；某实例磁盘/日志不可用时审计仍可查；`table.sample` / `actuator.write` 等新事件同样入库 | G04.1 | 4–6 |
+| G04.7 | 审计防篡改 | 库内防篡改已具备（`lake_audit_app` 仅 `INSERT` / `SELECT` + 全字段哈希链 + 链校验 + 保留期清理对齐）；剩余补外部锚点 / WORM / 对象锁 / KMS 签名与 `AuditAnchorJob`，保留期符合合规 | 超级用户也不能静默改历史或重算整条链；审计记录无法被应用账号修改；抽查能还原「谁在何时做了什么」 | G04.4 | 3–5 |
+| G04.8 | 集中审计库与长期可查 | 最小实现已落地（`lake_audit.events` + `AuditEventStore` / `AuditEventWriter` / `AuditQueryService` + keyset 分页 + 降级缓冲，本机文件不再作为唯一留存）；剩余补长期归档到对象锁桶与跨实例/合规查询运维 | 重启或扩容实例后旧事件仍可按 `event_id` / 时间范围查到；单次查询不再受 200 条上限；某实例磁盘/日志不可用时审计仍可查；`table.sample` / `actuator.write` 等新事件同样入库 | G04.1 | 4–6 |
 
 **最小实现已落地（G04_DESIGN §5.1 三块，2026-12-16）**：
 - **G04.8 审计落库 + 分页**：`lake_audit.events`（迁移模板 `51_*` / `52_*`，含 `chain_id / seq / prev_hash / hash`）+
@@ -161,7 +161,7 @@
   外部锚点 / WORM / KMS 签名（G04.7 后半）、密钥托管与轮转（G04.4）、PII 发现与 DSAR。
   **没有外部锚点时不能对外宣称防篡改**：拥有超级用户的人可以重算整条链。
 
-**已从 gap 移除的边界**：脱敏视图原先只在启动时建一次，失败要等重启或手动 `../../bin/init-views.sh`；现在 `LakeViewDdl` 在后台线程异步建视图，失败按 `lake.views.*` 退避补建，Trino / 基础表晚就绪可自愈（见 [SECURITY.md](SECURITY.md) §4）。这条不再是生产 gap，清单只保留尚未解决的审计持久化问题。
+**已从 gap 移除的边界**：脱敏视图原先只在启动时建一次，失败要等重启或手动 `../../bin/init-views.sh`；现在 `LakeViewDdl` 在后台线程异步建视图，失败按 `lake.views.*` 退避补建，Trino / 基础表晚就绪可自愈（见 [SECURITY.md](SECURITY.md) §4）。这条不再是生产 gap；G04 清单里剩余的是密钥托管与轮转（G04.4）、PII 发现（G04.5）、DSAR（G04.6）与审计外部锚点 / WORM / KMS 签名（G04.7 后半）。
 
 **可直接复用**：`external` 模式的 fail-closed 设计、`SqlGuard` 只读白名单、脱敏视图 + 列掩码双层兜底、审计 SQL 指纹 + legal_hold。**这些方向都是对的，缺的是从「演示」收紧到「默认拒绝」。**
 
@@ -261,7 +261,7 @@
 | `run_id` 溯源 + `ops.batch_runs` 跨引擎归档 | G01.6, G02.4, G08.1 | 回填、幂等、成本标签都挂在这个键上 |
 | `Idempotency-Key` + `lake-<job>-<date>` | G02.4 | 调度器与回填继续用同一套幂等契约 |
 | `external` 模式 fail closed + 脱敏视图双层 | G04.1–G04.3 | 方向正确，只需从「演示可绕」收紧到「默认拒绝」 |
-| 审计 `event_id` / `actor` / 字段模型 / `sql_fp` / `legal_hold` | G04.7, G04.8 | 事件结构不用重造；把存储从本机文件 + 200 条环形缓冲换成共享库，并加防篡改 |
+| 审计 `event_id` / `actor` / 字段模型 / `sql_fp` / `legal_hold` | G04.7 | 事件结构、共享库 `lake_audit.events`、哈希链与分页已落地；防篡改后半补外部锚点 / WORM / KMS 签名，不要重造表与字段模型 |
 | `SqlGuard` 只读白名单 + 429 配额 | G04, G08.5 | 限流与只读的骨架已有，扩展成本维度而非另起一套 |
 | `ops.dq_results` 的 observed/threshold/证据模型 | G07.2, G07.3 | 新检查继续沿用「越大越差」约定，Java 侧零比较逻辑 |
 | `bronze.source_dt` + 入湖账 `bronze_source_dt_accounting.sql` | G01.5, G01.7 | 按投递日给行数 / 批次数 / 最后 `run_id`，重投不冒充业务量；日历的 ODS 格直接用这一份定义 |
@@ -277,9 +277,9 @@
    - 顺序是先做 G01.1 / G01.3 / G01.6，再做 G01.2 的接口与失败语义；G01.4 / G01.5 等真实样本到了再定阈值与验收。
    - 哪怕先只读同步一条源。这一步会暴露造数掩盖的所有问题，是整个列表里信息量最大的一步。
    - **出口 gate**：一条真实源连续跑一周；一次 schema 变更 + 一次迟到数据按既定策略处理并告警；上游缺失时下游不产数，**并且能从那天的格子直接说出缺在哪一层**（G01.7）——靠翻日志才能定位的，不算通过。
-2. **第二阶段 — 兜底线**（G03.1–G03.5、G04.1–G04.4、G04.8 → G04.7）
-   - 恢复演练、权限模型和集中审计。这几件越晚补成本越高，且是合规/审计最先问的；先有共享审计库（G04.8），再谈防篡改（G04.7）。
-   - **出口 gate**：书面 RPO/RTO + 一次恢复演练记录；渗透测试中 analyst 读基础表明文被拒；配置里无明文密钥；重启/多实例后旧审计事件仍可查且不受 200 条限制。
+2. **第二阶段 — 兜底线**（G03.1–G03.5、G04.1–G04.4、G04.7 后半）
+   - 恢复演练、权限模型和审计防篡改。集中审计库（G04.8）与库内哈希链已落地，继续补外部锚点 / WORM / KMS 签名与密钥托管轮转（G04.4、G04.7）。
+   - **出口 gate**：书面 RPO/RTO + 一次恢复演练记录；渗透测试中 analyst 读基础表明文被拒；配置里无明文密钥；重启/多实例后旧审计事件仍可查且不受 200 条限制（共享库已满足），并且审计链有外部锚点、超级用户不能静默重算。
 3. **第三阶段 — 规模化治理**（G05、G06、G07，含与 G02/G04 的联动项）
    - 表数、指标数上来后再上真目录和自动血缘；过早引入反而比维护 Java 常量更重。
    - **出口 gate**：新表免改 Java 即进目录；字段改名能列出影响面；上游数据腰斩被对账发现并阻断下游。

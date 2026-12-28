@@ -42,6 +42,9 @@ JSON 异常、鉴权短路、静态资源 404、SSE 首帧前失败都走同一�
 | `BATCH_RUN_NOT_FOUND` | 404 | 没有这个运行记录 | 先用 GET /api/batch/runs 确认 runId | 状态库与湖表历史都没有该 runId |
 | `BATCH_CANCEL_CONFLICT` | 409 | 当前状态无法取消作业 | 稍后重试，或联系运维处理 | 执行器不可用，或作业由其他实例执行 |
 | `BATCH_NOT_READY` | 409 | 前置条件未满足 | 等上游作业完成、数据就绪后再提交 | 运行依赖或就绪信号未通过；质量门由 quality 作业的 BLOCKING 退出码经运行依赖阻断 |
+| `EXPORT_APPROVAL_REQUIRED` | 403 | 导出需要先获得审批 | 先提交导出审批申请，由 EXPORT_APPROVER 批准后携带 X-Export-Approval 再导出 | lake.export.approval-required=true 且请求未带有效审批单 |
+| `EXPORT_APPROVAL_INVALID` | 403 | 导出审批单无效 | 确认审批单号、申请人与导出内容是否一致，或重新申请审批 | 审批单不存在 / 未批准 / 已过期 / 已使用 / 申请人或请求指纹不匹配 |
+| `EXPORT_APPROVAL_CONFLICT` | 409 | 审批单当前状态无法决策 | 刷新审批列表确认最新状态后再操作 | 重复决策、自审被拒或审批单已过期 |
 | `GOV_TABLE_UNKNOWN` | 400 | 未知业务表 | 从表清单里选一个表名 | 表名不在 LineageCatalog 白名单内 |
 | `GOV_QUALITY_CHECK_UNKNOWN` | 404 | 没有这个质量检查项 | 用 /api/governance/dq 里出现过的检查项名；全表口径项没有按日趋势 | 检查名不在 QualityChecks 注册表内，或 scope 不是 DAY |
 | `AUDIT_SQL_TEXT_NOT_FOUND` | 404 | 没有这条查询原文 | 确认事件 ID，或联系管理员开启原文保险箱 | 保险箱未开启或记录已过期 |

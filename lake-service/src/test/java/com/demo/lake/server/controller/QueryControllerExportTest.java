@@ -2,6 +2,13 @@ package com.demo.lake.server.controller;
 
 import com.demo.lake.common.config.PlatformConfig;
 import com.demo.lake.server.config.LakeProperties;
+import com.demo.lake.server.exception.ApiException;
+import com.demo.lake.server.exception.ErrorCode;
+import com.demo.lake.server.export.model.ExportApprovalRequest;
+import com.demo.lake.server.export.model.ExportApprovalView;
+import com.demo.lake.server.export.model.ExportDecisionRequest;
+import com.demo.lake.server.export.service.ExportApprovalService;
+import com.demo.lake.server.observability.model.AuditContext;
 import com.demo.lake.server.observability.model.AuditEvent;
 import com.demo.lake.server.observability.service.AuditService;
 import com.demo.lake.server.observability.service.LakeMetrics;
@@ -13,11 +20,16 @@ import com.demo.lake.server.query.model.QueryResult;
 import com.demo.lake.server.query.service.QueryService;
 import com.demo.lake.server.query.service.ResultExportWriter;
 import com.demo.lake.server.security.ApiPrincipal;
+import com.demo.lake.server.support.StateDbDdl;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.apache.poi.ss.usermodel.Sheet;
 import org.apache.poi.xssf.usermodel.XSSFWorkbook;
+import org.h2.jdbcx.JdbcDataSource;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.ResponseEntity;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.mock.http.server.reactive.MockServerHttpRequest;
+import org.springframework.mock.web.server.MockServerWebExchange;
 import reactor.core.Disposable;
 import reactor.core.publisher.Mono;
 import reactor.core.scheduler.Schedulers;
@@ -26,6 +38,7 @@ import java.io.ByteArrayInputStream;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -55,7 +68,7 @@ class QueryControllerExportTest {
                 new LakeMetrics(new SimpleMeterRegistry()),
                 PlatformConfig.load(),
                 properties,
-                Schedulers.immediate());
+                Schedulers.immediate(), ExportTestSupport.noApproval());
     }
 
     @Test
@@ -111,7 +124,7 @@ class QueryControllerExportTest {
                 new LakeMetrics(registry),
                 PlatformConfig.load(),
                 properties,
-                Schedulers.immediate());
+                Schedulers.immediate(), ExportTestSupport.noApproval());
 
         Disposable subscription = controller.export(
                 new QueryController.QueryRequest("select 1", 10),
@@ -163,7 +176,7 @@ class QueryControllerExportTest {
                 new LakeMetrics(new SimpleMeterRegistry()),
                 PlatformConfig.load(),
                 properties,
-                Schedulers.immediate());
+                Schedulers.immediate(), ExportTestSupport.noApproval());
 
         ResponseEntity<byte[]> response = controller.export(
                 new QueryController.QueryRequest("select 1 as one", 10),
@@ -207,7 +220,7 @@ class QueryControllerExportTest {
                 new LakeMetrics(new SimpleMeterRegistry()),
                 PlatformConfig.load(),
                 properties,
-                Schedulers.immediate());
+                Schedulers.immediate(), ExportTestSupport.noApproval());
 
         Disposable subscription = controller.export(
                 new QueryController.QueryRequest("select 1", 10),
@@ -233,5 +246,125 @@ class QueryControllerExportTest {
         assertEquals("query.export", event.event());
         assertEquals("error", event.fields().get("outcome"));
         assertTrue(event.fields().containsKey("error_code"));
+    }
+
+    @Test
+    void 缺少审批单时导出被拒绝且不执行查询() {
+        H2ApprovalFixture fixture = new H2ApprovalFixture();
+        QueryResult result = fixture.result();
+        int[] calls = {0};
+        QueryService queryService = new QueryService(null, null, null, null, null, null) {
+            @Override
+            public Mono<QueryResult> queryWithQuota(
+                    String client,
+                    String sql,
+                    Integer maxRows) {
+                calls[0]++;
+                return Mono.just(result);
+            }
+        };
+        QueryController controller = fixture.controller(queryService);
+
+        // 用只读守卫会拒绝的 SQL，验证审批门控先于 SQL 校验与配额
+        ApiException rejected = assertThrows(ApiException.class,
+                () -> controller.export(new QueryController.QueryRequest("delete from gold_daily_revenue", 10),
+                        new ApiPrincipal("viewer", List.of("QUERY")), null,
+                        fixture.exchange(null)).block());
+        assertEquals(ErrorCode.EXPORT_APPROVAL_REQUIRED, rejected.code());
+        assertEquals(0, calls[0], "审批未通过时不能占查询配额、不能执行 SQL");
+        AuditEvent event = fixture.buffer.recent(1).getFirst();
+        assertEquals("export.approval.denied", event.event());
+        assertEquals("missing-approval", event.fields().get("reason"));
+    }
+
+    @Test
+    void 带已批准审批单导出带水印xlsx并一次性消费() throws Exception {
+        H2ApprovalFixture fixture = new H2ApprovalFixture();
+        QueryResult result = fixture.result();
+        QueryService queryService = new QueryService(null, null, null, null, null, null) {
+            @Override
+            public Mono<QueryResult> queryWithQuota(
+                    String client,
+                    String sql,
+                    Integer maxRows) {
+                return Mono.just(result);
+            }
+        };
+        QueryController controller = fixture.controller(queryService);
+        var approval = fixture.approve("select dt, gmv from gold_daily_revenue");
+
+        ResponseEntity<byte[]> response = controller.export(
+                new QueryController.QueryRequest("select dt, gmv from gold_daily_revenue", 100),
+                new ApiPrincipal("viewer", List.of("QUERY")), null,
+                fixture.exchange(approval.approvalId())).block();
+
+        assertEquals(200, response.getStatusCode().value());
+        try (XSSFWorkbook workbook = new XSSFWorkbook(new ByteArrayInputStream(response.getBody()))) {
+            assertTrue(workbook.getSheetAt(0).getHeader().getCenter().contains(approval.approvalId()));
+            assertTrue(workbook.isSheetHidden(1));
+        }
+        assertEquals("CONSUMED", fixture.service().list("viewer", false, 10).getFirst().status());
+        AuditEvent event = fixture.buffer.recent(1).getFirst();
+        assertEquals("query.export", event.event());
+        assertEquals(approval.approvalId(), event.fields().get("approval_id"));
+        assertEquals("approver", event.fields().get("approver"));
+        assertEquals("true", event.fields().get("watermark"));
+    }
+
+    /** 真实 H2 状态库 + 真实审批服务，用来验证导出门控不是空壳。 */
+    private static final class H2ApprovalFixture {
+        private final AuditBuffer buffer = new AuditBuffer();
+        private final LakeProperties properties = new LakeProperties();
+        private final JdbcTemplate jdbc;
+
+        private H2ApprovalFixture() {
+            JdbcDataSource dataSource = new JdbcDataSource();
+            dataSource.setURL("jdbc:h2:mem:query-export-approval-" + UUID.randomUUID() + ";DB_CLOSE_DELAY=-1");
+            jdbc = new JdbcTemplate(dataSource);
+            jdbc.execute(StateDbDdl.schemaBatch());
+        }
+
+        private ExportApprovalService service() {
+            ExportApprovalService service = new ExportApprovalService(
+                    jdbc, null, properties, new AuditService(buffer));
+            service.init();
+            return service;
+        }
+
+        private QueryController controller(QueryService queryService) {
+            return new QueryController(
+                    queryService,
+                    new AuditService(buffer),
+                    new AuditTextStore(properties, null, new SimpleMeterRegistry()),
+                    new LakeMetrics(new SimpleMeterRegistry()),
+                    PlatformConfig.load(),
+                    properties,
+                    Schedulers.immediate(),
+                    service());
+        }
+
+        private ExportApprovalView approve(String sql) {
+            var created = service().create("viewer",
+                    new ExportApprovalRequest("QUERY", sql, 100, null, null, null, null, null, "测试"),
+                    AuditContext.system());
+            return service().decide("approver", created.approvalId(),
+                    new ExportDecisionRequest(true, "同意"),
+                    AuditContext.system());
+        }
+
+        private MockServerWebExchange exchange(String approvalId) {
+            MockServerHttpRequest.BaseBuilder<?> builder = MockServerHttpRequest.post("/api/query/export");
+            if (approvalId != null) {
+                builder.header(ExportApprovalService.HEADER_APPROVAL, approvalId);
+            }
+            return MockServerWebExchange.from(builder.build());
+        }
+
+        private QueryResult result() {
+            return new QueryResult(
+                    List.of(new Column("dt", "date"), new Column("gmv", "decimal(18,2)")),
+                    List.of(List.of("2026-12-22", "123.45")),
+                    1, false, 12, null);
+        }
     }
 }

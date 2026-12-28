@@ -548,7 +548,7 @@
        视图：?view=matrix|calendar|jobs|p1 + ?role=viewer|operator|auditor
              ?state=ok|warnings|reminders|overdue|stale|span|unavailable + ?date=YYYY-MM-DD
        A 矩阵监控（既有基线） / B 月历视图（既有基线）
-       C 批作业（既有基线） / D P1 设计草案（功能 4-6，尚未实现）
+       C 批作业（既有基线） / D P1 功能（已实现：作业参数表单 / SLA 告警 / 回填批次）
        开发交接见 docs/数据到达与处理运维监控开发交接说明.md。
        ============================================================ */
     const TODAY = '2026-12-24';
@@ -570,7 +570,7 @@
       matrix: { key: 'A', name: '矩阵监控', title: '到达与处理', sub: '按业务日看上游到达、四层处理与对账缺口' },
       calendar: { key: 'B', name: '月历视图', title: '到达与处理', sub: '按周对齐成月网格：看这天能不能用' },
       jobs: { key: 'C', name: '批作业', title: '批作业', sub: '触发 Spark 作业，跟踪状态与日志尾部' },
-      p1: { key: 'D', name: 'P1 设计草案', title: 'P1 设计草案', sub: 'PRD §3.4 功能 4-6（作业参数表单 / SLA 告警 / 回填批次视图）· 尚未实现' }
+      p1: { key: 'D', name: 'P1 已实现', title: 'P1 功能（已实现）', sub: 'PRD §3.4 功能 4-6：作业参数表单 / SLA 告警历史 / 回填批次视图 · 控制台已实现' }
     };
     const ORDER = ['matrix', 'calendar', 'jobs', 'p1'];
 
@@ -585,7 +585,8 @@
       selectedRun: 'run-20261223-014',
       copied: false,
       toast: null,
-      triggered: []
+      triggered: [],
+      submitForm: { logicalDate: '', runKind: 'daily', idempotencyKey: '' }
     };
 
     function esc(value) {
@@ -1416,7 +1417,20 @@
         ${meta.canBatch
           ? '当前账号 operator（QUERY, BATCH）：可查看运行、日志并触发/取消作业。触发成功返回 202 + BatchRun，写 <code>batch.submit</code> 审计。'
           : '当前账号 viewer（仅 QUERY）：可查看运行列表与日志；点击「触发作业」或「取消」会返回 403 <code>AUTH_INSUFFICIENT_ROLE</code>。'}
-        <strong>P1 功能 4（作业参数表单）尚未实现</strong>：下面「触发作业」只提交空 body（<code>{}</code>），没有逻辑日 / 运行类型 / 幂等键输入控件；后端 <code>POST /api/batch/{job}</code> 已支持 <code>SubmitRequest</code>。
+        <strong>P1 功能 4（作业参数表单）已实现</strong>：控制台 <code>JobsView.vue</code> 提交参数条提供逻辑日 / 运行类型 / 幂等键，按需随 <code>POST /api/batch/{job}</code> 提交 <code>SubmitRequest{logicalDate, runKind, idempotencyKey}</code>（<code>backfill</code> 必须显式带逻辑日）；本原型参数栏模拟同一提交体。
+      </div>
+      <div class="rp-card">
+        <div class="rp-card-head">
+          <div class="head-left"><h3>提交参数</h3><span class="rp-tag accent">P1 功能 4</span><span class="rp-faint">回填必须带逻辑日；业务写入类同逻辑日唯一</span></div>
+        </div>
+        <div class="form-grid" style="margin-bottom:14px">
+          <div class="form-item"><label>逻辑日 logicalDate（留空按 UTC 今天）</label><input class="rp-input rp-mono" data-submit-field="logicalDate" value="${esc(state.submitForm.logicalDate)}" placeholder="yyyy-MM-dd（回填必填）" /></div>
+          <div class="form-item"><label>运行类型 runKind</label><select class="rp-select" data-submit-field="runKind">
+            <option value="daily" ${state.submitForm.runKind === 'daily' ? 'selected' : ''}>日常 daily</option>
+            <option value="backfill" ${state.submitForm.runKind === 'backfill' ? 'selected' : ''}>回填 backfill</option>
+          </select></div>
+          <div class="form-item"><label>幂等键 idempotencyKey（可选）</label><input class="rp-input rp-mono" data-submit-field="idempotencyKey" value="${esc(state.submitForm.idempotencyKey)}" placeholder="留空由服务端派生" /></div>
+        </div>
       </div>
       <div class="rp-card">
         <div class="rp-card-head">
@@ -1460,40 +1474,40 @@
       </div>`;
     }
 
-    /* ---------- P1 设计草案 ---------- */
+    /* ---------- P1 功能（已实现） ---------- */
     function renderP1() {
-      return `<div class="p1-banner"><span><strong>P1 设计草案 · 尚未实现</strong>　以下为 PRD §3.4 功能 4–6 的交互草案，仓库中没有对应表单 / 告警表 / 回填批次接口，联调时不要当作已存在。</span><span class="rp-tag violet">PRD §3.4 功能 4–6 · [INFER]</span></div>
+      return `<div class="p1-banner"><span><strong>P1 功能已实现（2026-12-24）</strong>　PRD §3.4 功能 4–6 已在控制台落地：作业参数表单位于 <code>#/jobs</code>、SLA 告警历史位于 <code>#/pipeline</code>、回填批次位于 <code>#/jobs</code>；本视图为静态原型演示。</span><span class="rp-tag ok">PRD §3.4 功能 4–6 · 已实现</span></div>
       <div class="split-2">
         <div class="rp-card">
-          <div class="rp-card-head"><div class="head-left"><h3>功能 4 · 作业参数表单</h3><span class="rp-tag violet">P1 · 未实现</span></div><span class="rp-faint">后端 SubmitRequest 已支持</span></div>
+          <div class="rp-card-head"><div class="head-left"><h3>功能 4 · 作业参数表单</h3><span class="rp-tag ok">已实现</span></div><span class="rp-faint">JobsView.vue · POST /api/batch/{job}</span></div>
           <div class="form-grid">
-            <div class="form-item"><label>作业 job</label><select class="rp-select" disabled><option>transform</option></select></div>
-            <div class="form-item"><label>逻辑日 logicalDate（默认 UTC 今天）</label><input class="rp-input rp-mono" value="2026-12-23" disabled /></div>
-            <div class="form-item"><label>运行类型 runKind</label><select class="rp-select" disabled><option>daily</option><option>backfill</option></select></div>
-            <div class="form-item"><label>幂等键 idempotencyKey（自动生成 / 可编辑）</label><input class="rp-input rp-mono" value="transform-2026-12-23-7f3a" disabled /></div>
+            <div class="form-item"><label>作业 job</label><select class="rp-select"><option>transform</option></select></div>
+            <div class="form-item"><label>逻辑日 logicalDate（留空按 UTC 今天）</label><input class="rp-input rp-mono" value="2026-12-23" placeholder="yyyy-MM-dd（回填必填）" /></div>
+            <div class="form-item"><label>运行类型 runKind</label><select class="rp-select"><option value="daily">daily</option><option value="backfill">backfill</option></select></div>
+            <div class="form-item"><label>幂等键 idempotencyKey（可选）</label><input class="rp-input rp-mono" value="transform-2026-12-23-7f3a" placeholder="留空由服务端派生" /></div>
           </div>
-          <div class="rp-note">现状：<code>JobsView.vue</code> 的「触发作业」只发送空 body；<code>cliOnly</code> 作业保持不可提交。后端 <code>POST /api/batch/{job}</code> 已接受这三个字段，并保证同逻辑日业务写入类唯一、同幂等键返回同记录。先做前端表单即可，不需要新接口。</div>
+          <div class="rp-note">现状：<code>JobsView.vue</code> 提交参数条提供逻辑日 / 运行类型 / 幂等键，按需带 <code>SubmitRequest{logicalDate, runKind, idempotencyKey}</code> 调用 <code>POST /api/batch/{job}</code>；<code>backfill</code> 必须显式带逻辑日，幂等键本地预校验；<code>cliOnly</code> 作业保持不可提交。后端保证同逻辑日业务写入类唯一、同幂等键返回同记录。</div>
         </div>
         <div class="rp-card">
-          <div class="rp-card-head"><div class="head-left"><h3>功能 5 · SLA 超时与缺数告警</h3><span class="rp-tag violet">P1 · 未实现</span></div><span class="rp-faint">当前只有即时 overdue / scanReminders</span></div>
+          <div class="rp-card-head"><div class="head-left"><h3>功能 5 · SLA 超时与缺数告警</h3><span class="rp-tag ok">已实现</span></div><span class="rp-faint">lake_batch.pipeline_alerts · PipelineAlertService</span></div>
           <div class="mini-list">
-            <div class="mini-row"><div class="mr-main"><span>规则：业务日 D 的 LANDING 超过 D+1 06:00 UTC 未就绪</span><span class="mr-sub">现状：页面即时红条，无历史表、无确认/静默、无通知通道</span></div><span class="rp-tag err">建议 ERROR</span></div>
-            <div class="mini-row"><div class="mr-main"><span>规则：DWD/ADS 超过到达后 N 小时仍有红残差</span><span class="mr-sub">建议新增告警事件表与 <code>GET /api/pipeline/alerts</code>（待设计）</span></div><span class="rp-tag warn">建议 WARN</span></div>
-            <div class="mini-row"><div class="mr-main"><span>规则：作业运行失败 / 队列满 / 状态库不可用</span><span class="mr-sub">现状：审计事件已有 batch.completed / batch.queue.rejected，但无告警路由</span></div><span class="rp-tag">待定</span></div>
+            <div class="mini-row"><div class="mr-main"><span>规则：业务日 D 的 LANDING 超过 D+1 06:00 UTC 未就绪</span><span class="mr-sub">已实现：后台周期评估落库 <code>OVERDUE</code> 告警；<code>lake.pipeline.alert-enabled</code> / <code>alert-evaluation-seconds</code> / <code>alert-window-days</code> 可调</span></div><span class="rp-tag err">已实现</span></div>
+            <div class="mini-row"><div class="mr-main"><span>规则：DWD/ADS 超过到达后 N 小时仍有红残差</span><span class="mr-sub">已实现：<code>LAYER_MISSING</code> / <code>LAYER_PARTIAL</code> 按 fingerprint = source|type|logicalDate|layer 归并，事实恢复自动 <code>RESOLVED</code></span></div><span class="rp-tag warn">已实现</span></div>
+            <div class="mini-row"><div class="mr-main"><span>规则：作业运行失败 / 质量检查 ERROR / 库存扫描提醒</span><span class="mr-sub">已实现：<code>JOB_FAILED</code> / <code>DQ_FAILED</code> / <code>SCAN_REMINDER</code>；评估或通知失败只写 warning，不阻断监控</span></div><span class="rp-tag ok">已实现</span></div>
           </div>
-          <div class="rp-note warn">设计文档明确当前没有通知设施（邮件/IM）与告警存储；要先定 SLA 等级、责任人映射与通知渠道，不要只在前端轮询造「告警历史」。</div>
+          <div class="rp-note">接口：<code>POST /api/pipeline/alerts</code>（QUERY 只读历史）、<code>POST /api/pipeline/alerts/evaluate</code> 与 <code>POST /api/pipeline/alerts/{id}/ack</code>（BATCH，确认 OPEN→ACKED）；责任人路由 <code>lake.pipeline.alert-owners</code>，通知配置 <code>lake.pipeline.alert-webhook-url</code>，未配置时写日志并标 <code>LOGGED</code>；页面 <code>#/pipeline</code> 告警历史卡片可查看、确认与立即评估。</div>
         </div>
       </div>
       <div class="rp-card">
-        <div class="rp-card-head"><div class="head-left"><h3>功能 6 · 回填批次视图</h3><span class="rp-tag violet">P1 · 未实现</span></div><span class="rp-faint">ops.batch_runs 已有 logical_date / run_kind / idempotencyKey 语义</span></div>
+        <div class="rp-card-head"><div class="head-left"><h3>功能 6 · 回填批次视图</h3><span class="rp-tag ok">已实现</span></div><span class="rp-faint">lake_batch.backfill_batches / backfill_batch_runs · BackfillBatchService</span></div>
         <div class="table-wrap">
-          <table class="grid"><thead><tr><th>回填批次键</th><th>作业</th><th>窗口</th><th>成功</th><th>失败</th><th>待跑</th><th>进度</th><th>备注</th></tr></thead>
+          <table class="grid"><thead><tr><th>回填批次键</th><th>作业</th><th>窗口</th><th>成功</th><th>失败</th><th>运行中/排队/待跑/被拒</th><th>进度</th><th>备注</th></tr></thead>
           <tbody>
-            <tr><td class="rp-mono">backfill-202612-orders</td><td class="rp-mono">ingest</td><td>2026-12-01 → 2026-12-10</td><td>8</td><td>1</td><td>1</td><td>80% · 8/10</td><td class="rp-faint">失败 12-07 可重试</td></tr>
-            <tr><td class="rp-mono">backfill-202612-transform</td><td class="rp-mono">transform</td><td>2026-12-01 → 2026-12-10</td><td>6</td><td>0</td><td>4</td><td>60% · 6/10</td><td class="rp-faint">等待 ingest 批次推进</td></tr>
+            <tr><td class="rp-mono">backfill-202612-orders</td><td class="rp-mono">ingest</td><td>2026-12-01 → 2026-12-10</td><td>8</td><td>1</td><td>0/0/1/0</td><td>80% · 8/10</td><td class="rp-faint">失败 12-07 可重试</td></tr>
+            <tr><td class="rp-mono">backfill-202612-transform</td><td class="rp-mono">ingest → transform</td><td>2026-12-01 → 2026-12-10</td><td>6</td><td>0</td><td>0/0/4/0</td><td>60% · 6/10</td><td class="rp-faint">按依赖顺序连带回填</td></tr>
           </tbody></table>
         </div>
-        <div class="rp-note">现状：只有单日 / 单次运行视角，没有按回填批次聚合多日进度（成功/失败/待跑）的接口，也没有批量创建回填批次的入口。建议新增后端聚合接口或独立页签，并先定「批次键」生成与聚合口径。</div>
+        <div class="rp-note">现状：<code>JobsView.vue</code> 的「回填批次」卡片支持选择作业、起止逻辑日（≤92 天）与可选批次键创建；<code>POST /api/batch/backfill-batches</code> 逐日按 <code>runKind=backfill</code> 复用 <code>BatchJobService.submit</code>（单日被拒记 <code>REJECTED</code> 不阻断其他日期，并按依赖展开回填链）；<code>GET /api/batch/backfill-batches</code> 返回成功 / 失败 / 运行中 / 排队 / 待跑 / 被拒计数，SSE <code>GET /api/batch/backfill-batches/events</code> 实时刷新，展开行看逐日明细。</div>
       </div>`;
     }
 
@@ -1572,6 +1586,17 @@
     }
 
     /* ---------- 事件 ---------- */
+    function syncSubmitForm(target) {
+      const field = target?.dataset?.submitField;
+      if (!field || !state.submitForm) return;
+      state.submitForm[field] = target.value;
+    }
+    document.addEventListener('input', (e) => {
+      if (e.target.matches?.('[data-submit-field]')) syncSubmitForm(e.target);
+    });
+    document.addEventListener('change', (e) => {
+      if (e.target.matches?.('[data-submit-field]')) syncSubmitForm(e.target);
+    });
     document.addEventListener('click', (e) => {
       const proto = e.target.closest('[data-proto]');
       if (proto) {
@@ -1679,19 +1704,46 @@
           showToast('403 AUTH_INSUFFICIENT_ROLE：触发作业需要 BATCH 角色（当前仅 QUERY）', true);
           return;
         }
-        if (state.triggered.some((t) => t.job === job)) {
-          showToast('同一逻辑日已有记录：返回原记录（202，不重复执行）');
-        } else {
-          const run = {
-            id: 'run-sim-' + (state.triggered.length + 1), job, status: 'QUEUED', logicalDate: '2026-12-24', runKind: 'DAILY',
-            startedAt: '2026-12-24 06:15:00', durationMs: 0, exitCode: null, message: '模拟提交（空 body {}）',
-            command: `bin/dev-batch.sh --job ${job}`, log: `[submit] 202 Accepted\n[queued] job=${job} logical_date=2026-12-24 run_kind=daily`
-          };
-          state.triggered.unshift({ job, run });
-          state.selectedRun = run.id;
-          render();
-          showToast(`202 已排队 · ${job}（POST /api/batch/${job} body={} · 写 batch.submit 审计）`);
+        const form = state.submitForm || { logicalDate: '', runKind: 'daily', idempotencyKey: '' };
+        const logicalDate = String(form.logicalDate || '').trim();
+        const runKind = form.runKind === 'backfill' ? 'backfill' : 'daily';
+        const idempotencyKey = String(form.idempotencyKey || '').trim();
+        if (logicalDate && !/^\d{4}-\d{2}-\d{2}$/.test(logicalDate)) {
+          showToast('400 BATCH_KEY_INVALID：逻辑日格式应为 yyyy-MM-dd', true);
+          return;
         }
+        if (idempotencyKey && !/^[A-Za-z0-9._:-]{1,128}$/.test(idempotencyKey)) {
+          showToast('400 BATCH_KEY_INVALID：幂等键只能是字母数字与 . _ : -，最长 128 字符', true);
+          return;
+        }
+        if (runKind === 'backfill' && !logicalDate) {
+          showToast('400 BATCH_KEY_INVALID：回填（backfill）必须填写逻辑日', true);
+          return;
+        }
+        const effectiveDate = logicalDate || TODAY;
+        const runKindUpper = runKind === 'backfill' ? 'BACKFILL' : 'DAILY';
+        const body = { runKind };
+        if (logicalDate) body.logicalDate = logicalDate;
+        if (idempotencyKey) body.idempotencyKey = idempotencyKey;
+        const bodyText = JSON.stringify(body);
+        const jobMeta = [...JOBS.pipeline, ...JOBS.other].find((item) => item.name === job);
+        const existing = state.triggered.find((t) =>
+          !jobMeta?.repeat && t.job === job && t.run.logicalDate === effectiveDate && t.run.runKind === runKindUpper);
+        if (existing) {
+          state.selectedRun = existing.run.id;
+          render();
+          showToast(`202 返回原记录 · ${job}（同逻辑日业务写入类唯一，不重复执行）`);
+          return;
+        }
+        const run = {
+          id: 'run-sim-' + (state.triggered.length + 1), job, status: 'QUEUED', logicalDate: effectiveDate, runKind: runKindUpper,
+          startedAt: '2026-12-24 06:15:00', durationMs: 0, exitCode: null, message: `模拟提交 POST /api/batch/${job} body=${bodyText}`,
+          command: `bin/dev-batch.sh --job ${job}`, log: `[submit] 202 Accepted POST /api/batch/${job} body=${bodyText}\n[queued] job=${job} logical_date=${effectiveDate} run_kind=${runKind}`
+        };
+        state.triggered.unshift({ job, run });
+        state.selectedRun = run.id;
+        render();
+        showToast(`202 已排队 · ${job}（POST /api/batch/${job} body=${bodyText} · 写 batch.submit 审计）`);
       } else if (a === 'cancel-run') {
         const meta = roleMeta();
         if (!meta.canBatch) {

@@ -69,6 +69,9 @@ class AuditEventWriterTest {
             assertTrue(AuditEventWriter.isHighValue("semantic.export"));
             assertTrue(AuditEventWriter.isHighValue("audit.report.export"));
             assertTrue(AuditEventWriter.isHighValue("query.export"));
+            assertTrue(AuditEventWriter.isHighValue("export.approval.decided"));
+            assertTrue(AuditEventWriter.isHighValue("export.approval.consumed"));
+            assertTrue(AuditEventWriter.isHighValue("export.approval.denied"));
             assertFalse(AuditEventWriter.isHighValue("query.execute"));
             assertFalse(AuditEventWriter.isHighValue("report.query"));
 

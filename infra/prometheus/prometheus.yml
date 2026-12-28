@@ -10,12 +10,14 @@ rule_files:
 
 scrape_configs:
   # lake-service 的 actuator 指标端点需要 BATCH 角色；这里用 demo 的 operator 账号。
+  # 口令不放仓库：bin/infra.sh up monitoring 会把 ${LAKE_PROMETHEUS_PASSWORD:-operator}
+  # 写入被 .gitignore 忽略的 operator_password（挂载为 /etc/prometheus/operator_password）。
   # 生产请改成网关签发的 token，或把 prometheus 放进允许访问该端点的网络。
   - job_name: lake-service
     metrics_path: /actuator/prometheus
     basic_auth:
       username: operator
-      password: operator
+      password_file: /etc/prometheus/operator_password
     static_configs:
       - targets: ["127.0.0.1:8088"]
 

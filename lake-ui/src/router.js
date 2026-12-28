@@ -10,6 +10,7 @@ import PipelineView from './views/PipelineView.vue'
 import GovernanceView from './views/GovernanceView.vue'
 import OverviewView from './views/OverviewView.vue'
 import ComplianceReportView from './views/ComplianceReportView.vue'
+import ExportApprovalView from './views/ExportApprovalView.vue'
 import ConfigView from './views/ConfigView.vue'
 
 // hash 模式：被 Spring Boot 当静态资源托管时不需要服务端做 history fallback
@@ -76,6 +77,12 @@ const router = createRouter({
       name: 'governance',
       component: GovernanceView,
       meta: { title: '数据治理', subtitle: '质量检查失败项、证据与运行溯源，以及表级治理档案' }
+    },
+    {
+      path: '/export-approvals',
+      name: 'export-approvals',
+      component: ExportApprovalView,
+      meta: { title: '导出审批', subtitle: 'PRD Q7：二次审批与带水印的一次性导出' }
     },
     {
       path: '/config',

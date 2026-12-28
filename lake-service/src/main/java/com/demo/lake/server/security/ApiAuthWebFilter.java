@@ -1,6 +1,7 @@
 package com.demo.lake.server.security;
 
 import com.demo.lake.server.config.LakeProperties;
+import com.demo.lake.server.export.service.ExportApprovalService;
 import com.demo.lake.server.exception.ApiException;
 import com.demo.lake.server.exception.ApiErrorWriter;
 import com.demo.lake.server.exception.ErrorCode;
@@ -332,6 +333,13 @@ public class ApiAuthWebFilter implements WebFilter {
         // 告警确认与手动评估是写操作，需要 BATCH；告警历史查询仍是 QUERY
         if (path.equals("/api/pipeline/alerts/evaluate") || path.matches("/api/pipeline/alerts/[^/]+/ack")) {
             return List.of("BATCH");
+        }
+        // 导出审批（PRD Q7）：决策是独立审批人特权；申请与列表申请人/审批人都能进
+        if (path.equals("/api/exports/approvals")
+                || path.startsWith("/api/exports/approvals/")) {
+            return path.matches("/api/exports/approvals/[^/]+/decision")
+                    ? List.of(ExportApprovalService.ROLE_APPROVER)
+                    : List.of("QUERY", ExportApprovalService.ROLE_APPROVER);
         }
         if (path.startsWith("/api/query") || path.startsWith("/api/tables")
                 || path.startsWith("/api/semantics") || path.startsWith("/api/governance")

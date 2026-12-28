@@ -47,12 +47,12 @@ jobs:
           find bin scheduler -name '*.sh' -print0 | xargs -0 -n1 bash -n
           python3 -m py_compile scheduler/airflow/*.py
 
-      # G04.4：配置与基础设施里不允许明文密钥（`*.example` 与 `${ENV}` / `file://` 引用除外）
+      # G04.4：配置与基础设施里不允许明文密钥（`*example*` 文件、`${ENV}` / `$ENV` / `*`、`file://` / `env://` 引用除外）
       - name: No plaintext secrets in conf / infra
         run: |
-          if grep -RInE '(secret|password|token)[[:space:]]*=[[:space:]]*[^$*]' conf/ infra/ \
-              | grep -v example; then
-            echo '发现明文密钥：请改用环境变量或 file:// 引用（见 docs/G04_DESIGN.md §3.4）' >&2
+          if grep -RInE --exclude='*example*' '(secret|password|token)[[:space:]]*[:=][[:space:]]*[^$*[:space:]]' conf/ infra/ \
+              | grep -vE '[:=][[:space:]]*(file://|env://|\$\{?[A-Za-z_][A-Za-z0-9_]*\}?)'; then
+            echo '发现明文密钥：请改用环境变量或 file:// 引用（见 docs/gap/G04_DESIGN.md §3.4）' >&2
             exit 1
           fi
           echo 'no plaintext secret'

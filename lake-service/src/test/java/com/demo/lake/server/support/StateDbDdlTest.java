@@ -106,6 +106,25 @@ class StateDbDdlTest {
     }
 
     @Test
+    void 导出审批单模板与常量一致且不在临时态集合() {
+        String ddl = StateDbDdl.exportApprovals();
+        assertTrue(ddl.contains(StateDbTables.EXPORT_APPROVALS));
+        for (String column : List.of("approval_id", "requester", "approver", "export_type",
+                "request_fp", "request_meta", "reason", "decision", "status", "decision_note",
+                "created_ms", "decided_ms", "expires_ms", "consumed_ms")) {
+            assertTrue(ddl.contains(column), "导出审批表缺列 " + column);
+        }
+        assertEquals("VARCHAR(200)", columnType(ddl, "requester"));
+        assertEquals("VARCHAR(200)", columnType(ddl, "approver"));
+        List<String> indexes = StateDbDdl.exportApprovalsIndexes();
+        assertEquals(2, indexes.size());
+        for (String index : indexes) {
+            assertTrue(index.contains(StateDbTables.EXPORT_APPROVALS));
+        }
+        assertFalse(StateDbTables.EPHEMERAL.contains(StateDbTables.EXPORT_APPROVALS));
+    }
+
+    @Test
     void 逻辑运行唯一索引覆盖三个维度加运行序号() {
         String index = StateDbDdl.batchRunsLogicalIndex();
         assertTrue(index.contains("UNIQUE"), "必须是唯一索引: " + index);

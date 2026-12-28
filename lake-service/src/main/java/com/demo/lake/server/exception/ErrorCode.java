@@ -126,6 +126,23 @@ public enum ErrorCode {
             "等上游作业完成、数据就绪后再提交",
             "运行依赖或就绪信号未通过；质量门由 quality 作业的 BLOCKING 退出码经运行依赖阻断"),
 
+    // ── 导出审批（PRD Q7）─────────────────────────────────────────
+    EXPORT_APPROVAL_REQUIRED(
+            HttpStatus.FORBIDDEN,
+            "导出需要先获得审批",
+            "先提交导出审批申请，由 EXPORT_APPROVER 批准后携带 X-Export-Approval 再导出",
+            "lake.export.approval-required=true 且请求未带有效审批单"),
+    EXPORT_APPROVAL_INVALID(
+            HttpStatus.FORBIDDEN,
+            "导出审批单无效",
+            "确认审批单号、申请人与导出内容是否一致，或重新申请审批",
+            "审批单不存在 / 未批准 / 已过期 / 已使用 / 申请人或请求指纹不匹配"),
+    EXPORT_APPROVAL_CONFLICT(
+            HttpStatus.CONFLICT,
+            "审批单当前状态无法决策",
+            "刷新审批列表确认最新状态后再操作",
+            "重复决策、自审被拒或审批单已过期"),
+
     // ── 治理 / 审计 ───────────────────────────────────────────────
     GOV_TABLE_UNKNOWN(
             HttpStatus.BAD_REQUEST,

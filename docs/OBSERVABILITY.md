@@ -98,7 +98,10 @@ bin/infra.sh up monitoring                              # Prometheus :9090 + Gra
 ```
 
 - Prometheus 配置在 `infra/prometheus/prometheus.yml`：每 15s 抓 `127.0.0.1:8088/actuator/prometheus`，
-  用 `operator/operator` 做 Basic 认证。容器用 `network_mode: host`，所以**宿主机服务和全栈模式下的
+  用户名 `operator`，口令用 `password_file: /etc/prometheus/operator_password` 引用，仓库里不落明文。
+  `bin/infra.sh up monitoring` 会把 `LAKE_PROMETHEUS_PASSWORD`（缺省 `operator`）写到被 `.gitignore` 忽略的
+  `infra/prometheus/operator_password`（compose 已把 `./prometheus` 只读挂到 `/etc/prometheus`）。
+  容器用 `network_mode: host`，所以**宿主机服务和全栈模式下的
   lake-service 容器**（端口都发布在宿主机回环上）都能被同一个 target 抓到，不需要改配置。
 - 告警规则在 `infra/prometheus/rules/lake-slo.yml`，对应下面的 SLO 与建议告警；改完可执行
   `curl -X POST http://localhost:9090/-/reload` 热加载。
@@ -106,7 +109,7 @@ bin/infra.sh up monitoring                              # Prometheus :9090 + Gra
   `lake-service SLI/SLO` 面板，数据源指向本机 Prometheus。
 - 全栈一键起：`bin/stack.sh up --monitoring`；只想停监控：`bin/infra.sh stop prometheus grafana`。
 
-> 如果改了 demo 账号，记得同步改 `prometheus.yml` 里的 `basic_auth`；生产环境请换成网关签发的 token。
+> 如果改了 demo 账号口令，用 `LAKE_PROMETHEUS_PASSWORD=<新口令> bin/infra.sh up monitoring`（或手工改写该文件）重新生成 `infra/prometheus/operator_password`，再用 `curl -X POST http://localhost:9090/-/reload`（或 `bin/infra.sh restart prometheus`）使之生效（同时改 `application.yml` 的 `operator` 口令）；注意 `restart` 只重启容器、不会重新生成口令文件；生产环境请换成网关签发的 token / 密钥托管。
 
 ## SLI 与 SLO（demo 目标，不是生产承诺）
 
@@ -150,6 +153,8 @@ bin/infra.sh up monitoring                              # Prometheus :9090 + Gra
 | `batch.queue.rejected` | job, limit | 队列打满被拒的提交（429） |
 | `batch.completed` | run_id, job, status, duration_ms | 作业终态 |
 | `query.execute` | sql_fp, sql_len, outcome, rows | 查询完成/失败 |
+| `query.export` / `semantic.export` | sql_fp, request_fp, approval_id, approver, watermark, outcome, rows（语义导出带 metric） | 导出成功 / 失败 / 取消（高价值事件；审批关闭时 approval_id/approver 为空串） |
+| `export.approval.requested` / `decided` / `consumed` / `denied` | approval_id, export_type, request_fp / requester, decision, note / reason | 导出二次审批申请、决策、下载消费与拒绝留痕（decided / consumed / denied 为高价值事件同步写） |
 | `table.sample` | table, access, limit, outcome, rows | 表采样完成/失败（AUDITOR 档读基础表明文也留痕） |
 | `actuator.write` | path, method | actuator 写操作成功（改日志级别等；权限不足的尝试记 `auth.denied`） |
 | `audit.read` | filter_fp, limit, rows, source | 每次通过参数校验的 `GET /api/audit`（查审计也被审计；400 范围校验失败不记） |

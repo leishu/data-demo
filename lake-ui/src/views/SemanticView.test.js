@@ -149,4 +149,33 @@ describe('SemanticView 指标语义', () => {
     })
     expect(wrapper.text()).toContain('生成的 SQL（spark 方言）')
   })
+
+  it('预览失败时错误文案指向预览，重试会重新预览而不是执行查询', async () => {
+    const error = new Error('预览失败')
+    error.code = 'QUERY_SQL_FAILED'
+    error.status = 500
+    mocks.semanticRender.mockRejectedValueOnce(error)
+
+    wrapper = mount(SemanticView, {
+      attachTo: document.body,
+      global: { stubs: { transition: false } }
+    })
+    await flushPromises()
+
+    const previewButton = wrapper.findAll('button').find((b) => b.text().includes('预览 SQL'))
+    await previewButton.trigger('click')
+    await flushPromises()
+
+    expect(mocks.semanticRender).toHaveBeenCalledTimes(1)
+    expect(wrapper.text()).toContain('SQL 预览失败')
+
+    const retryButton = wrapper.findAll('button').find((b) => b.text().includes('重试'))
+    expect(retryButton).toBeTruthy()
+    await retryButton.trigger('click')
+    await flushPromises()
+
+    expect(mocks.semanticRender).toHaveBeenCalledTimes(2)
+    expect(mocks.semanticQuery).not.toHaveBeenCalled()
+    expect(wrapper.text()).toContain('生成的 SQL（trino 方言）')
+  })
 })

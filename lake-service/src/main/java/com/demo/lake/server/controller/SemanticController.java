@@ -7,10 +7,12 @@ import com.demo.lake.common.semantic.SemanticFilter;
 import com.demo.lake.common.semantic.SemanticSqlRenderer;
 import com.demo.lake.server.config.LakeProperties;
 import com.demo.lake.server.exception.ErrorMapper;
+import com.demo.lake.server.export.service.ExportApprovalService;
 import com.demo.lake.server.observability.model.AuditContext;
 import com.demo.lake.server.observability.service.AuditService;
 import com.demo.lake.server.observability.store.AuditTextStore;
 import com.demo.lake.server.observability.service.LakeMetrics;
+import com.demo.lake.server.query.service.ResultExportWriter;
 import com.demo.lake.server.query.service.SemanticExportWriter;
 import com.demo.lake.server.support.ClientIdentity;
 import com.demo.lake.server.query.service.InvalidSemanticQueryException;
@@ -23,6 +25,7 @@ import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import io.swagger.v3.oas.annotations.responses.ApiResponses;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -35,6 +38,7 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.http.server.reactive.ServerHttpRequest;
 import org.springframework.web.server.ServerWebExchange;
 import reactor.core.publisher.Mono;
+import reactor.core.scheduler.Scheduler;
 
 import java.security.Principal;
 import java.time.Instant;
@@ -46,6 +50,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Collectors;
 
 /**
@@ -57,6 +62,7 @@ import java.util.stream.Collectors;
 @RestController
 @RequestMapping("/api/semantics")
 @RequiredArgsConstructor
+@Slf4j
 @Tag(name = "语义层", description = "调用方选指标 / 维度 / 过滤，服务端按统一口径生成 SQL；需要 QUERY 角色")
 public class SemanticController {
 
@@ -66,6 +72,8 @@ public class SemanticController {
     private final AuditService auditService;
     private final AuditTextStore auditTextStore;
     private final LakeMetrics metrics;
+    private final ExportApprovalService approvalService;
+    private final Scheduler blocking;
 
     /** 批量查询一次最多几个指标（共享维度与过滤、合成一条 SQL）。 */
     static final int MAX_BATCH_METRICS = 5;
@@ -242,7 +250,16 @@ public class SemanticController {
                 });
     }
 
-    @Operation(summary = "导出语义查询结果（Excel）", description = "与 /query 同样的校验、配额与限流；服务端生成 .xlsx，写 semantic.export 审计。注意：导出当前为临时无审批能力——不校验二次审批、不加用户水印、不设独立角色（PRD Q7 待定），仅有 QUERY 角色即可调用")
+    @Operation(summary = "导出语义查询结果（Excel）",
+            description = """
+                    与 /query 同样的校验、配额与限流；服务端生成带溯源水印的 .xlsx，
+                    写 semantic.export 审计（高价值事件）。PRD Q7：默认须先在 /api/exports/approvals 申请审批，
+                    并在 X-Export-Approval 请求头携带已批准且未使用的审批单号；成功后一次性消费。""")
+    @ApiResponses({
+            @ApiResponse(responseCode = "200", description = "带水印的 Excel 文件"),
+            @ApiResponse(responseCode = "400", description = "SEMANTIC_QUERY_INVALID：语义请求不合法"),
+            @ApiResponse(responseCode = "403", description = "EXPORT_APPROVAL_REQUIRED / EXPORT_APPROVAL_INVALID：缺少或未通过审批")
+    })
     @PostMapping("/export")
     public Mono<ResponseEntity<byte[]>> export(
             @RequestBody
@@ -256,6 +273,19 @@ public class SemanticController {
         String actor = ClientIdentity.actor(principal);
         AuditContext auditContext = AuditContext.of(exchange);
         String ip = auditContext.clientIp() != null ? auditContext.clientIp() : ClientIdentity.clientIp(http);
+        String approvalHeader = exchange == null ? null
+                : exchange.getRequest().getHeaders().getFirst(ExportApprovalService.HEADER_APPROVAL);
+        // 审批门控在语义校验、SQL 渲染与查询之前：缺少/无效审批单直接 403，
+        // 不占配额也不向未授权调用方泄露语义校验细节；指纹只在审批单头有效后才计算
+        ExportApprovalService.Approval approval = approvalService.authorizeWithFingerprint(
+                actor, ExportApprovalService.TYPE_SEMANTIC, approvalHeader,
+                () -> ExportApprovalService.semanticFingerprint(request),
+                auditContext);
+        String requestFp = approval.approved()
+                ? approval.requestFp()
+                : ExportApprovalService.semanticFingerprint(request);
+        boolean watermarkEnabled = properties.getExport().isWatermarkEnabled();
+        String metric = request == null || request.metric() == null ? "" : request.metric();
         String sql;
         int limit = resolveLimit(request == null ? null : request.limit());
         try {
@@ -263,24 +293,37 @@ public class SemanticController {
             sql = sql(request, SemanticSqlRenderer.Dialect.TRINO, true);
         } catch (InvalidSemanticQueryException e) {
             auditService.record("semantic.export", actor, Map.of(
-                    "metric", request == null || request.metric() == null ? "" : request.metric(),
+                    "metric", metric,
                     "outcome", "error",
                     "error_code", e.code().name(),
-                    "request_fp", requestFingerprint(request)), auditContext);
+                    "request_fp", requestFp,
+                    "approval_id", nullToEmpty(approval.approvalId()),
+                    "approver", nullToEmpty(approval.approver()),
+                    "watermark", String.valueOf(watermarkEnabled)), auditContext);
             throw e;
         }
         String filename = exportFilename(request.metric());
+        AtomicBoolean settled = new AtomicBoolean();
         return queryService.queryWithQuota(actor, sql, limit)
                 .map(result -> {
+                    settled.set(true);
                     // 先生成 xlsx 再记账：POI 写出失败时不记成功审计、不落原文，只由 doOnError 记一条失败事件
-                    byte[] body = SemanticExportWriter.toXlsx(result);
+                    ResultExportWriter.Watermark watermark = watermark(approval, actor, requestFp);
+                    byte[] body = watermarkEnabled
+                            ? SemanticExportWriter.toXlsx(result, watermark)
+                            : SemanticExportWriter.toXlsx(result);
+                    approvalService.consume(approval.approvalId(), actor, auditContext);
                     metrics.queryExecuted(true, result.elapsedMs(), result.rows().size());
                     // 导出是数据离开服务端：semantic.export 已列入高价值事件（同步等写入），
                     // 且用 recordIfEnqueued 只在事件确实被接受时保存原文，避免留下孤儿原文。
                     String eventId = auditService.recordIfEnqueued("semantic.export", actor, Map.of(
-                            "metric", request.metric(),
+                            "metric", metric,
                             "outcome", "success",
                             "sql_fp", AuditService.fingerprint(sql),
+                            "request_fp", requestFp,
+                            "approval_id", nullToEmpty(approval.approvalId()),
+                            "approver", nullToEmpty(approval.approver()),
+                            "watermark", String.valueOf(watermarkEnabled),
                             "rows", String.valueOf(result.rows().size())), auditContext);
                     if (eventId != null) {
                         auditTextStore.save(eventId, actor, ip, sql);
@@ -288,14 +331,66 @@ public class SemanticController {
                     return exportResponse(body, result, filename);
                 })
                 .doOnError(e -> {
+                    settled.set(true);
                     metrics.queryExecuted(false, 0, 0);
                     auditService.record("semantic.export", actor, Map.of(
-                            "metric", request.metric(),
+                            "metric", metric,
                             "outcome", "error",
                             "error_code", ErrorMapper.map(e).code().name(),
-                            "request_fp", requestFingerprint(request),
+                            "request_fp", requestFp,
+                            "approval_id", nullToEmpty(approval.approvalId()),
+                            "approver", nullToEmpty(approval.approver()),
+                            "watermark", String.valueOf(watermarkEnabled),
                             "sql_fp", AuditService.fingerprint(sql)), auditContext);
+                })
+                .doOnCancel(() -> {
+                    if (!settled.get()) {
+                        auditExportCancelled(actor, ip, metric, sql, requestFp,
+                                approval, watermarkEnabled, auditContext);
+                    }
                 });
+    }
+
+    /** 导出取消：与 query.export 同口径留痕，事件确实入队才保存原文，DB 写卸到 blocking 线程。 */
+    private void auditExportCancelled(
+            String actor,
+            String ip,
+            String metric,
+            String sql,
+            String requestFp,
+            ExportApprovalService.Approval approval,
+            boolean watermarkEnabled,
+            AuditContext auditContext) {
+        Mono.fromRunnable(() -> {
+                    metrics.queryExecuted(false, 0, 0);
+                    String eventId = auditService.recordIfEnqueued("semantic.export", actor, Map.of(
+                            "metric", metric,
+                            "outcome", "cancelled",
+                            "sql_fp", AuditService.fingerprint(sql),
+                            "request_fp", requestFp,
+                            "approval_id", nullToEmpty(approval.approvalId()),
+                            "approver", nullToEmpty(approval.approver()),
+                            "watermark", String.valueOf(watermarkEnabled),
+                            "rows", "0"), auditContext);
+                    if (eventId != null) {
+                        auditTextStore.save(eventId, actor, ip, sql);
+                    }
+                })
+                .subscribeOn(blocking)
+                .subscribe(
+                        ignored -> { },
+                        e -> log.warn("记录语义导出取消失败: {}", e.getMessage()));
+    }
+
+    /** 构造导出水印：审批关闭时 approvalId 为空，仍记录导出人与时间以便事后溯源。 */
+    private ResultExportWriter.Watermark watermark(
+            ExportApprovalService.Approval approval,
+            String actor,
+            String requestFp) {
+        return new ResultExportWriter.Watermark(
+                actor, approval.approver(), approval.approvalId(),
+                EXPORT_TIMESTAMP.format(Instant.now()), requestFp,
+                properties.getExport().getWatermarkNotice());
     }
 
     /** 导出响应：已生成的 xlsx 字节 + 附件文件名 + 截断标记 X-Truncated + Cache-Control: no-store。 */
@@ -328,7 +423,7 @@ public class SemanticController {
      * 请求指纹：失败留痕用，规范化 metric/dimensions/filters/limit/engine 后取 SHA-256 前 16 hex。
      * 维度与过滤排序去重；过滤按 field=op:value 序列化；null 统一成空串。
      */
-    static String requestFingerprint(SemanticRequest request) {
+    public static String requestFingerprint(SemanticRequest request) {
         if (request == null) {
             return AuditService.fingerprint("\n\n\n\n");
         }

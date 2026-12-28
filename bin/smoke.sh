@@ -256,16 +256,82 @@ else
   bad "历史接口字段不完整：$(head -c 300 "${TMP}/body" 2>/dev/null || true)"
 fi
 
-code="$(curl -sS -D "${TMP}/export.headers" -o "${TMP}/export.xlsx" -w '%{http_code}' \
-    -u "${SMOKE_USER}:${SMOKE_PASS}" -H 'Content-Type: application/json' \
-    -d '{"sql":"select 1 as one","maxRows":10}' \
-    "${BASE_URL}/api/query/export" 2>/dev/null || true)"
-check_code "POST /api/query/export" 200 "${code}"
-check_header "导出响应 Content-Type 为 xlsx" Content-Type "spreadsheetml" "${TMP}/export.headers"
-if [[ -s "${TMP}/export.xlsx" ]]; then
-  ok "导出返回了非空 xlsx 文件"
+step "数据导出审批与水印（PRD Q7）"
+code="$(req POST "/api/query/export" '{"sql":"select 1 as one","maxRows":10}')"
+check_code "无审批单导出被拒" 403 "${code}"
+if grep -q 'EXPORT_APPROVAL_REQUIRED' "${TMP}/body"; then
+  ok "拒绝码为 EXPORT_APPROVAL_REQUIRED"
 else
-  bad "导出文件为空"
+  bad "拒绝码不是 EXPORT_APPROVAL_REQUIRED"
+fi
+
+code="$(req POST "/api/exports/approvals" \
+    '{"exportType":"QUERY","sql":"select 1 as one","maxRows":10,"reason":"smoke 冒烟"}')"
+check_code "POST /api/exports/approvals" 200 "${code}"
+approval_id="$(python3 -c 'import json,sys; print(json.load(sys.stdin).get("approvalId",""))' < "${TMP}/body")"
+approval_fp="$(python3 -c 'import json,sys; print(json.load(sys.stdin).get("requestFp",""))' < "${TMP}/body")"
+if [[ -n "${approval_id}" && -n "${approval_fp}" ]]; then
+  ok "导出审批单已创建 ${approval_id:0:8}（请求指纹 ${approval_fp}）"
+else
+  bad "审批单响应缺少 approvalId/requestFp"
+fi
+
+if [[ -n "${approval_id}" ]]; then
+  code="$(curl -sS -o "${TMP}/body" -w '%{http_code}' -u 'approver:approver' \
+      -H 'Content-Type: application/json' -d '{"approve":true,"note":"smoke 同意"}' \
+      "${BASE_URL}/api/exports/approvals/${approval_id}/decision" 2>/dev/null || true)"
+  check_code "EXPORT_APPROVER 批准导出" 200 "${code}"
+
+  code="$(curl -sS -D "${TMP}/export.headers" -o "${TMP}/export.xlsx" -w '%{http_code}' \
+      -u "${SMOKE_USER}:${SMOKE_PASS}" -H 'Content-Type: application/json' \
+      -H "X-Export-Approval: ${approval_id}" \
+      -d '{"sql":"select 1 as one","maxRows":10}' \
+      "${BASE_URL}/api/query/export" 2>/dev/null || true)"
+  check_code "带审批单导出 xlsx" 200 "${code}"
+  check_header "导出响应 Content-Type 为 xlsx" Content-Type "spreadsheetml" "${TMP}/export.headers"
+  if [[ -s "${TMP}/export.xlsx" ]] && python3 - "${TMP}/export.xlsx" "${approval_id}" "${approval_fp}" "${SMOKE_USER}" <<'XLSX_CHECK'
+import re
+import sys
+import zipfile
+
+path, approval_id, access_fp, actor = sys.argv[1:5]
+with zipfile.ZipFile(path) as archive:
+    names = set(archive.namelist())
+    if 'xl/workbook.xml' not in names:
+        raise SystemExit('missing xl/workbook.xml')
+    workbook = archive.read('xl/workbook.xml').decode('utf-8')
+    hidden = [tag for tag in re.findall(r'<sheet\b[^>]*>', workbook) if '__watermark' in tag]
+    if not hidden or 'state="hidden"' not in hidden[0]:
+        raise SystemExit('missing hidden __watermark sheet')
+    sheet1 = archive.read('xl/worksheets/sheet1.xml').decode('utf-8')
+    if '<headerFooter' not in sheet1:
+        raise SystemExit('missing visible header/footer watermark')
+    for needle in (approval_id, access_fp, actor, 'approver'):
+        if needle not in sheet1:
+            raise SystemExit(f'visible header/footer missing {needle}')
+    core = archive.read('docProps/core.xml').decode('utf-8') if 'docProps/core.xml' in names else ''
+    if approval_id not in core or access_fp not in core:
+        raise SystemExit('core document properties missing approval id/request_fp')
+    shared = archive.read('xl/sharedStrings.xml').decode('utf-8') if 'xl/sharedStrings.xml' in names else ''
+    worksheets = ''.join(
+        archive.read(name).decode('utf-8')
+        for name in sorted(names)
+        if name.startswith('xl/worksheets/sheet')
+    )
+    combined = shared + worksheets
+    for needle in (approval_id, access_fp, 'request_fp', actor, 'approver'):
+        if needle not in combined:
+            raise SystemExit(f'hidden __watermark sheet missing {needle}')
+XLSX_CHECK
+  then
+    ok "导出返回带三层溯源水印的 xlsx（页眉页脚 / 文档属性 / 隐藏 __watermark 表）"
+  else
+    bad "xlsx 水印校验失败或导出文件为空"
+  fi
+
+  code="$(req POST "/api/query/export" '{"sql":"select 1 as one","maxRows":10}' \
+      -H "X-Export-Approval: ${approval_id}")"
+  check_code "审批单一次性消费后再次导出被拒" 403 "${code}"
 fi
 
 if [[ -n "${fav_id}" ]]; then

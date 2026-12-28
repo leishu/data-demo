@@ -19,7 +19,8 @@ const NAV = [
   { key: '/audit', label: '审计', index: '8' },
   { key: '/compliance-report', label: '合规报告', index: '9' },
   { key: '/governance', label: '治理', index: '10' },
-  { key: '/config', label: '配置', index: '11' }
+  { key: '/export-approvals', label: '导出审批', index: '11' },
+  { key: '/config', label: '配置', index: '12' }
 ]
 
 const activeKey = computed(() => '/' + (route.path.split('/')[1] || 'query'))

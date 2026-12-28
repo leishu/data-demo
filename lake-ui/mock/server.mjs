@@ -8,6 +8,7 @@
  * 所以可以直接对着它截图验版式。真实数据请跑 lake-service。
  */
 import http from 'node:http'
+import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -27,6 +28,9 @@ function readBody(req) {
 
 const CATALOG = 'iceberg'
 const DATABASE = 'lake'
+/** PRD Q7 导出审批的 mock 状态（仅内存，重启清空） */
+const mockApprovals = new Map()
+let mockApprovalSeq = 0
 
 /**
  * 镜像 platform-common 的 LakeTables：字段中文名就是建表 DDL 里的 COMMENT，
@@ -928,7 +932,8 @@ const AUDIT_TEXT = {
 const DEMO_ACCOUNTS = [
   { username: 'viewer', password: 'viewer', roles: ['QUERY'] },
   { username: 'operator', password: 'operator', roles: ['QUERY', 'BATCH'] },
-  { username: 'auditor', password: 'auditor', roles: ['AUDITOR'] }
+  { username: 'auditor', password: 'auditor', roles: ['AUDITOR'] },
+  { username: 'approver', password: 'approver', roles: ['QUERY', 'EXPORT_APPROVER'] }
 ]
 
 function mockIdentity(auth) {
@@ -945,6 +950,110 @@ function mockIdentity(auth) {
   const password = decoded.slice(colon + 1)
   const account = DEMO_ACCOUNTS.find((a) => a.username === user && a.password === password)
   return account ? { user: account.username, roles: account.roles } : null
+}
+
+/* ---------- PRD Q7 导出审批 mock 辅助：指纹/鉴权/状态机与真实服务保持同口径 ---------- */
+
+function mockHash(value) {
+  return crypto.createHash('sha256').update(String(value)).digest('hex').slice(0, 16)
+}
+
+/** 与 SqlGuard.requireReadOnly 同口径的最小规范化：去注释、结尾分号与多余空白 */
+function mockNormalizeSql(raw) {
+  return String(raw || '')
+    .replace(/\/\*[\s\S]*?\*\//g, ' ')
+    .replace(/--[^\n]*/g, ' ')
+    .trim()
+    .replace(/;+\s*$/, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+function mockQueryFingerprint(sql) {
+  return mockHash(mockNormalizeSql(sql))
+}
+
+function mockSemanticFingerprint(body) {
+  const metric = body?.metric ?? ''
+  const dimensions = [...new Set((body?.dimensions || []).map((v) => (v == null ? '' : String(v))))]
+    .sort()
+    .join(',')
+  const filters = [...new Set((body?.filters || []).map((f) => (f == null ? ''
+    : `${f.field ?? ''}=${f.op ?? ''}:${f.value ?? ''}`)))]
+    .sort()
+    .join(',')
+  const limit = body?.limit == null ? '' : String(body.limit)
+  const engine = body?.engine == null ? '' : String(body.engine)
+  return mockHash(`${metric}\n${dimensions}\n${filters}\n${limit}\n${engine}`)
+}
+
+function mockRedactSql(sql) {
+  return mockNormalizeSql(sql).replace(/'(?:[^']|'')*'/g, "'***'")
+}
+
+function requireMockIdentity(req, res) {
+  const identity = mockIdentity(req.headers.authorization)
+  if (!identity) {
+    send(res, 401, {
+      code: 'AUTH_MISSING_CREDENTIALS',
+      status: 401,
+      message: '需要登录',
+      hint: '提供有效的账号凭据后重试',
+      details: {},
+      traceId: 'mock'
+    })
+    return null
+  }
+  return identity
+}
+
+function refreshMockApprovalStatus(item) {
+  if (item.status === 'APPROVED' && item.expiresMs != null && item.expiresMs <= Date.now()) {
+    item.status = 'EXPIRED'
+  }
+  return item
+}
+
+function mockApprovalError(res, status, code, message) {
+  return send(res, status, { code, status, message, hint: '', details: {}, traceId: 'mock' })
+}
+
+/**
+ * 导出审批头校验：对应真实服务 ExportApprovalService.authorize。
+ * 先校验审批单存在/归属/类型/状态/时效，再比对请求指纹；缺失与无效分别返回 REQUIRED / INVALID。
+ */
+function mockFindApprovalForExport(req, res, identity, exportType) {
+  const approvalId = String(req.headers['x-export-approval'] || '').trim()
+  if (!approvalId) {
+    mockApprovalError(res, 403, 'EXPORT_APPROVAL_REQUIRED', '导出需要先获得审批')
+    return null
+  }
+  const approval = mockApprovals.get(approvalId)
+  if (!approval) {
+    mockApprovalError(res, 403, 'EXPORT_APPROVAL_INVALID', '导出审批单无效')
+    return null
+  }
+  refreshMockApprovalStatus(approval)
+  if (approval.requester !== identity.user
+      || approval.exportType !== exportType
+      || approval.decision !== 'APPROVED'
+      || (approval.status !== 'APPROVED' && approval.status !== 'EXPIRED')) {
+    mockApprovalError(res, 403, 'EXPORT_APPROVAL_INVALID', '导出审批单无效')
+    return null
+  }
+  if (approval.status === 'EXPIRED') {
+    mockApprovalError(res, 403, 'EXPORT_APPROVAL_INVALID', '审批单已过期，请重新申请')
+    return null
+  }
+  return approval
+}
+
+function mockCheckApprovalFingerprint(res, approval, requestFp) {
+  if (approval.requestFp !== requestFp) {
+    mockApprovalError(res, 403, 'EXPORT_APPROVAL_INVALID', '审批单与当前导出申请不匹配')
+    return false
+  }
+  return true
 }
 
 /* ---------- 经营报表 mock：响应形状对齐 ReportOverviewView / MerchantListView / CategoryListView ---------- */
@@ -1251,12 +1360,128 @@ const server = http.createServer(async (req, res) => {
     }
     return send(res, 200, { templateId: template.id, sql: templateSql(body) })
   }
-  if (p === '/api/query/export' && method === 'POST') {
+  if (p === '/api/exports/approvals' && method === 'GET') {
+    const identity = requireMockIdentity(req, res)
+    if (!identity) return
+    const isApprover = identity.roles.includes('EXPORT_APPROVER')
+    const limit = Math.min(200, Math.max(1, Number(url.searchParams.get('limit') || 50) || 50))
+    const items = [...mockApprovals.values()]
+      .map(refreshMockApprovalStatus)
+      .filter((item) => isApprover
+        ? item.status === 'PENDING' || item.requester === identity.user
+        : item.requester === identity.user)
+      .sort((left, right) => right.createdMs - left.createdMs)
+      .slice(0, limit)
+    return send(res, 200, items)
+  }
+  if (p === '/api/exports/approvals' && method === 'POST') {
+    const identity = requireMockIdentity(req, res)
+    if (!identity) return
     let body = {}
     try { body = JSON.parse((await readBody(req)) || '{}') } catch { /* 用空对象 */ }
+    const exportType = String(body.exportType || '').trim().toUpperCase()
+    if (exportType !== 'QUERY' && exportType !== 'SEMANTIC') {
+      return mockApprovalError(res, 403, 'EXPORT_APPROVAL_INVALID', '不支持的导出类型')
+    }
+    const reason = String(body.reason || '').trim()
+    if (!reason) {
+      return mockApprovalError(res, 403, 'EXPORT_APPROVAL_INVALID', '申请理由不能为空')
+    }
+    if (reason.length > 500) {
+      return mockApprovalError(res, 403, 'EXPORT_APPROVAL_INVALID', '申请理由不能超过 500 字符')
+    }
+    let requestFp
+    let requestMeta
+    if (exportType === 'QUERY') {
+      const normalized = mockNormalizeSql(body.sql)
+      if (!normalized || !/^(select|with|show|describe|desc|explain)\b/i.test(normalized)) {
+        return send(res, 400, {
+          code: 'QUERY_SQL_INVALID', status: 400, message: 'SQL 不合法',
+          hint: '只允许单条只读语句', details: {}, traceId: 'mock'
+        })
+      }
+      requestFp = mockQueryFingerprint(body.sql)
+      requestMeta = `sql=${mockRedactSql(body.sql)};max_rows=${body.maxRows ?? ''}`.slice(0, 400)
+    } else {
+      if (!String(body.metric || '').trim()) {
+        return send(res, 400, {
+          code: 'SEMANTIC_QUERY_INVALID', status: 400, message: '语义导出申请缺少 metric',
+          hint: '', details: {}, traceId: 'mock'
+        })
+      }
+      requestFp = mockSemanticFingerprint(body)
+      requestMeta = `metric=${body.metric};dimensions=${body.dimensions || []};filters=${body.filters || []};limit=${body.limit ?? ''}`
+        .slice(0, 400)
+    }
+    const approvalId = `mock-${++mockApprovalSeq}`
+    const item = {
+      approvalId,
+      requester: identity.user,
+      approver: null,
+      exportType,
+      requestFp,
+      requestMeta,
+      reason,
+      decision: 'PENDING',
+      status: 'PENDING',
+      decisionNote: null,
+      createdMs: Date.now(),
+      decidedMs: null,
+      expiresMs: null,
+      consumedMs: null
+    }
+    mockApprovals.set(approvalId, item)
+    return send(res, 200, item)
+  }
+  const decisionMatch = /^\/api\/exports\/approvals\/([^/]+)\/decision$/.exec(p)
+  if (decisionMatch && method === 'POST') {
+    const identity = requireMockIdentity(req, res)
+    if (!identity) return
+    if (!identity.roles.includes('EXPORT_APPROVER')) {
+      return send(res, 403, {
+        code: 'AUTH_INSUFFICIENT_ROLE', status: 403, message: '没有权限',
+        hint: '需要 EXPORT_APPROVER 角色', details: {}, traceId: 'mock'
+      })
+    }
+    const item = mockApprovals.get(decodeURIComponent(decisionMatch[1]))
+    if (!item) {
+      return mockApprovalError(res, 403, 'EXPORT_APPROVAL_INVALID', '审批单不存在')
+    }
+    refreshMockApprovalStatus(item)
+    if (item.status !== 'PENDING') {
+      return mockApprovalError(res, 409, 'EXPORT_APPROVAL_CONFLICT', '审批单已决策或已失效')
+    }
+    if (item.requester === identity.user) {
+      return mockApprovalError(res, 409, 'EXPORT_APPROVAL_CONFLICT', '不能审批自己提交的导出申请')
+    }
+    let body = {}
+    try { body = JSON.parse((await readBody(req)) || '{}') } catch { /* 用空对象 */ }
+    const approve = body.approve !== false
+    const now = Date.now()
+    item.decision = approve ? 'APPROVED' : 'REJECTED'
+    item.status = item.decision
+    item.approver = identity.user
+    item.decisionNote = body.note == null ? '' : String(body.note).trim()
+    item.decidedMs = now
+    item.expiresMs = approve ? now + 1800_000 : null
+    return send(res, 200, item)
+  }
+  if (p === '/api/query/export' && method === 'POST') {
+    const identity = requireMockIdentity(req, res)
+    if (!identity) return
+    if (!String(req.headers['x-export-approval'] || '').trim()) {
+      return mockApprovalError(res, 403, 'EXPORT_APPROVAL_REQUIRED', '导出需要先获得审批')
+    }
+    let body = {}
+    try { body = JSON.parse((await readBody(req)) || '{}') } catch { /* 用空对象 */ }
+    const approval = mockFindApprovalForExport(req, res, identity, 'QUERY')
+    if (!approval) return
     if (!String(body.sql || '').trim()) {
       return send(res, 400, { code: 'QUERY_SQL_INVALID', status: 400, message: 'SQL 不合法', hint: '', details: {}, traceId: 'mock' })
     }
+    if (!mockCheckApprovalFingerprint(res, approval, mockQueryFingerprint(body.sql))) return
+    approval.status = 'CONSUMED'
+    approval.consumedMs = Date.now()
     res.writeHead(200, {
       'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
       'Content-Disposition': 'attachment; filename="query-mock.xlsx"',
@@ -1334,6 +1559,33 @@ const server = http.createServer(async (req, res) => {
   if (p === '/api/semantics/query' && method === 'POST') {
     try { await readBody(req) } catch { /* 忽略 */ }
     return send(res, 200, pick('gold_daily_revenue'))
+  }
+  if (p === '/api/semantics/export' && method === 'POST') {
+    const identity = requireMockIdentity(req, res)
+    if (!identity) return
+    if (!String(req.headers['x-export-approval'] || '').trim()) {
+      return mockApprovalError(res, 403, 'EXPORT_APPROVAL_REQUIRED', '导出需要先获得审批')
+    }
+    let body = {}
+    try { body = JSON.parse((await readBody(req)) || '{}') } catch { /* 用空对象 */ }
+    const approval = mockFindApprovalForExport(req, res, identity, 'SEMANTIC')
+    if (!approval) return
+    if (!String(body.metric || '').trim()) {
+      return send(res, 400, {
+        code: 'SEMANTIC_QUERY_INVALID', status: 400, message: '语义请求不合法',
+        hint: '', details: {}, traceId: 'mock'
+      })
+    }
+    if (!mockCheckApprovalFingerprint(res, approval, mockSemanticFingerprint(body))) return
+    approval.status = 'CONSUMED'
+    approval.consumedMs = Date.now()
+    res.writeHead(200, {
+      'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      'Content-Disposition': `attachment; filename="semantic-${String(body.metric).replace(/[^A-Za-z0-9_-]/g, '_')}-mock.xlsx"`,
+      'X-Truncated': 'false',
+      'Cache-Control': 'no-store'
+    })
+    return res.end(Buffer.from('mock xlsx placeholder'))
   }
 
   if (p === '/api/query/stream' && method === 'POST') {

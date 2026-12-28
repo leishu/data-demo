@@ -175,7 +175,8 @@ open http://localhost:8088/swagger-ui.html # 接口文档（OpenAPI 3 / Swagger 
 | `POST /api/semantics/render` | 按指标/维度/过滤生成 SQL，`engine=trino\|spark` 可看两种方言 |
 | `POST /api/semantics/query` | 执行语义查询（固定 Trino 方言），同样受配额与审计约束 |
 | `POST /api/semantics/query/batch` | 批量语义查询：`metrics`（最多 5 个，不重复、同来源表）共享 `dimensions`/`filters`/`limit`，合成一条 SQL，占 1 个配额 |
-| `POST /api/semantics/export` | 导出语义查询结果为 `.xlsx`（服务端用 POI 生成，写独立 `semantic.export` 审计；**当前为临时无审批能力**：无二次审批、无水印、无独立角色，PRD Q7 待定） |
+| `POST /api/exports/approvals` | 导出审批（PRD Q7）：`POST` 提交申请、`GET` 查列表、`POST /{approvalId}/decision` 由 `EXPORT_APPROVER` 批准/拒绝；审批单绑定申请人、导出类型与请求指纹，禁止自审 |
+| `POST /api/query/export` / `POST /api/semantics/export` | 导出结果为带溯源水印的 `.xlsx`（导出人/审批人/审批单号/UTC 时间与请求指纹写入页眉、文档属性与隐藏表）；默认须带 `X-Export-Approval: <approvalId>` 且一次性消费，写高价值 `query.export` / `semantic.export` 审计 |
 | `GET /api/tables` | 当前库的表清单 + 字段清单（读 Trino 的 `information_schema`，字段 `comment` 即 DDL 里的中文名） |
 | `GET /api/governance/assets` | 治理资产清单：`GovernanceCatalog` ∪ `information_schema` ∪ Iceberg 指标，含 owner / 域 / 分层 / 敏感级别 / 保留天数 / 新鲜度 SLA / 多久没更新 |
 | `GET /api/governance/dq?limit=50&offset=0&failedOnly=false` | 质量检查结果（`ops.dq_results`）历史明细分页，含 observed / threshold / 证据 / 所属 run_id；`failedOnly=true` 只返回失败行；`total` 是当前筛选下的历史行数；表不存在返回空页 |
@@ -336,7 +337,7 @@ open http://localhost:8088/swagger-ui.html # 接口文档（OpenAPI 3 / Swagger 
 | 数据治理 `#/governance` | 质量检查失败项、表级资产档案、表/列血缘（可反查写入 run 与快照）、保留审计事件；点 run_id 跳到对应作业日志 |
 | 配置 `#/config` | 目录名 / 查询上限 / 作业卡片对所有角色可见；仓库 / Trino 连接 / 作业命令模板仅 BATCH / OPS 回显，可展开原始 JSON |
 
-首次打开先走登录页（演示账号 `viewer` / `analyst` / `operator` / `auditor` / `admin`，密码与用户名相同）；
+首次打开先走登录页（演示账号 `viewer` / `analyst` / `operator` / `auditor` / `approver` / `admin`，密码与用户名相同；`approver` 是 PRD Q7 的导出审批人）；
 口令只留在内存，不写 `sessionStorage` / `localStorage`，因此刷新页面要重新登录，XSS 拿不到持久化凭据。
 顶栏显示当前账号与角色，「退出」清内存凭据。服务本身仍是无状态 Basic，没有服务端会话；
 `external` 模式下登录页会提示由网关接管认证（生产应由网关发 HttpOnly Cookie，前端不碰口令）。

@@ -164,7 +164,13 @@ bin/infra.sh up monitoring                              # Prometheus :9090 + Gra
 ```
 
 - Prometheus 在 `infra/prometheus/prometheus.yml` 里抓 `127.0.0.1:8088/actuator/prometheus`，
-  用 `operator/operator` 做 Basic 认证；改了 demo 账号要同步改这里。
+  用户名 `operator`，口令从 `password_file`（容器内 `/etc/prometheus/operator_password`）读取，仓库里不存明文。
+  `bin/infra.sh up monitoring` 会把环境变量 `LAKE_PROMETHEUS_PASSWORD`（缺省 `operator`）写入被 `.gitignore`
+  忽略的 `infra/prometheus/operator_password`；改了 demo 账号口令时，用该环境变量重新执行
+  `LAKE_PROMETHEUS_PASSWORD=<新口令> bin/infra.sh up monitoring`（或手工改写该文件）刷新口令文件，
+  再用 `curl -X POST http://localhost:9090/-/reload`（或 `bin/infra.sh restart prometheus`）让
+  Prometheus 重新读取；同时按 `application.yml` 同步改 lake-service 的 `operator` 口令。
+  注意 `bin/infra.sh restart prometheus` 只重启容器，不会重新生成 `operator_password`。
 - 两个容器都用 `network_mode: host`，端口直接落在宿主机，**不映射也不接 lakehouse-net**。
   这样「宿主机服务」和「全栈模式下的容器服务」用同一个 target 就能抓到。
 - 告警规则：`infra/prometheus/rules/lake-slo.yml`（8 条，对应 `docs/OBSERVABILITY.md`）；

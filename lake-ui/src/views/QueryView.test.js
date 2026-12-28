@@ -7,6 +7,9 @@ const mocks = vi.hoisted(() => ({
   addQueryFavorite: vi.fn(),
   removeQueryFavorite: vi.fn(),
   queryExport: vi.fn(),
+  exportApprovals: vi.fn(),
+  createExportApproval: vi.fn(),
+  prompt: vi.fn(),
   streamQuery: vi.fn(),
   success: vi.fn(),
   error: vi.fn(),
@@ -25,9 +28,17 @@ vi.mock('@/api', () => ({
     queryFavorites: (...args) => mocks.queryFavorites(...args),
     addQueryFavorite: (...args) => mocks.addQueryFavorite(...args),
     removeQueryFavorite: (...args) => mocks.removeQueryFavorite(...args),
-    queryExport: (...args) => mocks.queryExport(...args)
+    queryExport: (...args) => mocks.queryExport(...args),
+    exportApprovals: (...args) => mocks.exportApprovals(...args),
+    createExportApproval: (...args) => mocks.createExportApproval(...args)
   },
   streamQuery: (...args) => mocks.streamQuery(...args)
+}))
+
+vi.mock('element-plus/es/components/message-box/index.mjs', () => ({
+  ElMessageBox: {
+    prompt: (...args) => mocks.prompt(...args)
+  }
 }))
 
 vi.mock('element-plus/es/components/message/index.mjs', () => ({
@@ -77,6 +88,9 @@ beforeEach(() => {
     filename: 'query-1.xlsx',
     truncated: false
   })
+  mocks.exportApprovals.mockResolvedValue([])
+  mocks.createExportApproval.mockResolvedValue({ approvalId: 'approval-1' })
+  mocks.prompt.mockResolvedValue({ value: '周报' })
   emitStream()
 })
 
@@ -166,7 +180,7 @@ order by dt desc`
     expect(mocks.success).toHaveBeenCalledWith('已取消收藏')
   })
 
-  it('导出 Excel 调用导出接口并提示成功', async () => {
+  it('导出 Excel 先提交二次审批申请并提示等待批准', async () => {
     wrapper = mountView()
     await flushPromises()
 
@@ -177,9 +191,43 @@ order by dt desc`
     const exportButton = wrapper.findAll('button').find((b) => b.text().includes('导出 Excel'))
     await exportButton.trigger('click')
     await flushPromises()
+    expect(mocks.prompt).toHaveBeenCalledTimes(1)
+    expect(mocks.createExportApproval).toHaveBeenCalledTimes(1)
+    expect(mocks.createExportApproval.mock.calls[0][0]).toMatchObject({
+      exportType: 'QUERY',
+      reason: '周报'
+    })
+    expect(mocks.createExportApproval.mock.calls[0][0].sql).toContain('select')
+    expect(mocks.queryExport).not.toHaveBeenCalled()
+    expect(mocks.success.mock.calls[0][0]).toContain('已提交')
+  })
+
+  it('已有同 SQL 的已批准审批单时直接带审批号下载', async () => {
+    const { auth } = await import('@/auth')
+    const { rememberApprovalRequest } = await import('@/exportApprovals')
+    auth.user = 'viewer'
+    mocks.exportApprovals.mockResolvedValue([{
+      approvalId: 'approval-ok',
+      status: 'APPROVED',
+      exportType: 'QUERY',
+      requester: 'viewer',
+      expiresMs: Date.now() + 60000
+    }])
+    wrapper = mountView()
+    await flushPromises()
+
+    const runButton = wrapper.findAll('button').find((b) => b.text().includes('执行'))
+    await runButton.trigger('click')
+    await flushPromises()
+    const sql = mocks.streamQuery.mock.calls[0][0]
+    rememberApprovalRequest('approval-ok', { sql, maxRows: 500 })
+
+    const exportButton = wrapper.findAll('button').find((b) => b.text().includes('导出 Excel'))
+    await exportButton.trigger('click')
+    await flushPromises()
     expect(mocks.queryExport).toHaveBeenCalledTimes(1)
-    expect(mocks.queryExport.mock.calls[0][0]).toContain('select')
-    expect(mocks.success).toHaveBeenCalledWith('已导出 Excel')
+    expect(mocks.queryExport.mock.calls[0][2]).toBe('approval-ok')
+    expect(mocks.success).toHaveBeenCalledWith('已导出带水印 Excel')
   })
 
   it('切换到柱状图后渲染图表', async () => {
@@ -225,7 +273,7 @@ order by dt desc`
     const exportButton = wrapper.findAll('button').find((b) => b.text().includes('导出 Excel'))
     await exportButton.trigger('click')
     await flushPromises()
-    expect(mocks.queryExport.mock.calls[0][1]).toBe(500)
+    expect(mocks.createExportApproval.mock.calls[0][0].maxRows).toBe(500)
   })
 
   it('带注释与末尾分号的 SQL 也能匹配到已收藏状态并取消', async () => {

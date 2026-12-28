@@ -6,6 +6,7 @@ import com.demo.lake.common.governance.MaskingCatalog;
 import com.demo.lake.server.batch.model.JobView;
 import com.demo.lake.server.config.LakeProperties;
 import com.demo.lake.server.exception.ErrorMapper;
+import com.demo.lake.server.export.service.ExportApprovalService;
 import com.demo.lake.server.filter.RequestIdFilter;
 import com.demo.lake.server.observability.model.AuditContext;
 import com.demo.lake.server.observability.service.AuditService;
@@ -72,6 +73,7 @@ public class QueryController {
     private final PlatformConfig platformConfig;
     private final LakeProperties properties;
     private final Scheduler blocking;
+    private final ExportApprovalService approvalService;
 
     public record QueryRequest(
             @Schema(description = "SQL 文本；只读白名单：select / with / show / describe / explain，必须单条语句",
@@ -120,10 +122,14 @@ public class QueryController {
     }
 
     @Operation(summary = "导出 SQL 查询结果（Excel）",
-            description = "与 /api/query 同样的只读守卫、配额与截断；服务端生成 .xlsx，写 query.export 审计（高价值事件）；不涉及审批/水印（PRD Q7 待定）")
+            description = """
+                    与 /api/query 同样的只读守卫、配额与截断；服务端生成带溯源水印的 .xlsx，
+                    写 query.export 审计（高价值事件）。PRD Q7：默认须先在 /api/exports/approvals 申请审批，
+                    并在 X-Export-Approval 请求头携带已批准且未使用的审批单号；成功后一次性消费。""")
     @ApiResponses({
-            @ApiResponse(responseCode = "200", description = "Excel 文件（X-Truncated 标记是否截断）"),
+            @ApiResponse(responseCode = "200", description = "带水印的 Excel 文件（X-Truncated 标记是否截断）"),
             @ApiResponse(responseCode = "400", description = "QUERY_SQL_INVALID / QUERY_SQL_FAILED：SQL 不合法或执行失败"),
+            @ApiResponse(responseCode = "403", description = "EXPORT_APPROVAL_REQUIRED / EXPORT_APPROVAL_INVALID：缺少或未通过审批"),
             @ApiResponse(responseCode = "429", description = "QUOTA_EXCEEDED：查询配额超限"),
             @ApiResponse(responseCode = "503", description = "QUERY_ENGINE_UNAVAILABLE：Trino 暂不可用")
     })
@@ -138,19 +144,41 @@ public class QueryController {
         String actor = ClientIdentity.actor(principal);
         AuditContext auditContext = AuditContext.of(exchange);
         String ip = clientIp(auditContext, http);
+        String approvalHeader = exchange == null ? null
+                : exchange.getRequest().getHeaders().getFirst(ExportApprovalService.HEADER_APPROVAL);
+        // 审批门控在 SQL 校验与查询之前：缺少/无效审批单直接 403，不占配额也不执行 SQL；
+        // 指纹只在审批单归属/类型/状态/时效都通过后计算，用于绑定导出内容
+        ExportApprovalService.Approval approval = approvalService.authorizeWithFingerprint(
+                actor, ExportApprovalService.TYPE_QUERY, approvalHeader,
+                () -> ExportApprovalService.queryFingerprint(
+                        request.sql(), properties.getQuery().isAllowWrites()),
+                auditContext);
+        String requestFp = approval.approved()
+                ? approval.requestFp()
+                : ExportApprovalService.queryFingerprint(
+                        request.sql(), properties.getQuery().isAllowWrites());
+        boolean watermarkEnabled = properties.getExport().isWatermarkEnabled();
         // 与 /api/query 同口径：客户端中途断开（浏览器取消下载/关页）也要留痕，
         // 已到终态后框架可能再 cancel 一次，用 settled 防重复
         AtomicBoolean settled = new AtomicBoolean();
         return queryService.queryWithQuota(actor, request.sql(), request.maxRows())
                 .map(result -> {
                     settled.set(true);
-                    byte[] body = ResultExportWriter.toXlsx(result, "query");
+                    ResultExportWriter.Watermark watermark = watermark(approval, actor, requestFp);
+                    byte[] body = watermarkEnabled
+                            ? ResultExportWriter.toXlsx(result, "query", watermark)
+                            : ResultExportWriter.toXlsx(result, "query");
+                    approvalService.consume(approval.approvalId(), actor, auditContext);
                     metrics.queryExecuted(true, result.elapsedMs(), result.rows().size());
                     // 导出是数据离开服务端：query.export 属于高价值事件（同步等写入），
                     // 事件确实入队后才把原文写进保险箱，避免留下孤儿原文
                     String eventId = auditService.recordIfEnqueued("query.export", actor, Map.of(
                             "sql_fp", AuditService.fingerprint(request.sql()),
                             "sql_len", String.valueOf(request.sql() == null ? 0 : request.sql().length()),
+                            "request_fp", requestFp,
+                            "approval_id", nullToEmpty(approval.approvalId()),
+                            "approver", nullToEmpty(approval.approver()),
+                            "watermark", String.valueOf(watermarkEnabled),
                             "outcome", "success",
                             "rows", String.valueOf(result.rows().size()),
                             "truncated", String.valueOf(result.truncated())), auditContext);
@@ -165,15 +193,35 @@ public class QueryController {
                     auditService.record("query.export", actor, Map.of(
                             "sql_fp", AuditService.fingerprint(request.sql()),
                             "sql_len", String.valueOf(request.sql() == null ? 0 : request.sql().length()),
+                            "request_fp", requestFp,
+                            "approval_id", nullToEmpty(approval.approvalId()),
+                            "approver", nullToEmpty(approval.approver()),
+                            "watermark", String.valueOf(watermarkEnabled),
                             "outcome", "error",
                             "error_code", ErrorMapper.map(e).code().name()),
                             auditContext);
                 })
                 .doOnCancel(() -> {
                     if (!settled.get()) {
-                        auditExportCancelled(actor, ip, request.sql(), auditContext);
+                        auditExportCancelled(actor, ip, request.sql(), requestFp,
+                                approval, watermarkEnabled, auditContext);
                     }
                 });
+    }
+
+    /** 构造导出水印：审批关闭时 approvalId 为空，仍记录导出人与时间以便事后溯源。 */
+    private ResultExportWriter.Watermark watermark(
+            ExportApprovalService.Approval approval,
+            String actor,
+            String requestFp) {
+        return new ResultExportWriter.Watermark(
+                actor, approval.approver(), approval.approvalId(),
+                EXPORT_TIMESTAMP.format(Instant.now()), requestFp,
+                properties.getExport().getWatermarkNotice());
+    }
+
+    private static String nullToEmpty(String value) {
+        return value == null ? "" : value;
     }
 
     /** 导出取消：写 query.export(outcome=cancelled) 并计失败/取消指标，DB 写卸到 blocking 线程 */
@@ -181,6 +229,9 @@ public class QueryController {
             String actor,
             String ip,
             String sql,
+            String requestFp,
+            ExportApprovalService.Approval approval,
+            boolean watermarkEnabled,
             AuditContext auditContext) {
         Mono.fromRunnable(() -> {
                     metrics.queryExecuted(false, 0, 0);
@@ -189,6 +240,10 @@ public class QueryController {
                     String eventId = auditService.recordIfEnqueued("query.export", actor, Map.of(
                             "sql_fp", AuditService.fingerprint(sql),
                             "sql_len", String.valueOf(sql == null ? 0 : sql.length()),
+                            "request_fp", requestFp,
+                            "approval_id", nullToEmpty(approval.approvalId()),
+                            "approver", nullToEmpty(approval.approver()),
+                            "watermark", String.valueOf(watermarkEnabled),
                             "outcome", "cancelled",
                             "rows", "0"), auditContext);
                     if (eventId != null) {

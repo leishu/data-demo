@@ -60,7 +60,7 @@ function colLabel(c) {
       <el-table-column
         type="index"
         label="#"
-        width="52"
+        width="62"
         align="right"
         header-align="right"
         fixed="left"

@@ -85,10 +85,10 @@ Airflow 自己。lake-service、Spark、Airflow 同时不可用时，备份仍�
 |---|---|---|---|---|
 | Catalog 元数据 | HMS 的 Postgres（库/表/分区/表参数/`metadata_location`） | 表「消失」或指向错误位置；数据文件还在也读不到 | 无备份；HMS 单实例 | 定期 `pg_dump` + 空库恢复 + manifest 校验 |
 | 湖表数据 + Iceberg metadata | `../../warehouse` 下的 `metadata/*.json`、manifest、数据文件 | 业务数据丢失；快照/时间旅行一起丢 | Iceberg 快照、`expire_snapshots` | 独立备份桶 + 对象复制 + 恢复后行数/口径校验 |
-| 服务状态库 | `lake_batch.batch_runs`、`idempotency`、`batch_log_lines`、锁/配额表；`lake_audit.query_text` | 运行历史、幂等键、日志尾部、查询原文保险箱丢失 | 状态库 DDL 版本化；`ops.batch_runs` 归档可对账 | 定期 dump + 恢复后重置临时表 + 与归档对账 |
+| 服务状态库 | `lake_batch.batch_runs`、`idempotency`、`batch_log_lines`、锁/配额表；`lake_audit.events`、`lake_audit.query_text` | 运行历史、幂等键、日志尾部、审计事件链、查询原文保险箱丢失 | 状态库 DDL 版本化；`ops.batch_runs` 归档可对账；审计事件有哈希链 | 定期 dump + 恢复后重置临时表 + 与归档对账 + 验审计链 |
 | `ops.*` 治理产物 | `batch_runs`、`dq_results`、`lineage_runs`、`retention_audit`、`data_readiness`、`layer_progress`、`layer_writes` | 质量/血缘/保留审计历史丢失；不影响业务表 | 随 warehouse 一起存在 | 纳入数据备份；恢复后重跑 readiness / quality，不信任旧信号 |
 | 配置与密钥 | `../../conf/platform.properties`、`application.yml` 覆盖、环境变量、S3/HMS/Trino 凭据、审计密钥 | 恢复出来的系统连不上存储 / 解不开审计原文 | 部分在 Git；部分在本地未入库 | GitOps / Vault 版本化；备份只存引用，不存明文 |
-| 日志与审计 | `logs/batch/*.log`、`../../logs/audit.log`、`lake_audit.query_text` | 排障证据、合规审计丢失 | `JdbcLogStore` 存尾部 2000 行；审计另有本机文件 + 内存缓冲 | 日志集中采集；审计事件依赖 G04.8，G03 只备份可备份的部分 |
+| 日志与审计 | `logs/batch/*.log`、`../../logs/audit.log`、`lake_audit.events`、`lake_audit.query_text` | 排障证据、合规审计丢失 | `JdbcLogStore` 存尾部 2000 行；审计事件落共享库 `lake_audit.events`（哈希链），本机文件 + 内存缓冲兜底 | 日志集中采集；审计事件随状态库备份，恢复后先校验哈希链；长期归档与外部锚点仍归 G04.7 |
 
 > demo 里 HMS 元数据库和 lake-service 状态库共用同一个 Postgres（`metastore` 库，`lake_batch` / `lake_audit`
 > 两个 schema）。生产建议拆成两个实例，至少两个库：HMS 坏了不能把运行态一起带走，反之亦然。
@@ -136,7 +136,7 @@ Airflow 自己。lake-service、Spark、Airflow 同时不可用时，备份仍�
 | `ops.*` 治理产物 | 质量/血缘/保留审计历史丢失 | ≤ 24h | ≤ 8h | 随 warehouse 备份；接受部分历史不可恢复 |
 | 服务状态库（运行记录/幂等/日志尾部） | 运行历史断档；RUNNING 状态不可信 | ≤ 1 个备份周期（建议 15–60 min） | ≤ 1h | 状态库小时级 dump + `ops.batch_runs` 归档对账 |
 | Catalog 元数据（HMS） | 所有表不可读 | ≤ 1 个备份周期（建议 15–60 min） | ≤ 1h | HMS Postgres 高频 dump 或托管 PITR |
-| 审计事件 | 合规调查证据缺失 | **暂不承诺**；G04.8 后按合规要求定 | ≤ 4h | 先做 G04.8 集中审计库；当前只有本机 `../../logs/audit.log` + 内存缓冲 |
+| 审计事件（含原文保险箱） | 合规调查证据缺失、哈希链断档 | 随状态库备份周期（建议 15–60 min）；要求更高时上 PITR / 跨区复制 | ≤ 4h | `lake_audit.events` 已与状态库同库并纳入 dump；恢复后先跑 `bin/audit-verify.sh` 验链；保留期策略与备份保留分开定 |
 | 配置 / 密钥 | 恢复环境连不上或解不开 | 变更即版本化 | ≤ 30 min | GitOps + Vault/KMS；密钥单独托管 |
 
 几条硬约束：
@@ -631,10 +631,11 @@ aws s3 cp "SHA256SUMS.${ts}"     "s3://${BACKUP_BUCKET}/${ENV}/metadata-${ts}/SH
   **无条件**执行 `-upgradeSchema`（探测到已建表就升级，没有版本闸）。所以「恢复到旧备份」必须配
   **同版本 HMS 镜像**，或显式 `IS_RESUME=true` 跳过 schematool；旧备份 + 新镜像 = 开机即升级，
   而 schematool 没有 downgrade，升级后回不到旧运行时。
-- **审计事件的边界**：`lake_audit.query_text` 可以随状态库恢复，但 `GET /api/audit` 读的是
-  `AuditBuffer` 内存环形缓冲，重启后本来就没有历史。G03 不能承诺「恢复后审计事件可查」；
-  要等 G04.8 把审计事件写进共享库。当前能承诺的是：`../../logs/audit.log` 文件可备份、
-  `lake_audit.query_text` 可按 `event_id` 恢复（前提是审计密钥还在）。
+- **审计事件的边界**：`lake_audit.events` 与 `lake_audit.query_text` 都在状态库同一个 Postgres 里，
+  随状态库 dump 一起恢复；恢复后 `GET /api/audit` 从库里读，不再依赖重启即清空的内存缓冲。本机
+  `../../logs/audit.log` 与每实例 200 条 `AuditBuffer` 只是兜底 / 降级读，**恢复完成、开放流量前**
+  先跑 `bin/audit-verify.sh` 校验哈希链（保留期清理过的前缀靠 `audit.purged` 对齐），并确认审计密钥
+  还在（否则原文保险箱解不开）。审计事件 RPO 随状态库备份周期；外部锚点 / WORM 仍归 G04.7 后半。
 - **`--no-record` 的作业**：没有 `ops.batch_runs` 归档，状态库丢了就无法对账。关键作业不要用 `--no-record`。
 - **备份自身**：备份桶不是「另一个目录」，要独立账号/区域/凭据、最小权限、对象锁；备份账号不能删备份，
   生产账号不能写备份桶。否则一次误删/勒索会把源和备份一起带走。
@@ -1265,7 +1266,7 @@ bin/stack.sh clean
 - **不备份明文密钥**；不把 `LAKE_AUDIT_KEY`、S3/HMS 口令打进 dump 或 manifest。
 - **不用 `retention` 作业删备份**；备份保留独立策略，业务保留和备份保留分开。
 - **不把 `expire_snapshots --retain-last 5` 带进生产默认**；生产由时间窗口 + 最少个数配置驱动。
-- **不承诺审计 RPO=0**；审计事件集中化（G04.8）之前，只能备份 `../../logs/audit.log` 和 `lake_audit.query_text`。
+- **不承诺审计 RPO=0**；审计事件已在共享库 `lake_audit.events`，RPO 随状态库备份周期（建议 15–60 min），本机 `../../logs/audit.log` 只作兜底，恢复后必须验链。
 - **不把 `bin/stack.sh clean` / `bin/infra.sh clean` 当恢复手段**；它们删数据卷，不是恢复命令。
 - **不在恢复完成前跑 `init` / `all` / `maintain` / `retention --execute`**；这些会掩盖或扩大损坏。
 
@@ -1276,7 +1277,7 @@ bin/stack.sh clean
 3. **Postgres 形态**：HMS 与状态库是否分实例？是否用托管 HA / Patroni / PITR？RPO 能否压到分钟级？
 4. **备份窗口**：能否接受每日短暂停写？如果不能，热备份（不停写全量复制）的跨表不一致由谁接受、如何校验？
 5. **HMS/Trino/Spark 版本升级策略**：恢复环境是否必须同版本？旧备份能否在新运行时恢复？升级前是否强制备份？
-6. **审计集中化（G04.8）时间表**：审计事件 RPO 承诺要等它落地；在此之前合规能否接受「本机日志 + 查询原文保险箱」的恢复范围？
+6. **审计 RPO 与长期归档**：`lake_audit.events` 已落共享库，RPO 是否能接受跟随状态库备份周期（15–60 min）？长期归档到对象锁桶与外部锚点 / KMS 签名（G04.7 后半）由哪套基础设施提供？
 7. **演练成本与频率**：每季度全量 DR 的隔离环境谁提供？是否接受每月元数据级、每季度全量？
 8. **破坏性操作审批流**：接哪个工单系统？`OPS`/`MAINTAINER` 角色如何映射到 G04.2 的引擎 principal？`--force` 的 break-glass 流程谁批准？
 9. **PII / 删除权**：备份保留期与数据主体删除权的例外窗口，法务是否确认？备份中的 PII 是否需要单独加密/脱敏？
