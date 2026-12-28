@@ -176,7 +176,7 @@ open http://localhost:8088/swagger-ui.html # 接口文档（OpenAPI 3 / Swagger 
 | `POST /api/semantics/query` | 执行语义查询（固定 Trino 方言），同样受配额与审计约束 |
 | `POST /api/semantics/query/batch` | 批量语义查询：`metrics`（最多 5 个，不重复、同来源表）共享 `dimensions`/`filters`/`limit`，合成一条 SQL，占 1 个配额 |
 | `POST /api/exports/approvals` | 导出审批（PRD Q7）：`POST` 提交申请、`GET` 查列表、`POST /{approvalId}/decision` 由 `EXPORT_APPROVER` 批准/拒绝；审批单绑定申请人、导出类型与请求指纹，禁止自审 |
-| `POST /api/query/export` / `POST /api/semantics/export` | 导出结果为带溯源水印的 `.xlsx`（导出人/审批人/审批单号/UTC 时间与请求指纹写入页眉、文档属性与隐藏表）；默认须带 `X-Export-Approval: <approvalId>` 且一次性消费，写高价值 `query.export` / `semantic.export` 审计 |
+| `POST /api/query/export` / `POST /api/semantics/export` | 导出结果为带溯源水印的 `.xlsx`（工作表背景斜向平铺水印 + 顶部高对比水印横幅 + 页眉页脚 + 文档属性 + 隐藏表；金额/小数列千分位右对齐，整数计数列只右对齐不加千分位）；默认须带 `X-Export-Approval: <approvalId>` 且一次性消费，写高价值 `query.export` / `semantic.export` 审计 |
 | `GET /api/tables` | 当前库的表清单 + 字段清单（读 Trino 的 `information_schema`，字段 `comment` 即 DDL 里的中文名） |
 | `GET /api/governance/assets` | 治理资产清单：`GovernanceCatalog` ∪ `information_schema` ∪ Iceberg 指标，含 owner / 域 / 分层 / 敏感级别 / 保留天数 / 新鲜度 SLA / 多久没更新 |
 | `GET /api/governance/dq?limit=50&offset=0&failedOnly=false` | 质量检查结果（`ops.dq_results`）历史明细分页，含 observed / threshold / 证据 / 所属 run_id；`failedOnly=true` 只返回失败行；`total` 是当前筛选下的历史行数；表不存在返回空页 |

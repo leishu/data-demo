@@ -1,6 +1,6 @@
 <script setup>
 import { computed } from 'vue'
-import { isNumericType } from '@/utils'
+import { isNumericType, formatNumericCell } from '@/utils'
 import CopyButton from '@/components/CopyButton.vue'
 
 const props = defineProps({
@@ -86,7 +86,7 @@ function colLabel(c) {
 
         <template #default="{ row }">
           <span v-if="isNull(row.__cells[i])" class="null-cell">NULL</span>
-          <span v-else-if="isNumericType(c.type)" class="num-cell">{{ row.__cells[i] }}</span>
+          <span v-else-if="isNumericType(c.type)" class="num-cell">{{ formatNumericCell(row.__cells[i], c.type) }}</span>
           <span v-else>{{ row.__cells[i] }}</span>
         </template>
       </el-table-column>

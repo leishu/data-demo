@@ -516,9 +516,11 @@ class SemanticControllerTest {
         assertEquals(SemanticExportWriter.CONTENT_TYPE, response.getHeaders().getContentType().toString());
         try (XSSFWorkbook workbook = new XSSFWorkbook(new ByteArrayInputStream(response.getBody()))) {
             Sheet sheet = workbook.getSheetAt(0);
-            assertEquals("dt", sheet.getRow(0).getCell(0).getStringCellValue());
-            assertEquals("gmv", sheet.getRow(0).getCell(1).getStringCellValue());
-            assertEquals("123.45", sheet.getRow(1).getCell(1).getStringCellValue());
+            assertTrue(sheet.getRow(0).getCell(0).getStringCellValue().contains("viewer"),
+                    "默认启用可见水印横幅");
+            assertEquals("dt", sheet.getRow(1).getCell(0).getStringCellValue());
+            assertEquals("gmv", sheet.getRow(1).getCell(1).getStringCellValue());
+            assertEquals(123.45, sheet.getRow(2).getCell(1).getNumericCellValue());
         }
         assertTrue(queryService.executedSql.getFirst().endsWith("LIMIT 11"),
                 queryService.executedSql.getFirst());
@@ -609,6 +611,8 @@ class SemanticControllerTest {
 
         assertEquals(200, response.getStatusCode().value());
         try (XSSFWorkbook workbook = new XSSFWorkbook(new ByteArrayInputStream(response.getBody()))) {
+            assertTrue(workbook.getSheetAt(0).getRow(0).getCell(0).getStringCellValue()
+                    .contains(approval.approvalId()), "可见水印横幅要含审批单号");
             assertTrue(workbook.getSheetAt(0).getHeader().getCenter().contains(approval.approvalId()));
             assertEquals("__watermark", workbook.getSheetName(1));
             assertTrue(workbook.isSheetHidden(1));

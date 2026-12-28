@@ -120,7 +120,7 @@ Iceberg 是存储/表格式层（format-version=2）；catalog：本地为 hadoo
     渲染器只接受目录声明的 `${var}` 与内置 `catalog/database`：日期渲染成 `DATE 'yyyy-MM-dd'`、字符串按单引号转义、
     数值只接受整数字面量；渲染结果仍过 `SqlGuard` 并走 `POST /api/query` 同一配额/审计链路。
     查询结果导出 `POST /api/query/export` 与语义导出 `POST /api/semantics/export` 复用 `ResultExportWriter`
-    生成带溯源水印的 `.xlsx`（页眉/页脚、文档属性与隐藏 `__watermark` 表记导出人/审批人/审批单号/UTC 时间/请求指纹），
+    生成带溯源水印的 `.xlsx`（工作表背景斜向平铺水印、顶部高对比水印横幅、页眉/页脚、文档属性与隐藏 `__watermark` 表记导出人/审批人/审批单号/UTC 时间/请求指纹；金额/小数列千分位右对齐，整数计数列只右对齐不加千分位），
     写高价值事件 `query.export` / `semantic.export`（同步等写入，事件入队后才保存原文）。
     PRD Q7：默认须先经 `/api/exports/approvals` 申请并由独立角色 `EXPORT_APPROVER` 批准（禁止自审），
     导出带 `X-Export-Approval` 且按请求指纹绑定、1800s 有效、下载成功后一次性消费；

@@ -90,9 +90,11 @@ class QueryControllerExportTest {
         assertEquals("no-store", response.getHeaders().getFirst("Cache-Control"));
         try (XSSFWorkbook workbook = new XSSFWorkbook(new ByteArrayInputStream(response.getBody()))) {
             Sheet sheet = workbook.getSheetAt(0);
-            assertEquals("dt", sheet.getRow(0).getCell(0).getStringCellValue());
-            assertEquals("2026-12-22", sheet.getRow(1).getCell(0).getStringCellValue());
-            assertEquals("123.45", sheet.getRow(1).getCell(1).getStringCellValue());
+            assertTrue(sheet.getRow(0).getCell(0).getStringCellValue().contains("viewer"),
+                    "默认启用可见水印横幅");
+            assertEquals("dt", sheet.getRow(1).getCell(0).getStringCellValue());
+            assertEquals("2026-12-22", sheet.getRow(2).getCell(0).getStringCellValue());
+            assertEquals(123.45, sheet.getRow(2).getCell(1).getNumericCellValue());
         }
 
         AuditEvent event = buffer.recent(1).getFirst();
@@ -300,6 +302,8 @@ class QueryControllerExportTest {
 
         assertEquals(200, response.getStatusCode().value());
         try (XSSFWorkbook workbook = new XSSFWorkbook(new ByteArrayInputStream(response.getBody()))) {
+            assertTrue(workbook.getSheetAt(0).getRow(0).getCell(0).getStringCellValue()
+                    .contains(approval.approvalId()), "可见水印横幅要含审批单号");
             assertTrue(workbook.getSheetAt(0).getHeader().getCenter().contains(approval.approvalId()));
             assertTrue(workbook.isSheetHidden(1));
         }

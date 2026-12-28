@@ -176,6 +176,34 @@ export function isNumericType(type) {
   return NUMERIC.test(type || '')
 }
 
+const INTEGER = /^(bigint|integer|int|smallint|tinyint)/i
+export function isIntegerType(type) {
+  return INTEGER.test(type || '')
+}
+
+/** 只有金额/小数列加千分位；整数列（订单数、行数等计数）原样显示 */
+export function isGroupedNumericType(type) {
+  return isNumericType(type) && !isIntegerType(type)
+}
+
+/** 数值列展示文本：加千分位；按字符串分组保留 DECIMAL 全精度，非纯数字原样返回 */
+export function formatDecimalText(value) {
+  if (value === null || value === undefined) return ''
+  const text = String(value).trim()
+  if (!/^[+-]?\d+(\.\d+)?$/.test(text)) return String(value)
+  const negative = text.startsWith('-')
+  const [intPart, fracPart] = text.replace(/^[+-]/, '').split('.')
+  const grouped = intPart.replace(/\B(?=(\d{3})+(?!\d))/g, ',')
+  return (negative ? '-' : '') + grouped + (fracPart === undefined ? '' : '.' + fracPart)
+}
+
+/** 表格单元格展示：金额/小数列加千分位，整数列与文本列原样显示 */
+export function formatNumericCell(value, type) {
+  if (value === null || value === undefined) return ''
+  const text = String(value)
+  return isGroupedNumericType(type) ? formatDecimalText(text) : text
+}
+
 /** 后端状态（RUNNING/SUCCEEDED/FAILED/TIMEOUT/ABORTED）映射到页面色调 */
 export function statusTone(status) {
   switch (status) {

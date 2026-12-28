@@ -14,7 +14,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-/** Excel 导出：列名作表头、行按字符串写入、null 单元格留空。 */
+/** Excel 导出：列名作表头、数值列写数字并加千分位、null 单元格留空。 */
 class SemanticExportWriterTest {
 
     @Test
@@ -32,7 +32,7 @@ class SemanticExportWriterTest {
             assertEquals("dt", sheet.getRow(0).getCell(0).getStringCellValue());
             assertEquals("gmv", sheet.getRow(0).getCell(1).getStringCellValue());
             assertEquals("2026-12-22", sheet.getRow(1).getCell(0).getStringCellValue());
-            assertEquals("123.45", sheet.getRow(1).getCell(1).getStringCellValue());
+            assertEquals(123.45, sheet.getRow(1).getCell(1).getNumericCellValue());
             assertEquals("2026-12-21", sheet.getRow(2).getCell(0).getStringCellValue());
             assertNull(sheet.getRow(2).getCell(1), "null 单元格留空");
         }

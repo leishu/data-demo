@@ -12,6 +12,7 @@ import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { buildExportXlsx } from './xlsx.mjs'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const ROOT = path.resolve(__dirname, '../../lake-service/src/main/resources/static')
@@ -1056,6 +1057,25 @@ function mockCheckApprovalFingerprint(res, approval, requestFp) {
   return true
 }
 
+function mockUtcStamp(ms) {
+  const d = new Date(ms)
+  const p = (n) => String(n).padStart(2, '0')
+  return `${d.getUTCFullYear()}${p(d.getUTCMonth() + 1)}${p(d.getUTCDate())}` +
+    `T${p(d.getUTCHours())}${p(d.getUTCMinutes())}${p(d.getUTCSeconds())}Z`
+}
+
+/** mock 导出用的水印上下文，字段口径与后端 ExportController.watermark(...) 一致 */
+function mockExportWatermark(actor, approval) {
+  return {
+    actor,
+    approver: approval.approver || '',
+    approvalId: approval.approvalId,
+    exportedAtUtc: mockUtcStamp(Date.now()),
+    requestFp: approval.requestFp || '',
+    notice: '内部数据 · 仅限授权用途，禁止外传'
+  }
+}
+
 /* ---------- 经营报表 mock：响应形状对齐 ReportOverviewView / MerchantListView / CategoryListView ---------- */
 const REPORT_CATEGORIES = ['3C', 'HOME', 'APPAREL', 'GROCERY', 'BEAUTY', 'FOOD', 'DIGITAL', 'SPORTS', 'BABY', 'BOOKS', 'TOYS', 'OUTDOOR']
 const REPORT_DAILY = DAILY
@@ -1482,13 +1502,20 @@ const server = http.createServer(async (req, res) => {
     if (!mockCheckApprovalFingerprint(res, approval, mockQueryFingerprint(body.sql))) return
     approval.status = 'CONSUMED'
     approval.consumedMs = Date.now()
+    const result = pick(body.sql)
+    const xlsx = buildExportXlsx({
+      columns: result.columns,
+      rows: result.rows,
+      watermark: mockExportWatermark(identity.user, approval),
+      sheetName: 'query'
+    })
     res.writeHead(200, {
       'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
       'Content-Disposition': 'attachment; filename="query-mock.xlsx"',
       'X-Truncated': 'false',
       'Cache-Control': 'no-store'
     })
-    return res.end(Buffer.from('mock xlsx placeholder'))
+    return res.end(xlsx)
   }
 
   if (p.startsWith('/api/tables/') && p.endsWith('/sample')) {
@@ -1579,13 +1606,20 @@ const server = http.createServer(async (req, res) => {
     if (!mockCheckApprovalFingerprint(res, approval, mockSemanticFingerprint(body))) return
     approval.status = 'CONSUMED'
     approval.consumedMs = Date.now()
+    const result = pick('gold_daily_revenue')
+    const xlsx = buildExportXlsx({
+      columns: result.columns,
+      rows: result.rows,
+      watermark: mockExportWatermark(identity.user, approval),
+      sheetName: 'semantic-query'
+    })
     res.writeHead(200, {
       'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
       'Content-Disposition': `attachment; filename="semantic-${String(body.metric).replace(/[^A-Za-z0-9_-]/g, '_')}-mock.xlsx"`,
       'X-Truncated': 'false',
       'Cache-Control': 'no-store'
     })
-    return res.end(Buffer.from('mock xlsx placeholder'))
+    return res.end(xlsx)
   }
 
   if (p === '/api/query/stream' && method === 'POST') {
